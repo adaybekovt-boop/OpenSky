@@ -5,17 +5,21 @@ public struct ExecutionOutcome: Sendable {
     public let plan: ExecutionPlan?
     public let stepResults: [HandActionResult]
     public let snapshot: WindowSnapshot?
+    /// Text for the panel: the last step's reply, or the plan's `say`.
+    public let reply: String?
 
     public init(
         trace: CommandTrace,
         plan: ExecutionPlan?,
         stepResults: [HandActionResult],
-        snapshot: WindowSnapshot?
+        snapshot: WindowSnapshot?,
+        reply: String? = nil
     ) {
         self.trace = trace
         self.plan = plan
         self.stepResults = stepResults
         self.snapshot = snapshot
+        self.reply = reply
     }
 }
 
@@ -24,18 +28,73 @@ public enum EngineError: Error, LocalizedError, Sendable {
     case cyclicPlan
     case forbidden(String)
     case requiresConfirmation(String)
+    case declined(String)
+    case refused(String)
 
     public var errorDescription: String? {
         switch self {
         case .routeNotFound(let text):
-            return "Команда не распознана локальным роутером: «\(text)» (этап Brain/ИИ отключён)"
+            return "Не понял команду «\(text)». Подключите модель — тогда разберу."
         case .cyclicPlan:
             return "Некорректный граф шагов (обнаружен цикл зависимостей)"
         case .forbidden(let reason):
             return "Заблокировано политикой безопасности: \(reason)"
         case .requiresConfirmation(let summary):
             return "Требуется подтверждение «да»: \(summary)"
+        case .declined(let summary):
+            return "Не подтверждено: \(summary)"
+        case .refused(let why):
+            return why
         }
+    }
+}
+
+/// What happened to one streamed step, as told back to whoever produced it (the model).
+public enum StepOutcome: Sendable {
+    case done(HandActionResult)
+    case failed(String)
+    /// Needs the user's «да» and the user said no, or nobody was there to ask.
+    case declined(String)
+    case skipped(String)
+    case cancelled
+
+    public var isOK: Bool { if case .done = self { return true } else { return false } }
+}
+
+/// Completion board for steps that arrive over time: a step waits here for the steps it depends on.
+actor StepBoard {
+    private var finished: [String: Bool] = [:]
+    private var waiters: [(ids: Set<String>, cont: CheckedContinuation<Bool, Never>)] = []
+
+    func complete(_ id: String, ok: Bool) {
+        finished[id] = ok
+        var still: [(ids: Set<String>, cont: CheckedContinuation<Bool, Never>)] = []
+        for w in waiters {
+            if let verdict = verdict(w.ids) { w.cont.resume(returning: verdict) } else { still.append(w) }
+        }
+        waiters = still
+    }
+
+    /// true when every dependency finished well; false when any failed. Unknown ids count as already done.
+    func wait(for ids: [String], known: Set<String>) async -> Bool {
+        let relevant = Set(ids).intersection(known)
+        if relevant.isEmpty { return true }
+        if let v = verdict(relevant) { return v }
+        return await withCheckedContinuation { cont in waiters.append((relevant, cont)) }
+    }
+
+    func releaseAll() {
+        for w in waiters { w.cont.resume(returning: false) }
+        waiters = []
+    }
+
+    private func verdict(_ ids: Set<String>) -> Bool? {
+        var allDone = true
+        for id in ids {
+            guard let ok = finished[id] else { allDone = false; continue }
+            if !ok { return false }
+        }
+        return allDone ? true : nil
     }
 }
 
@@ -46,8 +105,18 @@ public actor ExecutionEngine {
     public let riskPolicy: RiskPolicy
     public let traceRecorder: TraceRecorder
     public let store: SQLiteStore?
+    public let registry: OpRegistry
 
-    private var activeTask: Task<Void, Never>?
+    public private(set) var catalog: AppCatalog
+    public private(set) var tables: LibraryTables
+    public private(set) var confirmation: (any ConfirmationProvider)?
+    public private(set) var events: (any AgentEventSink)?
+    public private(set) var runOptions: RunOptions
+    public private(set) var lastPlan: ExecutionPlan?
+
+    private var activeTask: Task<ExecutionOutcome, Never>?
+    private var activeSession: TraceSession?
+    private var stopRequested = false
 
     public init(
         urlHand: URLWorkspaceHand = URLWorkspaceHand(),
@@ -55,7 +124,10 @@ public actor ExecutionEngine {
         axHand: AccessibilityHand = AccessibilityHand(),
         riskPolicy: RiskPolicy = RiskPolicy(),
         traceRecorder: TraceRecorder = TraceRecorder(),
-        store: SQLiteStore? = nil
+        store: SQLiteStore? = nil,
+        catalog: AppCatalog = AppCatalog(entries: []),
+        tables: LibraryTables = .empty,
+        registry: OpRegistry = .standard
     ) {
         self.urlHand = urlHand
         self.scriptHand = scriptHand
@@ -63,11 +135,36 @@ public actor ExecutionEngine {
         self.riskPolicy = riskPolicy
         self.traceRecorder = traceRecorder
         self.store = store
+        self.catalog = catalog
+        self.tables = tables
+        self.registry = registry
+        self.runOptions = RunOptions()
     }
 
+    // MARK: configuration
+
+    public func configure(
+        catalog: AppCatalog? = nil,
+        tables: LibraryTables? = nil,
+        confirmation: (any ConfirmationProvider)?? = nil,
+        events: (any AgentEventSink)?? = nil,
+        options: RunOptions? = nil
+    ) {
+        if let catalog { self.catalog = catalog }
+        if let tables { self.tables = tables }
+        if let confirmation { self.confirmation = confirmation }
+        if let events { self.events = events }
+        if let options { self.runOptions = options }
+    }
+
+    public func setOptions(_ options: RunOptions) { runOptions = options }
+
+    /// Instant stop: no new step starts after this returns, the running one is cancelled.
     public func stop() {
+        stopRequested = true
+        activeSession?.mark(.stopRequested)
         activeTask?.cancel()
-        activeTask = nil
+        events?.emit(.stopped)
     }
 
     /// Executes a text command through Router -> RiskPolicy -> DAG Waves -> Hands, recording Trace at every stage.
@@ -116,101 +213,311 @@ public actor ExecutionEngine {
             s.mark(.planSelected, detail: plan.routeName)
             return s
         }()
+        traceSession.setSource(plan.source)
+        stopRequested = false
+        lastPlan = plan
+        activeSession = traceSession
+        let options = runOptions
+        let task = Task { await self.run(plan: plan, session: traceSession, options: options) }
+        activeTask = task
+        let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        activeTask = nil
+        activeSession = nil
+        let wasDryRun = options.dryRun
+        let isMeta = plan.steps.contains { step in
+            if case .op(let c) = step.action { return ["agent.repeat", "agent.stop", "agent.help", "reply"].contains(c.name) }
+            return false
+        }
+        if outcome.trace.status == .succeeded, !isMeta, !wasDryRun { repeatablePlan = plan }
+        events?.emit(.phase(.idle))
+        return outcome
+    }
 
-        // Pre-flight risk check on all steps (non-overridable).
+    private func finish(
+        _ session: TraceSession, plan: ExecutionPlan?, status: TraceStatus, summary: String? = nil, error: String? = nil,
+        results: [HandActionResult] = [], snapshot: WindowSnapshot? = nil
+    ) async -> ExecutionOutcome {
+        let trace = session.finish(status: status, summary: summary, error: error)
+        await persist(trace)
+        let reply = results.last(where: { $0.reply != nil })?.reply ?? (status == .succeeded ? plan?.say : nil)
+        if let reply, status == .succeeded { events?.emit(.reply(reply)) }
+        return ExecutionOutcome(trace: trace, plan: plan, stepResults: results, snapshot: snapshot, reply: reply)
+    }
+
+    private func run(plan: ExecutionPlan, session traceSession: TraceSession, options: RunOptions) async -> ExecutionOutcome {
+        // Pre-flight risk check on all steps (non-overridable): the table decides, data may only raise.
+        var needsConfirmation = plan.declaredRisk == .requiresConfirmation
+        if plan.declaredRisk == .forbidden {
+            return await finish(traceSession, plan: plan, status: .failed, error: EngineError.forbidden(plan.routeName).localizedDescription)
+        }
         for step in plan.steps {
-            let risk = riskPolicy.classify(step.action)
-            switch risk {
+            switch riskPolicy.classify(step.action) {
             case .forbidden:
                 let msg: String
-                if case .blockedAction(let reason) = step.action {
-                    msg = reason
-                } else {
-                    msg = step.description
-                }
-                let finished = traceSession.finish(status: .failed, error: EngineError.forbidden(msg).localizedDescription)
-                await persist(finished)
-                return ExecutionOutcome(trace: finished, plan: plan, stepResults: [], snapshot: nil)
+                if case .blockedAction(let reason) = step.action { msg = reason } else { msg = step.description }
+                return await finish(traceSession, plan: plan, status: .failed, error: EngineError.forbidden(msg).localizedDescription)
             case .requiresConfirmation:
-                let msg: String
                 if case .confirmableAction(let summary) = step.action {
-                    msg = summary
-                } else {
-                    msg = step.description
+                    // The router recognised a risky intent it has no way to carry out: report, never run.
+                    return await finish(traceSession, plan: plan, status: .requiresConfirmation, summary: summary)
                 }
-                let finished = traceSession.finish(status: .requiresConfirmation, summary: msg)
-                await persist(finished)
-                return ExecutionOutcome(trace: finished, plan: plan, stepResults: [], snapshot: nil)
+                needsConfirmation = true
             case .reversible:
                 break
             }
         }
 
         guard let waves = topologicalWaves(plan.steps) else {
-            let finished = traceSession.finish(status: .failed, error: EngineError.cyclicPlan.localizedDescription)
-            await persist(finished)
-            return ExecutionOutcome(trace: finished, plan: plan, stepResults: [], snapshot: nil)
+            return await finish(traceSession, plan: plan, status: .failed, error: EngineError.cyclicPlan.localizedDescription)
+        }
+
+        if options.dryRun {
+            let lines = plan.steps.enumerated().map { i, st in
+                let r = riskPolicy.classify(st.action)
+                return "\(i + 1). \(st.description)" + (r == .requiresConfirmation ? " (нужно «да»)" : "")
+            }
+            events?.emit(.planPreview(lines))
+            return await finish(traceSession, plan: plan, status: .succeeded, summary: "Пробный запуск: " + lines.joined(separator: "; "))
+        }
+
+        events?.emit(.phase(.acting))
+        var planConfirmed = false
+        if needsConfirmation {
+            guard confirmation != nil else {
+                return await finish(traceSession, plan: plan, status: .requiresConfirmation, summary: plan.steps.last?.description ?? plan.routeName)
+            }
+            let request = ConfirmationRequest(action: plan.steps.last(where: { riskPolicy.classify($0.action) == .requiresConfirmation })?.description ?? plan.steps.last?.description ?? plan.routeName)
+            if !(await askConfirmation(request, session: traceSession)) {
+                return await finish(traceSession, plan: plan, status: .cancelled, summary: EngineError.declined(request.oneLine).localizedDescription)
+            }
+            planConfirmed = true
         }
 
         var collectedResults: [HandActionResult] = []
         var latestSnap: WindowSnapshot?
+        let indexOf = Dictionary(uniqueKeysWithValues: plan.steps.enumerated().map { ($1.id, $0) })
 
         do {
             for wave in waves {
-                try Task.checkCancellation()
-                let waveResults = try await executeWave(wave, session: traceSession)
+                try checkStop()
+                let waveResults = try await executeWave(wave, total: plan.steps.count, indexOf: indexOf, planConfirmed: planConfirmed, session: traceSession)
                 collectedResults.append(contentsOf: waveResults)
-                for res in waveResults {
-                    if let snap = res.snapshot {
-                        latestSnap = snap
-                    }
-                }
+                for res in waveResults { if let snap = res.snapshot { latestSnap = snap } }
             }
 
             let summary = collectedResults.map(\.summary).joined(separator: "; ")
             if collectedResults.contains(where: \.visibleConfirmed) {
                 traceSession.mark(.visibleResult, detail: summary)
             }
-            let finished = traceSession.finish(status: .succeeded, summary: summary)
-            await persist(finished)
-            return ExecutionOutcome(trace: finished, plan: plan, stepResults: collectedResults, snapshot: latestSnap)
+            return await finish(traceSession, plan: plan, status: .succeeded, summary: summary, results: collectedResults, snapshot: latestSnap)
         } catch is CancellationError {
-            let finished = traceSession.finish(status: .cancelled, error: HandError.cancelled.localizedDescription)
-            await persist(finished)
-            return ExecutionOutcome(trace: finished, plan: plan, stepResults: collectedResults, snapshot: latestSnap)
+            return await finish(traceSession, plan: plan, status: .cancelled, error: HandError.cancelled.localizedDescription, results: collectedResults, snapshot: latestSnap)
+        } catch EngineError.requiresConfirmation(let s) {
+            return await finish(traceSession, plan: plan, status: .requiresConfirmation, summary: s, results: collectedResults, snapshot: latestSnap)
+        } catch EngineError.declined(let s) {
+            return await finish(traceSession, plan: plan, status: .cancelled, summary: EngineError.declined(s).localizedDescription, results: collectedResults, snapshot: latestSnap)
         } catch {
-            let finished = traceSession.finish(status: .failed, error: error.localizedDescription)
-            await persist(finished)
-            return ExecutionOutcome(trace: finished, plan: plan, stepResults: collectedResults, snapshot: latestSnap)
+            if stopRequested || Task.isCancelled {
+                return await finish(traceSession, plan: plan, status: .cancelled, error: HandError.cancelled.localizedDescription, results: collectedResults, snapshot: latestSnap)
+            }
+            return await finish(traceSession, plan: plan, status: .failed, error: error.localizedDescription, results: collectedResults, snapshot: latestSnap)
         }
     }
 
-    private func executeWave(_ wave: [PlanStep], session: TraceSession) async throws -> [HandActionResult] {
+    // MARK: streaming execution (steps arrive while the model is still talking)
+
+    /// Runs steps as they arrive: a step starts the moment its dependencies are done, independent steps run side by side.
+    /// `onResult` reports each step's outcome so the producer can answer the model's tool calls.
+    public func executeStreaming(
+        text: String,
+        session: TraceSession,
+        steps: AsyncThrowingStream<PlanStep, Error>,
+        onResult: @escaping @Sendable (String, StepOutcome) -> Void
+    ) async -> ExecutionOutcome {
+        session.setSource(.model)
+        stopRequested = false
+        activeSession = session
+        let options = runOptions
+        let task = Task { await self.runStreaming(text: text, session: session, steps: steps, options: options, onResult: onResult) }
+        activeTask = task
+        let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        activeTask = nil
+        activeSession = nil
+        events?.emit(.phase(.idle))
+        return outcome
+    }
+
+    private struct StreamReport: Sendable {
+        let step: PlanStep
+        let outcome: StepOutcome
+    }
+
+    private func runStreaming(
+        text: String, session: TraceSession, steps: AsyncThrowingStream<PlanStep, Error>, options: RunOptions,
+        onResult: @escaping @Sendable (String, StepOutcome) -> Void
+    ) async -> ExecutionOutcome {
+        let board = StepBoard()
+        var arrived: [PlanStep] = []
+        var reports: [StreamReport] = []
+        var streamError: Error?
+        var preview: [String] = []
+        var knownIDs = Set<String>()
+
+        await withTaskGroup(of: StreamReport.self) { group in
+            do {
+                for try await step in steps {
+                    try checkStop()
+                    if arrived.isEmpty {
+                        session.setRoute(name: "model", handTier: step.action.tier.rawValue)
+                        session.mark(.planSelected, detail: "model first step: \(step.description)")
+                        events?.emit(.phase(.acting))
+                    }
+                    let index = arrived.count
+                    arrived.append(step)
+                    knownIDs.insert(step.id)
+                    let known = knownIDs
+
+                    if riskPolicy.classify(step.action) == .forbidden {
+                        let why: String
+                        if case .blockedAction(let reason) = step.action { why = reason } else { why = step.description }
+                        let o = StepOutcome.failed(EngineError.forbidden(why).localizedDescription)
+                        await board.complete(step.id, ok: false)
+                        onResult(step.id, o)
+                        reports.append(StreamReport(step: step, outcome: o))
+                        continue
+                    }
+                    if options.dryRun {
+                        preview.append("\(index + 1). \(step.description)" + (riskPolicy.classify(step.action) == .requiresConfirmation ? " (нужно «да»)" : ""))
+                        let r = HandActionResult(tier: step.action.tier, summary: "Пробный запуск: \(step.description)")
+                        await board.complete(step.id, ok: true)
+                        onResult(step.id, .done(r))
+                        reports.append(StreamReport(step: step, outcome: .done(r)))
+                        continue
+                    }
+                    group.addTask { [self] in
+                        let depsOK = await board.wait(for: step.dependsOn, known: known)
+                        if !depsOK {
+                            await board.complete(step.id, ok: false)
+                            let o = StepOutcome.skipped("шаг пропущен: предыдущий не выполнен")
+                            onResult(step.id, o)
+                            return StreamReport(step: step, outcome: o)
+                        }
+                        do {
+                            let r = try await self.runStep(step, index: index, total: index + 1, planConfirmed: false, session: session)
+                            await board.complete(step.id, ok: true)
+                            onResult(step.id, .done(r))
+                            return StreamReport(step: step, outcome: .done(r))
+                        } catch {
+                            await board.complete(step.id, ok: false)
+                            let o: StepOutcome
+                            if error is CancellationError { o = .cancelled }
+                            else if case EngineError.declined(let s) = error { o = .declined(EngineError.declined(s).localizedDescription) }
+                            else if case EngineError.requiresConfirmation(let s) = error { o = .declined(EngineError.requiresConfirmation(s).localizedDescription) }
+                            else { o = .failed(error.localizedDescription) }
+                            onResult(step.id, o)
+                            return StreamReport(step: step, outcome: o)
+                        }
+                    }
+                }
+            } catch {
+                streamError = error
+            }
+            if stopRequested || Task.isCancelled { group.cancelAll(); await board.releaseAll() }
+            for await rep in group { reports.append(rep) }
+        }
+
+        let plan = ExecutionPlan(inputText: text, routeName: "model", confidence: 1.0, steps: arrived, source: .model)
+        let results: [HandActionResult] = reports.compactMap { if case .done(let r) = $0.outcome { return r } else { return nil } }
+        if options.dryRun, !preview.isEmpty {
+            events?.emit(.planPreview(preview))
+            return await finish(session, plan: plan, status: .succeeded, summary: "Пробный запуск: " + preview.joined(separator: "; "))
+        }
+        if stopRequested || Task.isCancelled {
+            return await finish(session, plan: plan, status: .cancelled, error: HandError.cancelled.localizedDescription, results: results)
+        }
+        let failures = reports.compactMap { r -> String? in if case .failed(let m) = r.outcome { return m } else { return nil } }
+        let declined = reports.compactMap { r -> String? in if case .declined(let m) = r.outcome { return m } else { return nil } }
+        if let f = failures.first {
+            return await finish(session, plan: plan, status: .failed, error: f, results: results)
+        }
+        if let d = declined.first {
+            return await finish(session, plan: plan, status: .cancelled, summary: d, results: results)
+        }
+        if let e = streamError, !(e is CancellationError) {
+            return await finish(session, plan: plan, status: .failed, error: e.localizedDescription, results: results)
+        }
+        let summary = results.map(\.summary).joined(separator: "; ")
+        if results.contains(where: \.visibleConfirmed) { session.mark(.visibleResult, detail: summary) }
+        return await finish(session, plan: plan, status: .succeeded, summary: summary, results: results, snapshot: results.compactMap(\.snapshot).last)
+    }
+
+    private func checkStop() throws {
+        if stopRequested || Task.isCancelled { throw CancellationError() }
+    }
+
+    private func askConfirmation(_ request: ConfirmationRequest, session: TraceSession) async -> Bool {
+        guard let provider = confirmation else { return false }
+        session.mark(.confirmationAsked, detail: request.oneLine)
+        events?.emit(.phase(.awaitingConfirmation))
+        events?.emit(.confirmation(request))
+        let ok = await provider.confirm(request)
+        session.mark(.confirmationResult, detail: ok ? "yes" : "no")
+        events?.emit(.phase(.acting))
+        return ok && !stopRequested
+    }
+
+    private func executeWave(
+        _ wave: [PlanStep], total: Int, indexOf: [String: Int], planConfirmed: Bool, session: TraceSession
+    ) async throws -> [HandActionResult] {
         if wave.count == 1 {
-            let res = try await runStep(wave[0], session: session)
+            let res = try await runStep(wave[0], index: indexOf[wave[0].id] ?? 0, total: total, planConfirmed: planConfirmed, session: session)
             return [res]
         }
 
         return try await withThrowingTaskGroup(of: (Int, HandActionResult).self) { group in
             for (index, step) in wave.enumerated() {
                 group.addTask {
-                    let result = try await self.runStep(step, session: session)
+                    let result = try await self.runStep(step, index: indexOf[step.id] ?? index, total: total, planConfirmed: planConfirmed, session: session)
                     return (index, result)
                 }
             }
             var ordered = Array<HandActionResult?>(repeating: nil, count: wave.count)
-            for try await (idx, result) in group {
-                ordered[idx] = result
-            }
+            for try await (idx, result) in group { ordered[idx] = result }
             return ordered.compactMap { $0 }
         }
     }
 
-    private func runStep(_ step: PlanStep, session: TraceSession) async throws -> HandActionResult {
-        try Task.checkCancellation()
+    private func makeContext(session: TraceSession, step: PlanStep) -> ExecContext {
         let markFirst: @Sendable () -> Void = {
             session.mark(.firstAction, detail: "tier=\(step.action.tier.rawValue) \(step.description)")
         }
+        return ExecContext(
+            catalog: catalog,
+            hands: HandSet(url: urlHand, script: scriptHand, ax: axHand),
+            options: runOptions, events: events, onFirstAction: markFirst, tables: tables
+        )
+    }
+
+    private func runStep(_ step: PlanStep, index: Int, total: Int, planConfirmed: Bool, session: TraceSession) async throws -> HandActionResult {
+        try checkStop()
+        session.mark(.stepStarted, detail: "\(index + 1)/\(total) \(step.description)")
+        events?.emit(.stepStarted(index: index, total: total, caption: step.description, target: nil))
+        do {
+            let result = try await perform(step, planConfirmed: planConfirmed, session: session)
+            session.mark(.firstAction, detail: "tier=\(step.action.tier.rawValue) \(step.description)")
+            session.mark(.stepFinished, detail: "\(index + 1)/\(total) ok \(result.summary)")
+            events?.emit(.stepFinished(index: index, ok: true, target: result.target))
+            return result
+        } catch {
+            session.mark(.stepFinished, detail: "\(index + 1)/\(total) failed \(error.localizedDescription)")
+            events?.emit(.stepFinished(index: index, ok: false, target: nil))
+            throw error
+        }
+    }
+
+    private func perform(_ step: PlanStep, planConfirmed: Bool, session: TraceSession) async throws -> HandActionResult {
+        let ctx = makeContext(session: session, step: step)
+        let markFirst = ctx.onFirstAction
 
         switch step.action {
         case .openApp(let app):
@@ -236,9 +543,11 @@ public actor ExecutionEngine {
             return res
 
         case .clickElementRef(let ref):
+            try await confirmRiskyClick(label: axHand.elementTitle(ref: ref) ?? "", planConfirmed: planConfirmed, session: session)
             return try axHand.click(ref: ref, onFirstAction: markFirst)
 
         case .clickElementByName(let query, let preferredRole):
+            try await confirmRiskyClick(label: query, planConfirmed: planConfirmed, session: session)
             return try axHand.clickByName(query, preferredRole: preferredRole, onFirstAction: markFirst)
 
         case .blockedAction(let reason):
@@ -246,7 +555,88 @@ public actor ExecutionEngine {
 
         case .confirmableAction(let summary):
             throw EngineError.requiresConfirmation(summary)
+
+        case .op(let call):
+            return try await performOp(call, step: step, ctx: ctx, planConfirmed: planConfirmed, session: session)
         }
+    }
+
+    private func performOp(
+        _ call: OpCall, step: PlanStep, ctx baseCtx: ExecContext, planConfirmed: Bool, session: TraceSession
+    ) async throws -> HandActionResult {
+        var ctx = baseCtx
+        switch call.name {
+        case "reply":
+            ctx.markFirst()
+            let text = call.args["text"] ?? ""
+            return HandActionResult(tier: .urlAndWorkspace, summary: text, reply: text)
+        case "agent.stop":
+            ctx.markFirst()
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Остановлено")
+        case "agent.ask":
+            // The model asks the user before something it is unsure about; the answer goes back to the model.
+            guard confirmation != nil else { return HandActionResult(tier: .urlAndWorkspace, summary: "Подтверждение недоступно", detail: "no") }
+            let request = ConfirmationRequest(action: call.args["action"] ?? step.description, recipient: call.args["recipient"])
+            let yes = await askConfirmation(request, session: session)
+            return HandActionResult(tier: .urlAndWorkspace, summary: yes ? "Пользователь: да" : "Пользователь: нет", detail: yes ? "yes" : "no")
+        case "agent.help":
+            ctx.markFirst()
+            let text = "Скажите, что сделать: «открой Заметки», «громкость 30», «закрой вкладки про YouTube», «найди в Википедии Swift»."
+            return HandActionResult(tier: .urlAndWorkspace, summary: text, reply: text)
+        case "agent.mode":
+            ctx.markFirst()
+            let mode = call.args["mode"] ?? "fast"
+            UserDefaults.standard.set(mode, forKey: "skydrive.modelMode")
+            return HandActionResult(tier: .urlAndWorkspace, summary: mode == "accurate" ? "Режим: точный" : "Режим: быстрый", reply: mode == "accurate" ? "Режим: точный" : "Режим: быстрый")
+        case "agent.repeat":
+            ctx.markFirst()
+            guard let prev = repeatablePlan else { throw HandError.actionFailed("Повторять нечего") }
+            var results: [HandActionResult] = []
+            for st in prev.steps {
+                results.append(try await perform(st, planConfirmed: true, session: session))
+            }
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Повторено: " + prev.routeName, reply: results.last(where: { $0.reply != nil })?.reply)
+        case "ax.snapshot":
+            return try await perform(PlanStep(id: step.id, action: .captureWindowSnapshot(maxElements: Int(call.args["max"] ?? "") ?? 300), description: step.description), planConfirmed: planConfirmed, session: session)
+        case "ax.click_ref":
+            guard let r = Int(call.args["ref"] ?? "") else { throw HandError.actionFailed("Нет номера элемента") }
+            return try await perform(PlanStep(id: step.id, action: .clickElementRef(r), description: step.description), planConfirmed: planConfirmed, session: session)
+        case "ax.click_name":
+            return try await perform(PlanStep(id: step.id, action: .clickElementByName(call.args["name"] ?? "", preferredRole: call.args["role"]), description: step.description), planConfirmed: planConfirmed, session: session)
+        default:
+            break
+        }
+
+        guard let handler = registry.handler(for: call.name) else {
+            throw HandError.unsupported("Операция недоступна: \(call.name)")
+        }
+
+        var request: ConfirmationRequest?
+        switch try await handler.preflight(call, context: ctx) {
+        case .proceed: break
+        case .refuse(let why): throw EngineError.refused(why)
+        case .confirm(let r): request = r
+        }
+        if request == nil, RiskTable.classify(call) == .requiresConfirmation {
+            request = ConfirmationRequest(action: step.description)
+        }
+        if let request, !planConfirmed {
+            guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
+            guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
+            try checkStop()
+        }
+        ctx.confirmed = true
+        return try await handler.perform(call, context: ctx)
+    }
+
+    private var repeatablePlan: ExecutionPlan?
+
+    /// Sending, paying, deleting: the label of the button decides, not the model or the library.
+    private func confirmRiskyClick(label: String, planConfirmed: Bool, session: TraceSession) async throws {
+        guard let request = RiskTable.clickRequest(label: label), !planConfirmed else { return }
+        guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
+        guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
+        try checkStop()
     }
 
     private func topologicalWaves(_ steps: [PlanStep]) -> [[PlanStep]]? {

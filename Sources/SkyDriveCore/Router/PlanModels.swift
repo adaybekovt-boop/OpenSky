@@ -1,5 +1,11 @@
 import Foundation
 
+public enum PlanSource: String, Codable, Sendable, Equatable {
+    case reflex
+    case memory
+    case model
+}
+
 public enum RiskClass: String, Codable, Sendable, Equatable {
     case reversible
     case requiresConfirmation = "requires_confirmation"
@@ -16,9 +22,13 @@ public enum StepAction: Sendable, Equatable {
     case clickElementByName(String, preferredRole: String?)
     case blockedAction(reason: String)
     case confirmableAction(summary: String)
+    /// Generic operation from the op catalog (library commands, model tools).
+    case op(OpCall)
 
     public var tier: HandTier {
         switch self {
+        case .op(let call):
+            return OpRegistry.standard.tier(of: call)
         case .openApp, .hideApp, .openURL:
             return .urlAndWorkspace
         case .runScript:
@@ -55,12 +65,27 @@ public struct ExecutionPlan: Sendable, Equatable {
     public let routeName: String
     public let confidence: Double
     public let steps: [PlanStep]
+    /// Library command id (nil for legacy hard-coded routes).
+    public let commandID: String?
+    /// Reply template resolved with slot values, shown in the panel after success.
+    public let say: String?
+    /// Risk declared by the data; the engine's table may only raise it.
+    public let declaredRisk: RiskClass?
+    /// Where the plan came from.
+    public let source: PlanSource
 
-    public init(inputText: String, routeName: String, confidence: Double, steps: [PlanStep]) {
+    public init(
+        inputText: String, routeName: String, confidence: Double, steps: [PlanStep],
+        commandID: String? = nil, say: String? = nil, declaredRisk: RiskClass? = nil, source: PlanSource = .reflex
+    ) {
         self.inputText = inputText
         self.routeName = routeName
         self.confidence = confidence
         self.steps = steps
+        self.commandID = commandID
+        self.say = say
+        self.declaredRisk = declaredRisk
+        self.source = source
     }
 
     public var primaryTier: Int? {

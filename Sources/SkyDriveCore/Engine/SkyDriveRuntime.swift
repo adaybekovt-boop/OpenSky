@@ -9,17 +9,20 @@ public final class SkyDriveRuntime: @unchecked Sendable {
     public let store: SQLiteStore?
     public let axHand: AccessibilityHand
     public let scriptHand: ScriptHand
+    public let library: CommandLibrary?
 
     public init(
         catalog: AppCatalog,
         store: SQLiteStore?,
         traceRecorder: TraceRecorder,
-        snapshotEngine: any WindowSnapshotEngine = SwiftAXSnapshotEngine()
+        snapshotEngine: any WindowSnapshotEngine = SwiftAXSnapshotEngine(),
+        library: CommandLibrary? = CommandLibrary.load(knownOps: OpRegistry.allKnownOps)
     ) {
         self.catalog = catalog
         self.store = store
         self.traceRecorder = traceRecorder
-        self.router = CommandRouter(catalog: catalog)
+        self.library = library
+        self.router = CommandRouter(catalog: catalog, library: library)
         self.axHand = AccessibilityHand(snapshotEngine: snapshotEngine)
         self.scriptHand = ScriptHand()
         self.engine = ExecutionEngine(
@@ -28,7 +31,9 @@ public final class SkyDriveRuntime: @unchecked Sendable {
             axHand: axHand,
             riskPolicy: RiskPolicy(),
             traceRecorder: traceRecorder,
-            store: store
+            store: store,
+            catalog: catalog,
+            tables: library?.tables ?? .empty
         )
     }
 
@@ -68,6 +73,8 @@ public final class SkyDriveRuntime: @unchecked Sendable {
 
         return runtime
     }
+
+    // MARK: running a command
 
     public func run(command: String) async -> ExecutionOutcome {
         await engine.execute(text: command, using: router)

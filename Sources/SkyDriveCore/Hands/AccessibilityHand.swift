@@ -8,6 +8,11 @@ public final class AccessibilityHand: @unchecked Sendable {
         self.snapshotEngine = snapshotEngine
     }
 
+    /// Title of element `ref` in the latest snapshot, if there is one.
+    public func elementTitle(ref: Int) -> String? {
+        snapshotEngine.latestSnapshot()?.elements.first { $0.ref == ref }?.title
+    }
+
     public func isTrusted() -> Bool {
         snapshotEngine.isAccessibilityTrusted()
     }

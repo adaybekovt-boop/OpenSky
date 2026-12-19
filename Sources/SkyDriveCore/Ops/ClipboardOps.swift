@@ -1,0 +1,54 @@
+import AppKit
+import Foundation
+
+struct ClipboardOps: OperationHandler {
+    let ops = ["clip.read", "clip.set", "clip.clear", "clip.open_url", "clip.search"]
+
+    func tier(of op: OpCall) -> HandTier { .urlAndWorkspace }
+
+    func perform(_ op: OpCall, context ctx: ExecContext) async throws -> HandActionResult {
+        try Task.checkCancellation()
+        let pb = NSPasteboard.general
+        ctx.markFirst()
+        switch op.name {
+        case "clip.read":
+            guard let s = pb.string(forType: .string), !s.isEmpty else {
+                return HandActionResult(tier: .urlAndWorkspace, summary: "Буфер пуст", reply: "Буфер обмена пуст")
+            }
+            let shown = s.count > 400 ? String(s.prefix(400)) + "…" : s
+            return HandActionResult(tier: .urlAndWorkspace, summary: "В буфере: \(s.count) симв.", reply: shown)
+        case "clip.set":
+            let t = try OpArgs.string(op, "text")
+            pb.clearContents()
+            pb.setString(t, forType: .string)
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Скопировано: \(t.prefix(60))")
+        case "clip.clear":
+            pb.clearContents()
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Буфер очищен")
+        case "clip.open_url":
+            let raw = (pb.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let url = Self.extractURL(raw) else { throw HandError.actionFailed("В буфере нет ссылки") }
+            let r = try await ctx.hands.url.openURL(url, inApp: nil, activates: true, onFirstAction: nil)
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Открыто: \(url.absoluteString)", visibleConfirmed: r.visibleConfirmed)
+        case "clip.search":
+            let text = (pb.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { throw HandError.actionFailed("Буфер пуст") }
+            let tpl = op.args["template"].flatMap { $0.isEmpty ? nil : $0 } ?? "https://www.google.com/search?q={q}"
+            let q = CommandLibrary.percentEncode(String(text.prefix(300)))
+            guard let url = URL(string: tpl.replacingOccurrences(of: "{q}", with: q)) else { throw HandError.invalidURL(tpl) }
+            let r = try await ctx.hands.url.openURL(url, inApp: nil, activates: true, onFirstAction: nil)
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Поиск: \(text.prefix(40))", visibleConfirmed: r.visibleConfirmed)
+        default:
+            throw HandError.unsupported("Неизвестная операция \(op.name)")
+        }
+    }
+
+    static func extractURL(_ s: String) -> URL? {
+        if s.hasPrefix("http://") || s.hasPrefix("https://"), let u = URL(string: s) { return u }
+        let first = s.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? s
+        if first.contains("."), !first.hasPrefix("."), !first.hasSuffix("."), let tld = first.split(separator: ".").last, tld.count >= 2, tld.allSatisfy({ $0.isLetter }) {
+            return URL(string: "https://\(first)")
+        }
+        return nil
+    }
+}

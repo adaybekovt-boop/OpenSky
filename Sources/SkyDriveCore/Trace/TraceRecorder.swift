@@ -59,6 +59,15 @@ public final class TraceSession: @unchecked Sendable {
         trace.events.append(TraceEvent(stage: stage, offsetMs: elapsed, timestamp: nowDate, detail: detail))
     }
 
+    public func setSource(_ source: PlanSource) {
+        lock.lock()
+        defer { lock.unlock() }
+        trace.planSource = source.rawValue
+    }
+
+    /// Offset (ms from the session origin) of now.
+    public func nowOffsetMs() -> Double { elapsedMs() }
+
     public func setRoute(name: String, handTier: Int?) {
         lock.lock()
         defer { lock.unlock() }

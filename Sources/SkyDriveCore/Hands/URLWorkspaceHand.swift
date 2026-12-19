@@ -1,8 +1,24 @@
 import AppKit
 import Foundation
 
+/// What a test harness may intercept instead of letting the hand touch the user's real apps and browser tabs.
+public enum HandIntercept: Sendable {
+    case openApp(AppEntry)
+    case hideApp(AppEntry)
+    case openURL(URL, AppEntry?)
+}
+
 public final class URLWorkspaceHand: @unchecked Sendable {
+    /// Test hook: return true to swallow the action (it is reported as done, nothing is launched or opened).
+    public var interceptor: (@Sendable (HandIntercept) -> Bool)?
+
     public init() {}
+
+    private func intercepted(_ what: HandIntercept, summary: String, onFirstAction: (@Sendable () -> Void)?) -> HandActionResult? {
+        guard let hook = interceptor, hook(what) else { return nil }
+        onFirstAction?()
+        return HandActionResult(tier: .urlAndWorkspace, summary: summary, visibleConfirmed: false, detail: "intercepted")
+    }
 
     /// Tier 1: Launch or activate an application via NSWorkspace, awaiting activation event (no fixed sleeps).
     public func openApp(
@@ -11,6 +27,7 @@ public final class URLWorkspaceHand: @unchecked Sendable {
         onFirstAction: (@Sendable () -> Void)? = nil
     ) async throws -> HandActionResult {
         try Task.checkCancellation()
+        if let r = intercepted(.openApp(app), summary: "Открыто (перехвачено): \(app.displayName)", onFirstAction: onFirstAction) { return r }
 
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID)
             .first(where: { !$0.isTerminated })
@@ -77,6 +94,7 @@ public final class URLWorkspaceHand: @unchecked Sendable {
         onFirstAction: (@Sendable () -> Void)? = nil
     ) async throws -> HandActionResult {
         try Task.checkCancellation()
+        if let r = intercepted(.openURL(url, app), summary: "Открыт URL (перехвачено): \(url.absoluteString)", onFirstAction: onFirstAction) { return r }
 
         let config = NSWorkspace.OpenConfiguration()
         config.activates = activates
@@ -128,6 +146,7 @@ public final class URLWorkspaceHand: @unchecked Sendable {
         onFirstAction: (@Sendable () -> Void)? = nil
     ) async throws -> HandActionResult {
         try Task.checkCancellation()
+        if let r = intercepted(.hideApp(app), summary: "Скрыто (перехвачено): \(app.displayName)", onFirstAction: onFirstAction) { return r }
         onFirstAction?()
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID)
             .first(where: { !$0.isTerminated })

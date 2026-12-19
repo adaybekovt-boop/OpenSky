@@ -1,0 +1,299 @@
+{
+  "commands": [
+    {
+      "id": "notes.new",
+      "category": "pim",
+      "title": "Новая заметка",
+      "slots": {
+        "text": {
+          "type": "text"
+        }
+      },
+      "phrases": [
+        "(создай|создать|сделай|сделать|открой|new|make) [новую ]заметку",
+        "(новая заметка|new note)",
+        "(создай|сделай) заметку [с текстом ]{text}",
+        "(запиши|запомни|сохрани) в заметки {text}",
+        "(заметка|заметку) {text}",
+        "(запиши|добавь) заметку {text}",
+        "(создай|создать|сделай|сделать|добавь|добавить|открой|начни|начать|заведи|завести|набросай|new|make|create|add|start) [новую|одну|ещё одну|еще одну|пустую|быструю] заметку [в заметках|в заметки|в приложении заметки|в блокнот|в блокноте|в приложении заметок]",
+        "(новая|новую|пустая|пустую|быстрая|быструю|ещё одна|еще одна|одна новая) (заметка|заметку) [в заметках|в блокноте]",
+        "(мне нужно|мне надо|надо|нужно|хочу|я хочу|нужна|мне нужна) (создать|сделать|добавить|записать|завести|написать|начать) (заметку|новую заметку)",
+        "(создай|создать|сделай|сделать|добавь|добавить|запиши|записать|заведи|завести|набросай|сохрани|сохранить) [новую|одну|ещё одну|еще одну] заметку (с текстом|с названием|под названием|о том что|про|о|об|на тему|с заголовком|текст) {text}",
+        "(запиши|запомни|сохрани|занеси|внеси|добавь|закинь|положи|кинь|скинь|помести|напиши|набросай|записать|сохранить|добавить) [это|мне|себе|туда] (в заметки|в заметку|в заметках|в блокнот|в блокноте|в notes|в приложение заметки|в приложение заметок|на заметку|в мои заметки|в приложении заметки|в приложении заметок) {text}",
+        "(новая заметка|новую заметку|быстрая заметка|быструю заметку|note) {text}",
+        "(create|make|add|start|open|new|take|write|compose|save) [a|an|the|my|new|quick|blank] [new|quick|blank] note (saying|about|that|with|titled|called|with text|with the text|on|for|to self) {text}",
+        "(make|take|write|add|create|save|jot) [a] note (of|about|that|saying|to self|for) {text}",
+        "(note|note to self|new note|quick note|take a note|make a note|add a note|add note|jot down|write down|note down) {text}",
+        "(add|put|save|write|jot|store) [this|that|it|the following] (to|in|into) [my|the] notes {text}",
+        "(new note|create a note|create note|make a note|make note|add a note|start a note|take a note|open a note|open a new note|start a new note|create a new note|make a new note|add a new note|a new note)"
+      ],
+      "steps": [
+        {
+          "op": "notes.new",
+          "args": {
+            "text": "{text}"
+          },
+          "caption": "Новая заметка"
+        }
+      ]
+    },
+    {
+      "id": "reminders.add",
+      "category": "pim",
+      "title": "Напоминание",
+      "priority": -1,
+      "slots": {
+        "text": {
+          "type": "text"
+        }
+      },
+      "phrases": [
+        "(напомни|напомнить|добавь напоминание|создай напоминание|remind me|поставь напоминание|запиши напоминание) {text}",
+        "(добавь|поставь|создай) (в напоминания|в список дел|задачу) {text}",
+        "(напоминание|задача) {text}",
+        "(не забыть|запомни) {text}",
+        "(напомни|напомнить|напомните|напоминай) [мне|нам|себе] {text}",
+        "(напомни|напомнить|напомните) [мне|нам] (про|о|об|что|чтобы) {text}",
+        "(добавь|добавить|создай|создать|поставь|поставить|сделай|сделать|запиши|записать|заведи|завести|оформи|внеси|занеси) [новое|одно|ещё одно|еще одно] (напоминание|напоминалку) [про|о|об|что|чтобы|на|с текстом|с названием|под названием] {text}",
+        "(новое|новая|ещё одно|еще одно) (напоминание|напоминалка|задача|задачу|напоминалку) {text}",
+        "(добавь|добавить|поставь|поставить|создай|создать|запиши|записать|занеси|внеси|закинь|кинь|скинь|положи|помести|сохрани|сохранить) [это|мне|себе|туда] (в напоминания|в напоминание|в напоминалки|в список дел|в задачи|в список задач|в список|в мои напоминания|в приложение напоминания|в приложение напоминаний|в приложении напоминания|в напоминалку|в to-do|в todo|в список покупок|на сегодня) {text}",
+        "(добавь|добавить|поставь|поставить|создай|создать|запиши|записать|заведи|завести) [мне|себе|новую|новое|одну|ещё одну|еще одну] (задачу|задачку|таск|дело|пункт|пункт в список|пункт в список дел) [про|о|об|что|чтобы|на|с текстом|с названием|под названием] {text}",
+        "(мне нужно не забыть|мне надо не забыть|надо не забыть|нужно не забыть|не забудь|не дай мне забыть|не дай забыть|чтобы я не забыл|чтобы я не забыла|чтобы не забыть|не позволь забыть|помоги не забыть|помоги мне не забыть|мне нужно запомнить|надо запомнить|нужно запомнить|нужно помнить|не забыть бы) [про|о|об|что|чтобы] {text}",
+        "(запомни|запомнить|не забывай|помни) [мне|для меня|что|это|про|о|об|вот это] {text}",
+        "(remind me|remind me to|remind me about|remind me that|remind me of|remind us|remind us to|remind us about|remind myself|remind myself to|remind myself about|remember to|don't let me forget|dont let me forget|do not let me forget|help me remember|help me remember to|make sure i remember|make sure i remember to|please remind me|can you remind me|can you remind me to) {text}",
+        "(add|create|make|set|set up|new|put|write|save) [a|an|the|new|my|one] reminder [to|about|that|for|of|saying|called|titled|with text|with the text|on] {text}",
+        "(reminder|new reminder|add reminder|create reminder|make reminder|set reminder|add a reminder|create a reminder|make a reminder|set a reminder|new task|add task|add a task|create a task|create task|make a task|new to-do|new todo|add todo|add to-do|todo|to-do|to do) {text}",
+        "(add|put|save|write|jot|store) [this|that|it] (to|in|into|on) [my|the] (reminders|to-do list|todo list|to do list|task list|todo|to-do|reminders list|list|tasks) {text}"
+      ],
+      "steps": [
+        {
+          "op": "reminders.add",
+          "args": {
+            "text": "{text}"
+          },
+          "caption": "Напоминание: {text}"
+        }
+      ]
+    },
+    {
+      "id": "reminders.in",
+      "category": "pim",
+      "title": "Напомнить через время",
+      "priority": 1,
+      "slots": {
+        "d": {
+          "type": "duration"
+        },
+        "text": {
+          "type": "text"
+        }
+      },
+      "phrases": [
+        "(напомни|напомнить|remind me) [мне ]через {d} {text}",
+        "(поставь|создай|добавь) напоминание через {d} {text}",
+        "через {d} (напомни|напомнить) [мне ]{text}",
+        "(напомни) {text} через {d}",
+        "(напомни|напомнить|напомните|напоминай) [мне|нам|себе] через {d} [про|о|об|что|чтобы|насчёт|насчет|по поводу] {text}",
+        "через {d} (напомни|напомнить|напомните|напоминай) [мне|нам|себе] [про|о|об|что|чтобы|насчёт|насчет|по поводу] {text}",
+        "(поставь|создай|добавь|сделай|поставить|создать|добавить|сделать|заведи|завести|запиши|записать|оформи) [мне|себе|новое|одно] (напоминание|напоминалку) (через|спустя|ровно через|в течение) {d} [про|о|об|что|чтобы|насчёт|насчет|по поводу] {text}",
+        "(напоминание|напоминалка|напоминалку) через {d} [про|о|об|что|чтобы|насчёт|насчет|по поводу] {text}",
+        "(напомни|напомнить|напомните) [мне|нам|себе] [про|о|об|что|чтобы|насчёт|насчет|по поводу] {text} через {d}",
+        "(напомни|напомнить|напомните) [мне] (спустя|ровно через|через ровно|через ещё|через еще|в течение) {d} [про|о|об|что|чтобы|насчёт|насчет|по поводу] {text}",
+        "(remind me|remind me to|remind me about|remind me that|remind us|remind us to|remind myself|remind myself to|please remind me|can you remind me|can you remind me to) (in|after|within) {d} [to|about|that|of|for|saying] {text}",
+        "(remind me|remind us|remind myself|please remind me|can you remind me) [to|about|that|of|for] {text} (in|after|within) {d}",
+        "(in|after|within) {d} (remind me|remind me to|remind me about|remind me that|remind us|remind us to|remind myself|remind myself to|please remind me) [to|about|that|of|for|saying] {text}",
+        "(set|add|create|make|put) [a|an|the|me a|my|new|one] reminder (in|after|within|for) {d} [to|about|that|of|for|saying] {text}",
+        "(set|add|create|make|put) [a|an|the|me a|my|new|one] reminder [to|about|that|of|for|saying] {text} (in|after|within) {d}"
+      ],
+      "steps": [
+        {
+          "op": "reminders.add",
+          "args": {
+            "text": "{text}",
+            "in_seconds": "{d}"
+          },
+          "caption": "Напоминание через {d.display}: {text}"
+        }
+      ]
+    },
+    {
+      "id": "calendar.event",
+      "category": "pim",
+      "title": "Событие в календаре",
+      "slots": {
+        "text": {
+          "type": "text"
+        },
+        "d": {
+          "type": "duration"
+        }
+      },
+      "phrases": [
+        "(создай|создать|добавь|добавить|поставь|запиши|new) (событие|встречу|мероприятие|встречу в календарь|событие в календарь) {text}",
+        "(запиши|добавь|поставь) в календарь {text}",
+        "(календарь|событие|встреча) {text}",
+        "(создай|добавь|поставь) (событие|встречу) через {d} {text}",
+        "(создай|создать|добавь|добавить|поставь|поставить|запланируй|запланировать|назначь|назначить|организуй|занеси|внеси|заведи|new|add|create) [новое|новую|одно|одну|мне] (событие|встречу|мероприятие|звонок|созвон|совещание|собрание) {text}",
+        "(создай|добавь|поставь|запиши|запланируй|внеси|занеси) (в календарь|в календаре|в календарик|в мой календарь|на календарь) [новое|новую|одно] [событие|встречу|звонок|созвон] {text}",
+        "(запиши|добавь|поставь|внеси|занеси|закинь|запланируй|сохрани) [это|мне|себе|туда] (в календарь|в календаре|в календарик|в мой календарь|на календарь|в приложение календарь|в приложение календаря|в приложении календарь) {text}",
+        "(календарь|в календарь|в календаре|событие|встреча|встречу|звонок|созвон|собрание|совещание|мероприятие|новое событие|новая встреча|новая запись|запись в календарь|запись в календаре) {text}",
+        "(создай|добавь|поставь|запиши|запланируй|назначь|занеси|внеси) [новое|новую] (событие|встречу|звонок|созвон|собрание|совещание) (через|спустя) {d} [про|о|об|с названием|под названием|на тему] {text}",
+        "(создай|добавь|поставь|запиши|запланируй|назначь|занеси|внеси) (событие|встречу|звонок|созвон|собрание|совещание) {text} (через|спустя) {d}",
+        "(запиши|добавь|поставь|запланируй|внеси|занеси) (в календарь|в календаре|на календарь|в мой календарь) через {d} {text}",
+        "(create|add|schedule|book|plan|new) [a|the|my|new|me a] (event|meeting|appointment|call|calendar event) [called|about|for|with] {text}",
+        "(add|put|schedule|write|save|create) [this|that|it] (to|in|on|into) [my|the] calendar [event|meeting|appointment|call] {text}",
+        "(calendar|event|meeting|appointment|schedule) {text}",
+        "(create|add|schedule|book|plan|set up|set|new) [a|the|my|new|me a] (event|meeting|appointment|call) (in|after) {d} [called|about|for|with|on] {text}",
+        "(schedule|add|create|book|plan) [a|an|the|my|new] (event|meeting|appointment|call) {text} (in|after) {d}"
+      ],
+      "steps": [
+        {
+          "op": "calendar.new_event",
+          "args": {
+            "title": "{text}",
+            "in_seconds": "{d}",
+            "duration": "3600"
+          },
+          "caption": "Событие: {text}"
+        }
+      ]
+    },
+    {
+      "id": "mail.new",
+      "category": "pim",
+      "title": "Новое письмо",
+      "phrases": [
+        "(напиши|создай|новое|открой|new|compose) [новое ](письмо|имейл|email|мейл|почту|e-mail)",
+        "(новое письмо|new email|new mail)",
+        "(создай|напиши) черновик письма",
+        "(напиши|создай|новое|открой|new|compose|набросай|составь|начни|начать|сделай|сделать|создать|написать|составить|открыть|заведи|подготовь) [новое|новый|пустое|пустой|одно|мне] (письмо|имейл|мейл|email|e-mail|емейл|эмейл|почту|письмо в почте|письмо в почту|черновик письма|черновик имейла|черновик мейла)",
+        "(мне нужно|мне надо|надо|нужно|хочу|я хочу|нужна|надо бы|пора|хочется) (написать|создать|составить|отправить|набросать|начать|сделать) [новое|одно|одно новое|одно короткое|короткое] (письмо|имейл|мейл|email|e-mail|емейл|эмейл|сообщение на почту)",
+        "(новое|новый|пустое|пустой|ещё одно|еще одно) (письмо|имейл|мейл|email|e-mail|емейл|эмейл|письмо в почте|письмо в почту)",
+        "(write|compose|draft|create|start|open|begin|make|new|prepare|type) [a|an|the|my|new|one] [new|blank|fresh|quick|short] (email|e-mail|mail|letter|email message|email draft|mail message|mail draft)",
+        "(new|blank|fresh|empty|another) (email|e-mail|mail|letter|email draft|mail draft|email message)",
+        "(open|launch|start|go to|take me to|bring up|show) [the|my] (mail|email|e-mail|inbox) (compose|composer|draft|new message|new email|new mail)",
+        "(compose|new|write) (mail|email|e-mail|email draft|mail draft)",
+        "(draft|compose|start) [a|an|my|the] (email|e-mail|mail)",
+        "(i need to|i want to|i have to|i'd like to|id like to|let me|let's|lets|gotta|need to|want to|have to) (write|compose|draft|send|create|start) [a|an|the|one] [new|quick|short] (email|e-mail|mail|letter)"
+      ],
+      "steps": [
+        {
+          "op": "mail.compose",
+          "args": {
+            "to": "",
+            "subject": "",
+            "body": ""
+          },
+          "caption": "Новое письмо"
+        }
+      ]
+    },
+    {
+      "id": "mail.to",
+      "category": "pim",
+      "title": "Письмо с текстом",
+      "priority": -1,
+      "slots": {
+        "to": {
+          "type": "word"
+        },
+        "text": {
+          "type": "text"
+        }
+      },
+      "phrases": [
+        "(напиши|отправь|создай|составь) письмо {to} {text}",
+        "(напиши|составь) (имейл|email|мейл) {to} {text}",
+        "(письмо) {to} {text}",
+        "(напиши|отправь|создай|составь|набросай|подготовь|пошли|отправить|написать|составить|создать|подготовить|накидай|накидать) [новое|одно|короткое|мне] (письмо|имейл|мейл|email|e-mail|емейл|эмейл) [для|на имя] {to} [с текстом|что|о том что|с содержанием|с темой|про|о|об|текст|с таким текстом|такого содержания] {text}",
+        "(напиши|отправь|пошли|составь|набросай|подготовь|отправить|написать|накидай) {to} [новое|короткое|небольшое|одно|мне] (письмо|имейл|мейл|email|e-mail|емейл|эмейл|на почту|на имейл|на мейл|на email|по почте|на электронную почту|на e-mail|на емейл) [с текстом|что|о том что|с содержанием|с темой|про|о|об|текст|такого содержания] {text}",
+        "(напиши|отправь|пошли|отправить|написать|накидай|набросай) (на почту|на имейл|на мейл|на email|на e-mail|по почте|на электронную почту|на емейл|по имейлу|по мейлу) {to} {text}",
+        "(письмо|имейл|мейл|email|e-mail|емейл|эмейл|почта|почту) (для|на имя|кому|адресату|на адрес) {to} {text}",
+        "(send|write|compose|draft|email|mail|shoot|fire off|type|create|prepare) [an|a|the|my|new|one|short|quick] [email|e-mail|mail|letter|new email|new mail|quick email|short email|email message] (to|for) {to} [saying|that|about|with|which says|with text|with the text|asking|telling|containing] {text}",
+        "(email|mail|e-mail) {to} [saying|that|about|with|which says|with text|with the text|asking|telling] {text}",
+        "(write|send|compose) {to} (an|a) (email|e-mail|mail|letter) [saying|that|about|with|which says|with text|asking|telling] {text}"
+      ],
+      "steps": [
+        {
+          "op": "mail.compose",
+          "args": {
+            "to": "{to}",
+            "subject": "",
+            "body": "{text}"
+          },
+          "caption": "Письмо: {to}"
+        }
+      ]
+    },
+    {
+      "id": "msg.new",
+      "category": "pim",
+      "title": "Новое сообщение",
+      "phrases": [
+        "(напиши|создай|новое|открой|new|compose) [новое ]сообщение",
+        "(новое сообщение|new message)",
+        "(открой|создай) черновик сообщения",
+        "(напиши|создай|новое|открой|new|compose|начни|начать|сделай|сделать|создать|написать|открыть|набросай|подготовь|заведи) [новое|новую|пустое|одно|одно новое|мне] (сообщение|смс|смс-ку|смску|sms|imessage|имесседж|айметсадж|сообщение в сообщениях|сообщение в imessage|текстовое сообщение|эсэмэску|эсэмэс|месседж)",
+        "(мне нужно|мне надо|надо|нужно|хочу|я хочу|нужна|надо бы|пора|хочется) (написать|создать|составить|отправить|набросать|начать|сделать) [новое|одно|одно новое|короткое] (сообщение|смс|смс-ку|смску|sms|imessage|имесседж|айметсадж|текстовое сообщение|месседж)",
+        "(новое|новую|пустое|ещё одно|еще одно) (сообщение|смс|смску|sms|imessage|имесседж|айметсадж|текстовое сообщение|месседж|сообщение в сообщениях)",
+        "(новый|новую|пустой) (чат|диалог|переписку|разговор) [в сообщениях|в imessage|в айметсадж|в приложении сообщения]",
+        "(открой|создай|начни|начать|открыть|создать|сделай) (новый|новую|пустой) (чат|диалог|переписку) [в сообщениях|в imessage|в айметсадж]",
+        "(write|compose|draft|create|start|open|begin|make|new|type) [a|an|the|my|new|one] [new|blank|fresh|quick|short|text] (message|text|text message|sms|imessage|i message|chat|conversation|msg)",
+        "(new|blank|fresh|another) (message|text|text message|sms|imessage|i message|chat|conversation|msg)",
+        "(open|launch|start|go to|take me to|bring up) [the|my] (messages|imessage|i message|messages app|texts) (compose|composer|draft|new message|new chat|new conversation|new text)",
+        "(i need to|i want to|i have to|i'd like to|id like to|let me|let's|lets|gotta|need to|want to|have to) (write|compose|draft|send|create|start|text) [a|an|the|one] [new|quick|short] (message|text|text message|sms|imessage)"
+      ],
+      "steps": [
+        {
+          "op": "msg.compose",
+          "args": {
+            "to": "",
+            "text": ""
+          },
+          "caption": "Новое сообщение"
+        }
+      ]
+    },
+    {
+      "id": "msg.send",
+      "category": "pim",
+      "title": "Отправить сообщение",
+      "risk": "confirm",
+      "priority": -1,
+      "slots": {
+        "to": {
+          "type": "word"
+        },
+        "text": {
+          "type": "text"
+        }
+      },
+      "phrases": [
+        "(отправь|напиши|пошли|отправить|send|message) [сообщение ]{to} {text}",
+        "(напиши|отправь) в (imessage|айметсадж|сообщения) {to} {text}",
+        "(пошли|отправь) {to} [сообщение ]{text}",
+        "(напиши|отправь|пошли|шли|кинь|скинь|черкани|накидай|сообщи|передай|ответь|ответить|отправить|написать) {to} (сообщение|смс|смску|смс-ку|эсэмэс|эсэмэску|месседж|в сообщения|в сообщениях|в imessage|в айметсадж|в имесседж|в чат|в мессенджер) {text}",
+        "(напиши|отправь|пошли|шли|кинь|скинь|черкани|накидай|сообщи|передай|ответь|ответить|отправить|написать|скажи|скажите) {to} (что|о том что|чтобы|следующее|вот что|вот такое|текст|с текстом) {text}",
+        "(отправь|напиши|пошли|шли|кинь|скинь|черкани|отправить|написать|накидай) [сообщение|смс|смску|смс-ку|эсэмэс|эсэмэску|месседж] (для|на имя|контакту|абоненту|человеку|пользователю) {to} [что|о том что|с текстом|текст|следующее|вот что|вот такое] {text}",
+        "(отправь|напиши|пошли|шли|кинь|скинь|черкани|отправить|написать) (смс|смску|смс-ку|эсэмэс|эсэмэску|сообщение|месседж) {to} [что|с текстом|текст|следующее|вот что] {text}",
+        "(отправь|напиши|пошли|шли|кинь|скинь|черкани|отправить|написать) (в сообщения|в сообщениях|в imessage|в айметсадж|в имесседж|в чат|в мессенджер) {to} [что|с текстом|текст|следующее|вот что] {text}",
+        "(ответь|ответить|отвечай) {to} [что|с текстом|текст|следующее|вот что|так|вот так] {text}",
+        "(send|text|message|msg|imessage|i message|dm|tell|write|ping|shoot|drop|sms) [a|the|my|new|one|short|quick] [message|text|text message|sms|imessage|i message|note|dm|msg|line|ping] [to|for] {to} [saying|that|with|which says|about|with text|with the text|with message|with the message|the message|telling|asking|to say|and say|and tell|and ask] {text}",
+        "(tell|text|message|msg|ping|dm|notify|imessage|sms) {to} [that|to|about|saying|with|which says|the following|this|something|a message|a text|a text message|the message|the text] {text}",
+        "(send|text|message|dm) {to} (a message|a text|a text message|an imessage|an sms|a dm|a note|a msg) [saying|that|with|which says|about] {text}",
+        "(reply to|respond to|answer|write back to|text back|message back|get back to) {to} [saying|that|with|which says|about|with text] {text}"
+      ],
+      "steps": [
+        {
+          "op": "msg.send",
+          "args": {
+            "to": "{to}",
+            "text": "{text}"
+          },
+          "caption": "Отправить {to}: {text}"
+        }
+      ]
+    }
+  ]
+}

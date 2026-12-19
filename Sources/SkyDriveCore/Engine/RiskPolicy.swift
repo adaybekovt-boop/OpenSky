@@ -12,6 +12,8 @@ public struct RiskPolicy: Sendable {
             return .requiresConfirmation
         case .openApp, .hideApp, .openURL, .captureWindowSnapshot, .clickElementRef, .clickElementByName:
             return .reversible
+        case .op(let call):
+            return RiskTable.classify(call)
         case .runScript(let template):
             switch template {
             case .finderOpenFolder, .finderNewWindow, .finderFrontFolderPath,

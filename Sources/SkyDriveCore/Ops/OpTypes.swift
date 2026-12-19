@@ -1,0 +1,184 @@
+import CoreGraphics
+import Foundation
+
+/// A call into the operation catalog: the single vocabulary shared by library commands, memory and model tools.
+public struct OpCall: Sendable, Equatable, Hashable, Codable {
+    public var name: String
+    public var args: [String: String]
+
+    public init(_ name: String, _ args: [String: String] = [:]) {
+        self.name = name
+        self.args = args
+    }
+
+    public subscript(key: String) -> String? { args[key] }
+
+    public var summary: String {
+        let a = args.keys.sorted().map { "\($0)=\(args[$0] ?? "")" }.joined(separator: ", ")
+        return a.isEmpty ? name : "\(name)(\(a))"
+    }
+}
+
+/// What the user must say yes to.
+public struct ConfirmationRequest: Sendable, Equatable {
+    public var action: String
+    public var recipient: String?
+    public var detail: String?
+    public var items: [String]
+
+    public init(action: String, recipient: String? = nil, detail: String? = nil, items: [String] = []) {
+        self.action = action
+        self.recipient = recipient
+        self.detail = detail
+        self.items = items
+    }
+
+    public var oneLine: String {
+        var s = action
+        if let r = recipient, !r.isEmpty { s += " → \(r)" }
+        return s
+    }
+}
+
+public enum OpPreflight: Sendable, Equatable {
+    case proceed
+    case confirm(ConfirmationRequest)
+    case refuse(String)
+}
+
+public protocol ConfirmationProvider: Sendable {
+    /// Suspends until the user answers (voice «да»/«нет», Enter/Esc). Returning false declines the step.
+    func confirm(_ request: ConfirmationRequest) async -> Bool
+}
+
+/// Visual / UI feedback channel. Implementations must return immediately (fire-and-forget).
+public protocol AgentEventSink: Sendable {
+    func emit(_ event: AgentEvent)
+}
+
+public enum AgentPhase: String, Sendable, Equatable {
+    case idle, listening, thinking, acting, awaitingConfirmation
+}
+
+public enum AgentEvent: Sendable, Equatable {
+    case phase(AgentPhase)
+    case stepStarted(index: Int, total: Int, caption: String, target: CGPoint?)
+    case stepFinished(index: Int, ok: Bool, target: CGRect?)
+    case caption(String)
+    case confirmation(ConfirmationRequest)
+    case reply(String)
+    case planPreview([String])
+    case stopped
+}
+
+/// Per-run switches. Tests use them to confine browser operations to a test window / backend.
+public struct RunOptions: @unchecked Sendable {
+    public var dryRun: Bool = false
+    public var browserScope: BrowserScope = BrowserScope()
+    public var chromiumBackend: (any ChromiumBackend)?
+    /// Where screenshots and created files go when set (tests); nil ⇒ the user's usual folders.
+    public var outputDirectory: URL?
+    /// Folders searched for «найди файл …» (tests point this at their sandbox); nil ⇒ the home folder.
+    public var searchRoots: [URL]?
+    public init() {}
+}
+
+public struct HandSet: Sendable {
+    public let url: URLWorkspaceHand
+    public let script: ScriptHand
+    public let ax: AccessibilityHand
+    public init(url: URLWorkspaceHand, script: ScriptHand, ax: AccessibilityHand) {
+        self.url = url
+        self.script = script
+        self.ax = ax
+    }
+}
+
+public struct ExecContext: Sendable {
+    public var catalog: AppCatalog
+    public var hands: HandSet
+    public var options: RunOptions
+    public var events: (any AgentEventSink)?
+    public var onFirstAction: (@Sendable () -> Void)?
+    public var tables: LibraryTables
+    /// True when the user already said «да» to this very step.
+    public var confirmed: Bool = false
+
+    public init(catalog: AppCatalog, hands: HandSet, options: RunOptions = RunOptions(), events: (any AgentEventSink)? = nil, onFirstAction: (@Sendable () -> Void)? = nil, tables: LibraryTables = .empty) {
+        self.tables = tables
+        self.catalog = catalog
+        self.hands = hands
+        self.options = options
+        self.events = events
+        self.onFirstAction = onFirstAction
+    }
+
+    public func markFirst() { onFirstAction?() }
+}
+
+public protocol OperationHandler: Sendable {
+    var ops: [String] { get }
+    func tier(of op: OpCall) -> HandTier
+    /// Cheap check before the step runs: dynamic confirmation (e.g. several tabs), refusals.
+    func preflight(_ op: OpCall, context: ExecContext) async throws -> OpPreflight
+    func perform(_ op: OpCall, context: ExecContext) async throws -> HandActionResult
+}
+
+public extension OperationHandler {
+    func preflight(_ op: OpCall, context: ExecContext) async throws -> OpPreflight { .proceed }
+}
+
+public final class OpRegistry: Sendable {
+    private let table: [String: any OperationHandler]
+
+    public init(handlers: [any OperationHandler]) {
+        var t: [String: any OperationHandler] = [:]
+        for h in handlers { for op in h.ops { t[op] = h } }
+        self.table = t
+    }
+
+    public var names: Set<String> { Set(table.keys) }
+
+    public func handler(for op: String) -> (any OperationHandler)? { table[op] }
+
+    public func tier(of call: OpCall) -> HandTier {
+        table[call.name]?.tier(of: call) ?? .urlAndWorkspace
+    }
+
+    /// Ops handled directly by the engine / runtime rather than a hand.
+    public static let engineOps: Set<String> = [
+        "ax.snapshot", "ax.click_ref", "ax.click_name",
+        "agent.stop", "agent.repeat", "agent.mode", "agent.help", "agent.ask", "reply",
+    ]
+
+    public static let standard = OpRegistry(handlers: [
+        AppOps(), AppMakeOps(), SystemOps(), LocalOps(), ClipboardOps(), FileOps(), ChromiumOps(), UIOps(), KeyOps(), MediaOps(), PIMOps(),
+    ])
+
+    public static var allKnownOps: Set<String> { standard.names.union(engineOps).union(["app.open", "app.hide", "url.open"]) }
+}
+
+// MARK: - Shared helpers for handlers
+
+enum OpArgs {
+    static func int(_ op: OpCall, _ key: String, default d: Int? = nil) throws -> Int {
+        if let s = op.args[key], let v = Int(s.trimmingCharacters(in: .whitespaces)) { return v }
+        if let d { return d }
+        throw HandError.actionFailed("нет числового аргумента «\(key)» у \(op.name)")
+    }
+
+    static func string(_ op: OpCall, _ key: String) throws -> String {
+        if let s = op.args[key], !s.isEmpty { return s }
+        throw HandError.actionFailed("нет аргумента «\(key)» у \(op.name)")
+    }
+
+    static func expandHome(_ path: String) -> String {
+        if path == "~" { return FileManager.default.homeDirectoryForCurrentUser.path }
+        if path.hasPrefix("~/") { return FileManager.default.homeDirectoryForCurrentUser.path + String(path.dropFirst(1)) }
+        return path
+    }
+}
+
+func quoteAS(_ s: String) -> String {
+    "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+}

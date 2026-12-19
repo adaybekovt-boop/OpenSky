@@ -199,6 +199,18 @@ final class SelfWindowAXVerifier: NSObject {
 struct SkyDriveBenchMain {
     static func main() async {
         let args = CommandLine.arguments
+        if args.count > 1, args[1] == "setup-scan" {
+            await SetupScan.run(args: Array(args.dropFirst(2)))
+            return
+        }
+        if args.count > 1, args[1] == "phase4" {
+            await Phase4Bench.run(args: Array(args.dropFirst(2)))
+            return
+        }
+        if args.count > 1, args[1] == "library-check" {
+            await LibraryCheck.run(Array(args.dropFirst(2)))
+            return
+        }
         let reportDirPath = parseStringArg(flag: "--out-dir", from: args)
             ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
                 .appendingPathComponent("bench_results").path

@@ -9,6 +9,14 @@ public enum TraceStage: String, Codable, Sendable, CaseIterable {
     case firstAction = "first_action"
     case visibleResult = "visible_result"
     case snapshotCollected = "snapshot_collected"
+    case stepStarted = "step_started"
+    case stepFinished = "step_finished"
+    case stopRequested = "stop_requested"
+    case modelCall = "model_call"
+    case modelFirstEvent = "model_first_event"
+    case modelResponse = "model_response"
+    case confirmationAsked = "confirmation_asked"
+    case confirmationResult = "confirmation_result"
     case completed = "completed"
     case failed = "failed"
     case cancelled = "cancelled"
@@ -55,6 +63,11 @@ public struct CommandTrace: Codable, Sendable, Equatable, Identifiable {
     public var outputSummary: String?
     public var errorMessage: String?
     public var events: [TraceEvent]
+    /// reflex / memory / model — where the plan came from.
+    public var planSource: String?
+
+    /// How many model requests this command cost (0 for reflex and memory plans).
+    public var modelCalls: Int { events.filter { $0.stage == .modelCall }.count }
 
     public init(
         id: UUID = UUID(),
@@ -65,8 +78,10 @@ public struct CommandTrace: Codable, Sendable, Equatable, Identifiable {
         status: TraceStatus = .running,
         outputSummary: String? = nil,
         errorMessage: String? = nil,
-        events: [TraceEvent] = []
+        events: [TraceEvent] = [],
+        planSource: String? = nil
     ) {
+        self.planSource = planSource
         self.id = id
         self.inputText = inputText
         self.startedAt = startedAt

@@ -1,0 +1,286 @@
+import AppKit
+import Foundation
+
+struct ChromiumOps: OperationHandler {
+    let ops = [
+        "br.window", "br.window.close", "br.tab.new", "br.tab.close", "br.tabs.close", "br.tab.goto", "br.tab.step",
+        "br.tab.pin", "br.tab.restore", "br.tab.nav", "br.tab.duplicate", "br.tab.copy_url", "br.tabs.list",
+    ]
+
+    func tier(of op: OpCall) -> HandTier {
+        op.name == "br.tab.pin" ? .accessibility : .appScript
+    }
+
+    // MARK: resolving
+
+    private func backend(_ ctx: ExecContext) -> any ChromiumBackend {
+        ctx.options.chromiumBackend ?? AppleScriptChromiumBackend(script: ctx.hands.script)
+    }
+
+    func resolveBrowser(_ op: OpCall, _ ctx: ExecContext) throws -> AppEntry {
+        let arg = op.args["browser"] ?? "auto"
+        if arg != "auto", !arg.isEmpty {
+            if let a = ctx.catalog.app(bundleID: arg) { return a }
+            if let m = ctx.catalog.bestMatch(for: arg, threshold: 0.8) { return m.app }
+        }
+        if let pref = ctx.options.browserScope.browser, let a = ctx.catalog.app(bundleID: pref) { return a }
+        if let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, let a = ctx.catalog.app(bundleID: front), a.isChromium { return a }
+        for r in NSWorkspace.shared.runningApplications {
+            if let id = r.bundleIdentifier, let a = ctx.catalog.app(bundleID: id), a.isChromium { return a }
+        }
+        if let brave = ctx.catalog.entries.first(where: { $0.bundleID.lowercased().contains("brave") }) { return brave }
+        if let any = ctx.catalog.entries.first(where: \.isChromium) { return any }
+        throw HandError.appNotFound("Chromium-браузер")
+    }
+
+    private func requireRunning(_ app: AppEntry, _ ctx: ExecContext) throws {
+        if ctx.options.chromiumBackend != nil { return }
+        guard NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).contains(where: { !$0.isTerminated }) else {
+            throw HandError.actionFailed("\(app.displayName) не запущен")
+        }
+    }
+
+    /// Tabs inside the allowed windows. `frontOnly` narrows to the front window.
+    private func visibleTabs(_ all: [TabInfo], _ ctx: ExecContext, frontOnly: Bool) -> [TabInfo] {
+        var tabs = all
+        if let ids = ctx.options.browserScope.windowIDs { tabs = tabs.filter { ids.contains($0.windowID) } }
+        if frontOnly, let front = tabs.map(\.windowIndex).min() { tabs = tabs.filter { $0.windowIndex == front } }
+        return tabs
+    }
+
+    private func selectTargets(_ op: OpCall, _ ctx: ExecContext, all: [TabInfo]) throws -> [TabInfo] {
+        let scope = op.args["scope"] ?? "all"
+        switch scope {
+        case "all":
+            return visibleTabs(all, ctx, frontOnly: true)
+        case "others":
+            return visibleTabs(all, ctx, frontOnly: true).filter { !$0.active }
+        default:
+            let title = op.args["title"] ?? ""
+            let site = op.args["site"] ?? ""
+            return visibleTabs(all, ctx, frontOnly: false).filter { t in
+                (!title.isEmpty && Self.titleMatches(t, word: title, tables: ctx.tables))
+                    || (!site.isEmpty && Self.siteMatches(t, site: site, tables: ctx.tables))
+            }
+        }
+    }
+
+    /// The registrable label of a site's home host: ru.wikipedia.org → wikipedia, www.youtube.com → youtube.
+    static func hostKey(_ s: SiteDef) -> String {
+        let host = URL(string: s.home)?.host?.lowercased() ?? s.id
+        let parts = host.split(separator: ".").map(String.init)
+        if parts.count >= 2 { return parts[parts.count - 2] }
+        return parts.first ?? s.id
+    }
+
+    static func siteMatches(_ t: TabInfo, site: String, tables: LibraryTables) -> Bool {
+        let key = site.lowercased()
+        if let def = tables.sites.first(where: { $0.id == key }) {
+            return t.host.contains(hostKey(def)) || t.host.contains(def.id)
+        }
+        return t.host.contains(key.replacingOccurrences(of: "www.", with: ""))
+    }
+
+    static func titleMatches(_ t: TabInfo, word: String, tables: LibraryTables) -> Bool {
+        let w = RuMorph.normalizeWord(word).trimmingCharacters(in: .whitespaces)
+        guard !w.isEmpty else { return false }
+        let hay = RuMorph.normalizeWord(t.title) + " " + t.url.lowercased()
+        if hay.contains(w) { return true }
+        let qStems = RuMorph.tokenize(word).map { RuMorph.caseStem($0.norm) }.filter { $0.count >= 3 }
+        let titleStems = RuMorph.tokenize(t.title).map { RuMorph.caseStem($0.norm) }
+        if !qStems.isEmpty, qStems.allSatisfy({ q in titleStems.contains(where: { $0.hasPrefix(q) || (q.hasPrefix($0) && $0.count >= 4) }) }) { return true }
+        // «ютуб» → host contains "youtube"
+        let wTokens = RuMorph.tokenize(word)
+        for def in tables.sites {
+            let names = (def.names + [def.title]).map(RuMorph.normalizeWord)
+            let matched = names.contains(w) || names.contains(where: { RuMorph.caseStem($0) == RuMorph.caseStem(w) && w.count >= 4 })
+                || (wTokens.count == 1 && names.contains(where: { RuMorph.caseStem($0) == RuMorph.caseStem(wTokens[0].norm) && wTokens[0].norm.count >= 4 }))
+            if matched, t.host.contains(hostKey(def)) { return true }
+        }
+        return false
+    }
+
+    // MARK: preflight
+
+    func preflight(_ op: OpCall, context ctx: ExecContext) async throws -> OpPreflight {
+        switch op.name {
+        case "br.tabs.close":
+            let app = try resolveBrowser(op, ctx)
+            try requireRunning(app, ctx)
+            let tabs = try await backend(ctx).listTabs(bundleID: app.bundleID)
+            let targets = try selectTargets(op, ctx, all: tabs)
+            if targets.isEmpty { return .refuse("Нет подходящих вкладок") }
+            if targets.count > 1 {
+                let what = describe(op)
+                return .confirm(ConfirmationRequest(
+                    action: "Закрыть вкладки: \(targets.count) (\(what))", recipient: app.displayName,
+                    items: targets.prefix(8).map(\.title)
+                ))
+            }
+            return .proceed
+        case "br.window.close":
+            let app = try resolveBrowser(op, ctx)
+            try requireRunning(app, ctx)
+            let tabs = visibleTabs(try await backend(ctx).listTabs(bundleID: app.bundleID), ctx, frontOnly: true)
+            if tabs.count > 1 {
+                return .confirm(ConfirmationRequest(action: "Закрыть окно с вкладками: \(tabs.count)", recipient: app.displayName, items: tabs.prefix(8).map(\.title)))
+            }
+            return .proceed
+        default:
+            return .proceed
+        }
+    }
+
+    private func describe(_ op: OpCall) -> String {
+        switch op.args["scope"] ?? "all" {
+        case "all": return "все в окне"
+        case "others": return "кроме текущей"
+        default:
+            if let t = op.args["title"], !t.isEmpty { return "по слову «\(t)»" }
+            if let s = op.args["site"], !s.isEmpty { return "сайт \(s)" }
+            return "по условию"
+        }
+    }
+
+    // MARK: perform
+
+    func perform(_ op: OpCall, context ctx: ExecContext) async throws -> HandActionResult {
+        try Task.checkCancellation()
+        let app = try resolveBrowser(op, ctx)
+        let be = backend(ctx)
+        switch op.name {
+        case "br.window":
+            let incognito = op.args["private"] == "1"
+            let url = op.args["url"].flatMap { $0.isEmpty ? nil : $0 }
+            if ctx.options.chromiumBackend == nil,
+               !NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).contains(where: { !$0.isTerminated }) {
+                _ = try await ctx.hands.url.openApp(app, activates: true, onFirstAction: ctx.onFirstAction)
+            }
+            ctx.markFirst()
+            try await be.newWindow(bundleID: app.bundleID, url: url, incognito: incognito)
+            return HandActionResult(tier: .appScript, summary: incognito ? "Приватное окно: \(app.displayName)" : "Новое окно: \(app.displayName)")
+
+        case "br.tab.new":
+            let url = op.args["url"].flatMap { $0.isEmpty ? nil : $0 }
+            if ctx.options.chromiumBackend == nil,
+               !NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).contains(where: { !$0.isTerminated }) {
+                _ = try await ctx.hands.url.openApp(app, activates: true, onFirstAction: ctx.onFirstAction)
+            }
+            let all = ctx.options.browserScope.windowIDs != nil ? try await be.listTabs(bundleID: app.bundleID) : []
+            let win = visibleTabs(all, ctx, frontOnly: true).first?.windowID
+            ctx.markFirst()
+            try await be.openTab(bundleID: app.bundleID, url: url, windowID: win)
+            return HandActionResult(tier: .appScript, summary: "Новая вкладка: \(app.displayName)")
+
+        case "br.tab.close":
+            try requireRunning(app, ctx)
+            ctx.markFirst()
+            let tabs = visibleTabs(try await be.listTabs(bundleID: app.bundleID), ctx, frontOnly: true)
+            guard let active = tabs.first(where: \.active) ?? tabs.last else { throw HandError.actionFailed("Нет открытых вкладок") }
+            try await be.closeTabs(bundleID: app.bundleID, tabs: [active])
+            ClosedTabStack.shared.push([active])
+            return HandActionResult(tier: .appScript, summary: "Закрыта вкладка: \(active.title.prefix(50))")
+
+        case "br.tabs.close":
+            try requireRunning(app, ctx)
+            ctx.markFirst()
+            let tabs = try await be.listTabs(bundleID: app.bundleID)
+            let targets = try selectTargets(op, ctx, all: tabs)
+            if targets.isEmpty { throw HandError.actionFailed("Нет подходящих вкладок") }
+            if targets.count > 1, !ctx.confirmed { throw HandError.actionFailed("Закрытие нескольких вкладок требует подтверждения") }
+            try await be.closeTabs(bundleID: app.bundleID, tabs: targets)
+            ClosedTabStack.shared.push(targets)
+            return HandActionResult(tier: .appScript, summary: "Закрыто вкладок: \(targets.count)", detail: targets.map(\.title).joined(separator: " | "))
+
+        case "br.tab.goto":
+            try requireRunning(app, ctx)
+            let tabs = visibleTabs(try await be.listTabs(bundleID: app.bundleID), ctx, frontOnly: false)
+            var target: TabInfo?
+            if let idx = op.args["index"].flatMap(Int.init) {
+                let front = visibleTabs(tabs, ctx, frontOnly: true)
+                target = front.first(where: { $0.index == idx })
+            } else if let title = op.args["title"], !title.isEmpty {
+                let m = tabs.filter { Self.titleMatches($0, word: title, tables: ctx.tables) }
+                target = m.first(where: \.active) ?? m.first
+            }
+            guard let t = target else { throw HandError.actionFailed("Не нашёл такую вкладку") }
+            ctx.markFirst()
+            try await be.activate(bundleID: app.bundleID, tab: t)
+            return HandActionResult(tier: .appScript, summary: "Вкладка: \(t.title.prefix(50))")
+
+        case "br.tab.step":
+            try requireRunning(app, ctx)
+            let tabs = visibleTabs(try await be.listTabs(bundleID: app.bundleID), ctx, frontOnly: true)
+            guard let active = tabs.first(where: \.active), !tabs.isEmpty else { throw HandError.actionFailed("Нет открытых вкладок") }
+            let sorted = tabs.sorted { $0.index < $1.index }
+            let pos = sorted.firstIndex(where: { $0.tabID == active.tabID }) ?? 0
+            let next = (op.args["dir"] ?? "next") == "prev" ? (pos - 1 + sorted.count) % sorted.count : (pos + 1) % sorted.count
+            ctx.markFirst()
+            try await be.activate(bundleID: app.bundleID, tab: sorted[next])
+            return HandActionResult(tier: .appScript, summary: "Вкладка: \(sorted[next].title.prefix(50))")
+
+        case "br.tab.nav":
+            try requireRunning(app, ctx)
+            let tabs = visibleTabs(try await be.listTabs(bundleID: app.bundleID), ctx, frontOnly: true)
+            guard let active = tabs.first(where: \.active) else { throw HandError.actionFailed("Нет открытых вкладок") }
+            let action = TabNavigation(rawValue: op.args["action"] ?? "reload") ?? .reload
+            ctx.markFirst()
+            try await be.navigate(bundleID: app.bundleID, tab: active, action: action)
+            let label = ["reload": "Обновлено", "back": "Назад", "forward": "Вперёд"][action.rawValue] ?? action.rawValue
+            return HandActionResult(tier: .appScript, summary: "\(label): \(active.title.prefix(40))")
+
+        case "br.tab.duplicate":
+            try requireRunning(app, ctx)
+            let tabs = visibleTabs(try await be.listTabs(bundleID: app.bundleID), ctx, frontOnly: true)
+            guard let active = tabs.first(where: \.active) else { throw HandError.actionFailed("Нет открытых вкладок") }
+            ctx.markFirst()
+            try await be.openTab(bundleID: app.bundleID, url: active.url, windowID: active.windowID == "cdp" ? nil : active.windowID)
+            return HandActionResult(tier: .appScript, summary: "Вкладка продублирована")
+
+        case "br.tab.copy_url":
+            try requireRunning(app, ctx)
+            let tabs = visibleTabs(try await be.listTabs(bundleID: app.bundleID), ctx, frontOnly: true)
+            guard let active = tabs.first(where: \.active) else { throw HandError.actionFailed("Нет открытых вкладок") }
+            ctx.markFirst()
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(active.url, forType: .string)
+            return HandActionResult(tier: .appScript, summary: "Ссылка скопирована", reply: active.url)
+
+        case "br.tabs.list":
+            try requireRunning(app, ctx)
+            ctx.markFirst()
+            let tabs = visibleTabs(try await be.listTabs(bundleID: app.bundleID), ctx, frontOnly: false)
+            let lines = tabs.enumerated().map { i, t in "\(i + 1). \(t.title.prefix(60)) — \(t.host)" }
+            return HandActionResult(tier: .appScript, summary: "Вкладок: \(tabs.count)", reply: lines.joined(separator: "\n"))
+
+        case "br.tab.restore":
+            if let last = ClosedTabStack.shared.pop() {
+                ctx.markFirst()
+                try await be.openTab(bundleID: app.bundleID, url: last.url, windowID: nil)
+                return HandActionResult(tier: .appScript, summary: "Возвращена вкладка: \(last.title.prefix(40))")
+            }
+            // Nothing closed by SkyDrive: ask the browser itself (⇧⌘T) — needs event-posting permission.
+            return try await KeyOps().perform(OpCall("keys.press", ["combo": "cmd+shift+t", "app": app.bundleID]), context: ctx)
+
+        case "br.window.close":
+            try requireRunning(app, ctx)
+            let tabs = visibleTabs(try await be.listTabs(bundleID: app.bundleID), ctx, frontOnly: true)
+            guard let win = tabs.first?.windowID else { throw HandError.actionFailed("Нет открытых окон") }
+            if tabs.count > 1, !ctx.confirmed { throw HandError.actionFailed("Закрытие окна с несколькими вкладками требует подтверждения") }
+            ctx.markFirst()
+            try await be.closeWindow(bundleID: app.bundleID, windowID: win)
+            return HandActionResult(tier: .appScript, summary: "Окно закрыто")
+
+        case "br.tab.pin":
+            try requireRunning(app, ctx)
+            guard let running = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).first else { throw HandError.actionFailed("Браузер не запущен") }
+            let unpin = (op.args["state"] ?? "pin") == "unpin"
+            ctx.markFirst()
+            let matchers: [String] = unpin ? ["unpin", "откреп"] : ["pin tab", "закрепить вкладку"]
+            let title = try AXMenuTools.click(pid: running.processIdentifier, matching: matchers, excluding: unpin ? [] : ["unpin", "откреп"])
+            return HandActionResult(tier: .accessibility, summary: unpin ? "Вкладка откреплена" : "Вкладка закреплена", detail: title)
+        default:
+            throw HandError.unsupported("Неизвестная операция \(op.name)")
+        }
+    }
+}

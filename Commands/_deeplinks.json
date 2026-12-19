@@ -1,0 +1,79 @@
+{
+  "deeplinks": [
+    {
+      "bundle": "com.spotify.client", "scheme": "spotify", "id": "spotify.search", "title": "Spotify: поиск",
+      "slots": { "query": { "type": "query" } },
+      "phrases": ["(найди|поищи|ищи|включи|search) в (спотифай|спотифае|спотике|spotify) {query}"],
+      "url": "spotify:search:{query.q}", "say": "Ищу в Spotify: {query}"
+    },
+    {
+      "bundle": "com.culturedcode.ThingsMac", "scheme": "things", "id": "things.add", "title": "Things: новая задача",
+      "slots": { "text": { "type": "text" } },
+      "phrases": ["(добавь|создай|запиши) (задачу|дело) в (тингс|things) {text}", "(добавь|запиши) в (тингс|things) {text}"],
+      "url": "things:///add?title={text.q}", "say": "Добавил в Things: {text}"
+    },
+    {
+      "bundle": "net.shinyfrog.bear", "scheme": "bear", "id": "bear.create", "title": "Bear: новая заметка",
+      "slots": { "text": { "type": "text" } },
+      "phrases": ["(создай|запиши|добавь) заметку в (беар|bear|медведе) {text}"],
+      "url": "bear://x-callback-url/create?title={text.q}", "say": "Заметка в Bear: {text}"
+    },
+    {
+      "bundle": "md.obsidian", "scheme": "obsidian", "id": "obsidian.search", "title": "Obsidian: поиск",
+      "slots": { "query": { "type": "query" } },
+      "phrases": ["(найди|поищи|ищи) в (обсидиан|обсидиане|obsidian) {query}"],
+      "url": "obsidian://search?query={query.q}", "say": "Ищу в Obsidian: {query}"
+    },
+    {
+      "bundle": "com.apple.shortcuts", "scheme": "shortcuts", "id": "shortcuts.run", "title": "Запуск быстрой команды",
+      "risk": "confirm",
+      "slots": { "text": { "type": "text" } },
+      "phrases": ["(запусти|выполни|run) (быструю команду|шорткат|команду из шорткатов|shortcut) {text}"],
+      "url": "shortcuts://run-shortcut?name={text.q}", "say": "Запускаю быструю команду: {text}"
+    },
+    {
+      "bundle": "ru.keepcoder.Telegram", "scheme": "tg", "id": "telegram.open_user", "title": "Telegram: открыть чат по имени пользователя",
+      "slots": { "name": { "type": "word" } },
+      "phrases": ["открой в (телеграме|телеге|телеграм|telegram) (чат|канал|пользователя|профиль) {name}"],
+      "url": "tg://resolve?domain={name.q}", "say": "Открываю в Telegram: {name}"
+    },
+    {
+      "bundle": "us.zoom.xos", "scheme": "zoommtg", "id": "zoom.join", "title": "Zoom: войти в конференцию по номеру",
+      "risk": "confirm",
+      "slots": { "n": { "type": "number" } },
+      "phrases": ["(зайди|войди|подключись|присоединись) (в|к) (зум|zoom) [конференции|конференцию|встрече|встречу] {n}"],
+      "url": "zoommtg://zoom.us/join?confno={n.int}", "say": "Захожу в Zoom {n}"
+    },
+    {
+      "bundle": "com.apple.FaceTime", "scheme": "facetime", "id": "facetime.call", "title": "FaceTime: позвонить",
+      "risk": "confirm",
+      "slots": { "text": { "type": "text" } },
+      "phrases": ["(позвони|набери|call) {text} (по|через|в) (фейстайм|фейс тайм|facetime)"],
+      "url": "facetime://{text.q}", "say": "Звоню по FaceTime: {text}"
+    },
+    {
+      "bundle": "com.microsoft.VSCode", "scheme": "vscode", "id": "vscode.open_folder", "title": "VS Code: открыть папку",
+      "slots": { "folder": { "type": "folder" } },
+      "phrases": ["открой [папку] {folder} в (вс коде|vs code|vscode|visual studio code|коде)"],
+      "url": "vscode://file{folder.path}", "say": "Открываю {folder} в VS Code"
+    },
+    {
+      "bundle": "com.todesktop.230313mzl4w4u92", "scheme": "cursor", "id": "cursor.open_folder", "title": "Cursor: открыть папку",
+      "slots": { "folder": { "type": "folder" } },
+      "phrases": ["открой [папку] {folder} в (курсоре|cursor|курсор)"],
+      "url": "cursor://file{folder.path}", "say": "Открываю {folder} в Cursor"
+    },
+    {
+      "bundle": "com.apple.Terminal", "id": "terminal.open_folder", "title": "Терминал: открыть папку",
+      "slots": { "folder": { "type": "folder" } },
+      "phrases": ["открой [папку] {folder} в (терминале|терминал|terminal)"],
+      "url": "file://{folder.path}", "say": "Терминал в {folder}"
+    },
+    {
+      "bundle": "com.googlecode.iterm2", "id": "iterm.open_folder", "title": "iTerm: открыть папку",
+      "slots": { "folder": { "type": "folder" } },
+      "phrases": ["открой [папку] {folder} в (итерме|айтерм|iterm|iterm2)"],
+      "url": "file://{folder.path}", "say": "iTerm в {folder}"
+    }
+  ]
+}

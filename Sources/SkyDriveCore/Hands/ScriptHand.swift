@@ -136,6 +136,41 @@ public final class ScriptHand: @unchecked Sendable {
         }
     }
 
+    /// Runs AppleScript source and returns its textual result (compiled scripts are cached).
+    public func runSource(_ source: String, onFirstAction: (@Sendable () -> Void)? = nil) async throws -> String {
+        try Task.checkCancellation()
+        return try await MainActor.run {
+            let script: NSAppleScript
+            if let cached = self.compiledCache[source] {
+                script = cached
+            } else {
+                guard let fresh = NSAppleScript(source: source) else {
+                    throw HandError.scriptFailed("Не удалось инициализировать NSAppleScript")
+                }
+                var compileErr: NSDictionary?
+                if fresh.compileAndReturnError(&compileErr) { self.compiledCache[source] = fresh }
+                script = fresh
+            }
+            onFirstAction?()
+            var errDict: NSDictionary?
+            let descriptor = script.executeAndReturnError(&errDict)
+            if let errDict {
+                let msg = (errDict[NSAppleScript.errorMessage] as? String)
+                    ?? (errDict[NSAppleScript.errorBriefMessage] as? String)
+                    ?? "\(errDict)"
+                let number = (errDict[NSAppleScript.errorNumber] as? Int) ?? 0
+                if number == -1743 || number == -1744 {
+                    throw HandError.permissionRequired("Автоматизация: macOS не разрешила управлять приложением (\(msg))")
+                }
+                if number == -1712 {
+                    throw HandError.permissionRequired("Автоматизация: приложение не ответило — возможно, ждёт ответа на запрос macOS")
+                }
+                throw HandError.scriptFailed(msg)
+            }
+            return descriptor.stringValue ?? String(descriptor.int32Value)
+        }
+    }
+
     /// Reference measurement helper to compare subprocess `osascript` overhead vs in-process `NSAppleScript`.
     public func executeViaOsascriptSubprocess(_ template: ScriptTemplate) async throws -> (output: String, durationMs: Double) {
         try Task.checkCancellation()

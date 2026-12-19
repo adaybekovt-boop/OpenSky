@@ -1,9 +1,12 @@
+import CoreGraphics
 import Foundation
 
 public enum HandTier: Int, Codable, Sendable, CaseIterable {
     case urlAndWorkspace = 1
     case appScript = 2
     case accessibility = 3
+    case keyEvents = 4
+    case screenshotModel = 5
 }
 
 public enum HandError: Error, LocalizedError, Sendable, Equatable {
@@ -15,6 +18,8 @@ public enum HandError: Error, LocalizedError, Sendable, Equatable {
     case elementNotFound(String)
     case actionFailed(String)
     case cancelled
+    case permissionRequired(String)
+    case unsupported(String)
 
     public var errorDescription: String? {
         switch self {
@@ -34,6 +39,10 @@ public enum HandError: Error, LocalizedError, Sendable, Equatable {
             return "Не удалось выполнить действие: \(msg)"
         case .cancelled:
             return "Выполнение остановлено"
+        case .permissionRequired(let what):
+            return "Нужно разрешение: \(what)"
+        case .unsupported(let what):
+            return what
         }
     }
 }
@@ -44,14 +53,22 @@ public struct HandActionResult: Sendable {
     public let visibleConfirmed: Bool
     public let detail: String?
     public let snapshot: WindowSnapshot?
+    /// Text answer for the panel (clipboard contents, time, battery, …).
+    public let reply: String?
+    /// Screen rect (global, top-left origin) of what was acted on, for the overlay highlight.
+    public let target: CGRect?
 
     public init(
         tier: HandTier,
         summary: String,
         visibleConfirmed: Bool = true,
         detail: String? = nil,
-        snapshot: WindowSnapshot? = nil
+        snapshot: WindowSnapshot? = nil,
+        reply: String? = nil,
+        target: CGRect? = nil
     ) {
+        self.reply = reply
+        self.target = target
         self.tier = tier
         self.summary = summary
         self.visibleConfirmed = visibleConfirmed

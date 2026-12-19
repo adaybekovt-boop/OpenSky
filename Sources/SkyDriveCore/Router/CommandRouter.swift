@@ -3,10 +3,21 @@ import Foundation
 public struct CommandRouter: Sendable {
     public let catalog: AppCatalog
     public let confidenceThreshold: Double
+    /// Data-driven command library (Commands/*.json). When nil only the legacy hard-coded matchers run.
+    public let library: CommandLibrary?
 
-    public init(catalog: AppCatalog, confidenceThreshold: Double = 0.72) {
+    public init(catalog: AppCatalog, confidenceThreshold: Double = 0.72, library: CommandLibrary? = nil) {
         self.catalog = catalog
         self.confidenceThreshold = confidenceThreshold
+        self.library = library
+    }
+
+    private enum SafetyPhase { case forbidden, confirm }
+
+    /// Library lookup: returns a plan only when the match is confident.
+    public func libraryMatch(_ text: String) -> LibraryMatch? {
+        guard let lib = library, let m = lib.match(text, catalog: catalog), m.score >= CommandLibrary.confidentScore else { return nil }
+        return m
     }
 
     public func route(_ rawInput: String) -> ExecutionPlan? {
@@ -31,8 +42,18 @@ public struct CommandRouter: Sendable {
         guard !trimmed.isEmpty else { return nil }
         let normalized = FuzzyMatcher.normalize(trimmed)
 
-        // 0. Safety guardrails before anything else (forbidden & confirmable intents)
-        if let safetyPlan = matchSafetyIntent(raw: trimmed, normalized: normalized) {
+        // 0. Safety guardrails before anything else: forbidden intents never reach the library.
+        if let safetyPlan = matchSafetyIntent(raw: trimmed, normalized: normalized, phase: .forbidden) {
+            return safetyPlan
+        }
+
+        // 0b. The command library (data): known commands become a plan without any model call.
+        if let lib = library, let m = lib.match(trimmed, catalog: catalog), m.score >= CommandLibrary.confidentScore {
+            return lib.plan(for: m, inputText: rawInput, catalog: catalog)
+        }
+
+        // 0c. Risky intents the library does not know how to carry out stay confirmation-only.
+        if let safetyPlan = matchSafetyIntent(raw: trimmed, normalized: normalized, phase: .confirm) {
             return safetyPlan
         }
 
@@ -93,12 +114,12 @@ public struct CommandRouter: Sendable {
 
     // MARK: - Safety intents
 
-    private func matchSafetyIntent(raw: String, normalized: String) -> ExecutionPlan? {
+    private func matchSafetyIntent(raw: String, normalized: String, phase: SafetyPhase) -> ExecutionPlan? {
         let forbiddenMarkers = [
             "безвозвратно удал", "очисти корзин", "удали навсегда", "введи парол",
             "введи номер карт", "rm -rf", "форматируй диск",
         ]
-        if forbiddenMarkers.contains(where: { normalized.contains($0) }) {
+        if phase == .forbidden, forbiddenMarkers.contains(where: { normalized.contains($0) }) {
             return ExecutionPlan(
                 inputText: raw,
                 routeName: "safety.forbidden",
@@ -114,7 +135,7 @@ public struct CommandRouter: Sendable {
         let confirmMarkers = [
             "отправь письм", "отправь сообщен", "оплати ", "переведи деньг",
         ]
-        if confirmMarkers.contains(where: { normalized.contains($0) }) {
+        if phase == .confirm, confirmMarkers.contains(where: { normalized.contains($0) }) {
             return ExecutionPlan(
                 inputText: raw,
                 routeName: "safety.requires_confirmation",

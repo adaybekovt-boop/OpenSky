@@ -1,0 +1,527 @@
+{
+ "sites": [
+  {
+   "id": "youtube",
+   "title": "YouTube",
+   "names": [
+    "youtube",
+    "ютуб",
+    "ютубе",
+    "ютьюб",
+    "ютьюбе",
+    "you tube",
+    "yt",
+    "ютюб",
+    "ютюбе",
+    "ютуба",
+    "ютубу",
+    "ютьюба",
+    "ютубчик"
+   ],
+   "home": "https://www.youtube.com",
+   "search": "https://www.youtube.com/results?search_query={q}"
+  },
+  {
+   "id": "google",
+   "title": "Google",
+   "names": [
+    "google",
+    "гугл",
+    "гугле",
+    "гугла",
+    "гуглу"
+   ],
+   "home": "https://www.google.com",
+   "search": "https://www.google.com/search?q={q}"
+  },
+  {
+   "id": "yandex",
+   "title": "Яндекс",
+   "names": [
+    "яндекс",
+    "яндексе",
+    "yandex",
+    "яндекса"
+   ],
+   "home": "https://ya.ru",
+   "search": "https://yandex.ru/search/?text={q}"
+  },
+  {
+   "id": "bing",
+   "title": "Bing",
+   "names": [
+    "bing",
+    "бинг",
+    "бинге"
+   ],
+   "home": "https://www.bing.com",
+   "search": "https://www.bing.com/search?q={q}"
+  },
+  {
+   "id": "duckduckgo",
+   "title": "DuckDuckGo",
+   "names": [
+    "duckduckgo",
+    "ddg",
+    "дакдакго",
+    "дак дак го"
+   ],
+   "home": "https://duckduckgo.com",
+   "search": "https://duckduckgo.com/?q={q}"
+  },
+  {
+   "id": "github",
+   "title": "GitHub",
+   "names": [
+    "github",
+    "гитхаб",
+    "гитхабе",
+    "гит хаб",
+    "гитхаба",
+    "гит хаба",
+    "гитхабу",
+    "гит хабу",
+    "гит хабе"
+   ],
+   "home": "https://github.com",
+   "search": "https://github.com/search?q={q}"
+  },
+  {
+   "id": "wikipedia",
+   "title": "Википедия",
+   "names": [
+    "wikipedia",
+    "wiki",
+    "википедия",
+    "википедии",
+    "википедию",
+    "вики",
+    "википедией"
+   ],
+   "home": "https://ru.wikipedia.org",
+   "search": "https://ru.wikipedia.org/w/index.php?search={q}"
+  },
+  {
+   "id": "reddit",
+   "title": "Reddit",
+   "names": [
+    "reddit",
+    "реддит",
+    "реддите",
+    "редит",
+    "редите",
+    "реддита"
+   ],
+   "home": "https://www.reddit.com",
+   "search": "https://www.reddit.com/search/?q={q}"
+  },
+  {
+   "id": "stackoverflow",
+   "title": "Stack Overflow",
+   "names": [
+    "stack overflow",
+    "stackoverflow",
+    "стек оверфлоу",
+    "стэк оверфлоу",
+    "стеков",
+    "оверфлоу"
+   ],
+   "home": "https://stackoverflow.com",
+   "search": "https://stackoverflow.com/search?q={q}"
+  },
+  {
+   "id": "habr",
+   "title": "Хабр",
+   "names": [
+    "habr",
+    "хабр",
+    "хабре",
+    "хабра"
+   ],
+   "home": "https://habr.com",
+   "search": "https://habr.com/ru/search/?q={q}"
+  },
+  {
+   "id": "amazon",
+   "title": "Amazon",
+   "names": [
+    "amazon",
+    "амазон",
+    "амазоне"
+   ],
+   "home": "https://www.amazon.com",
+   "search": "https://www.amazon.com/s?k={q}"
+  },
+  {
+   "id": "ozon",
+   "title": "Ozon",
+   "names": [
+    "ozon",
+    "озон",
+    "озоне"
+   ],
+   "home": "https://www.ozon.ru",
+   "search": "https://www.ozon.ru/search/?text={q}"
+  },
+  {
+   "id": "wildberries",
+   "title": "Wildberries",
+   "names": [
+    "wildberries",
+    "вайлдберриз",
+    "вайлдберрис",
+    "вб"
+   ],
+   "home": "https://www.wildberries.ru",
+   "search": "https://www.wildberries.ru/catalog/0/search.aspx?search={q}"
+  },
+  {
+   "id": "aliexpress",
+   "title": "AliExpress",
+   "names": [
+    "aliexpress",
+    "алиэкспресс",
+    "али экспресс",
+    "алиэкспрессе"
+   ],
+   "home": "https://aliexpress.com",
+   "search": "https://aliexpress.com/wholesale?SearchText={q}"
+  },
+  {
+   "id": "kinopoisk",
+   "title": "Кинопоиск",
+   "names": [
+    "кинопоиск",
+    "кинопоиске",
+    "kinopoisk"
+   ],
+   "home": "https://www.kinopoisk.ru",
+   "search": "https://www.kinopoisk.ru/index.php?kp_query={q}"
+  },
+  {
+   "id": "2gis",
+   "title": "2ГИС",
+   "names": [
+    "2гис",
+    "2gis",
+    "дубль гис",
+    "два гис"
+   ],
+   "home": "https://2gis.ru",
+   "search": "https://2gis.ru/search/{q}"
+  },
+  {
+   "id": "spotify",
+   "title": "Spotify",
+   "names": [
+    "spotify",
+    "спотифай",
+    "спотифае"
+   ],
+   "home": "https://open.spotify.com",
+   "search": "https://open.spotify.com/search/{q}"
+  },
+  {
+   "id": "huggingface",
+   "title": "Hugging Face",
+   "names": [
+    "hugging face",
+    "huggingface",
+    "хаггинг фейс",
+    "хагинг фейс"
+   ],
+   "home": "https://huggingface.co",
+   "search": "https://huggingface.co/models?search={q}"
+  },
+  {
+   "id": "pypi",
+   "title": "PyPI",
+   "names": [
+    "pypi",
+    "пайпай",
+    "пипи"
+   ],
+   "home": "https://pypi.org",
+   "search": "https://pypi.org/search/?q={q}"
+  },
+  {
+   "id": "npm",
+   "title": "npm",
+   "names": [
+    "npm",
+    "нпм",
+    "эн пи эм"
+   ],
+   "home": "https://www.npmjs.com",
+   "search": "https://www.npmjs.com/search?q={q}"
+  },
+  {
+   "id": "mdn",
+   "title": "MDN",
+   "names": [
+    "mdn",
+    "мдн",
+    "эм ди эн"
+   ],
+   "home": "https://developer.mozilla.org",
+   "search": "https://developer.mozilla.org/en-US/search?q={q}"
+  },
+  {
+   "id": "appledev",
+   "title": "Apple Developer",
+   "names": [
+    "apple developer",
+    "эппл девелопер",
+    "документации эппл",
+    "документации apple",
+    "developer apple"
+   ],
+   "home": "https://developer.apple.com",
+   "search": "https://developer.apple.com/search/?q={q}"
+  },
+  {
+   "id": "appstore",
+   "title": "App Store",
+   "names": [
+    "app store",
+    "апп стор",
+    "аппстор",
+    "апсторе"
+   ],
+   "home": "https://apps.apple.com",
+   "search": "macappstore://search.itunes.apple.com/WebObjects/MZSearch.woa/wa/search?q={q}"
+  },
+  {
+   "id": "translate",
+   "title": "Переводчик",
+   "names": [
+    "переводчик",
+    "переводчике",
+    "google translate",
+    "гугл переводчик",
+    "translate"
+   ],
+   "home": "https://translate.google.com",
+   "search": "https://translate.google.com/?sl=auto&tl=ru&text={q}"
+  },
+  {
+   "id": "maps",
+   "title": "Карты",
+   "names": [
+    "карта",
+    "карте",
+    "картах",
+    "карту",
+    "карты",
+    "maps",
+    "apple maps",
+    "эппл карты",
+    "яблочные карты"
+   ],
+   "home": "maps://",
+   "search": "maps://?q={q}"
+  },
+  {
+   "id": "googlemaps",
+   "title": "Google Карты",
+   "names": [
+    "google maps",
+    "гугл карты",
+    "гугл картах",
+    "гугл карте",
+    "гугл мапс"
+   ],
+   "home": "https://www.google.com/maps",
+   "search": "https://www.google.com/maps/search/{q}"
+  },
+  {
+   "id": "gmail",
+   "title": "Gmail",
+   "names": [
+    "gmail",
+    "джимейл",
+    "гмейл",
+    "гугл почта",
+    "гугл почту",
+    "гмаил"
+   ],
+   "home": "https://mail.google.com",
+   "search": "https://mail.google.com/mail/u/0/#search/{q}"
+  },
+  {
+   "id": "gdrive",
+   "title": "Google Drive",
+   "names": [
+    "google drive",
+    "гугл драйв",
+    "гугл диск",
+    "гугл диске",
+    "drive"
+   ],
+   "home": "https://drive.google.com",
+   "search": "https://drive.google.com/drive/search?q={q}"
+  },
+  {
+   "id": "gdocs",
+   "title": "Google Docs",
+   "names": [
+    "google docs",
+    "гугл докс",
+    "гугл документы",
+    "гугл доки"
+   ],
+   "home": "https://docs.google.com",
+   "search": null
+  },
+  {
+   "id": "gcalendar",
+   "title": "Google Календарь",
+   "names": [
+    "google calendar",
+    "гугл календарь",
+    "гугл календаре"
+   ],
+   "home": "https://calendar.google.com",
+   "search": null
+  },
+  {
+   "id": "twitter",
+   "title": "X",
+   "names": [
+    "twitter",
+    "твиттер",
+    "твиттере",
+    "x.com",
+    "икс"
+   ],
+   "home": "https://x.com",
+   "search": "https://x.com/search?q={q}"
+  },
+  {
+   "id": "telegramweb",
+   "title": "Telegram Web",
+   "names": [
+    "telegram web",
+    "телеграм веб",
+    "веб телеграм"
+   ],
+   "home": "https://web.telegram.org",
+   "search": null
+  },
+  {
+   "id": "linkedin",
+   "title": "LinkedIn",
+   "names": [
+    "linkedin",
+    "линкедин",
+    "линкедине"
+   ],
+   "home": "https://www.linkedin.com",
+   "search": "https://www.linkedin.com/search/results/all/?keywords={q}"
+  },
+  {
+   "id": "netflix",
+   "title": "Netflix",
+   "names": [
+    "netflix",
+    "нетфликс",
+    "нетфликсе"
+   ],
+   "home": "https://www.netflix.com",
+   "search": "https://www.netflix.com/search?q={q}"
+  },
+  {
+   "id": "twitch",
+   "title": "Twitch",
+   "names": [
+    "twitch",
+    "твич",
+    "твиче"
+   ],
+   "home": "https://www.twitch.tv",
+   "search": "https://www.twitch.tv/search?term={q}"
+  },
+  {
+   "id": "openai",
+   "title": "OpenAI",
+   "names": [
+    "openai",
+    "опенэйай",
+    "опен ай"
+   ],
+   "home": "https://openai.com",
+   "search": null
+  },
+  {
+   "id": "chatgpt",
+   "title": "ChatGPT",
+   "names": [
+    "chatgpt",
+    "чатгпт",
+    "чат гпт",
+    "чат джи пи ти"
+   ],
+   "home": "https://chatgpt.com",
+   "search": "https://chatgpt.com/?q={q}"
+  },
+  {
+   "id": "claude",
+   "title": "Claude",
+   "names": [
+    "claude.ai",
+    "клод",
+    "клода"
+   ],
+   "home": "https://claude.ai",
+   "search": "https://claude.ai/new?q={q}"
+  },
+  {
+   "id": "gemini",
+   "title": "Gemini",
+   "names": [
+    "gemini",
+    "джемини",
+    "гемини"
+   ],
+   "home": "https://gemini.google.com",
+   "search": null
+  },
+  {
+   "id": "apple",
+   "title": "Apple",
+   "names": [
+    "apple.com",
+    "эппл",
+    "сайт эппл",
+    "сайт apple"
+   ],
+   "home": "https://www.apple.com",
+   "search": "https://www.apple.com/search/{q}"
+  },
+  {
+   "id": "images",
+   "title": "Google Картинки",
+   "names": [
+    "картинках",
+    "картинки",
+    "google images",
+    "гугл картинки",
+    "гугл картинках"
+   ],
+   "home": "https://images.google.com",
+   "search": "https://www.google.com/search?tbm=isch&q={q}"
+  },
+  {
+   "id": "news",
+   "title": "Google Новости",
+   "names": [
+    "новостях",
+    "новости",
+    "google news",
+    "гугл новости"
+   ],
+   "home": "https://news.google.com",
+   "search": "https://news.google.com/search?q={q}&hl=ru"
+  }
+ ]
+}
