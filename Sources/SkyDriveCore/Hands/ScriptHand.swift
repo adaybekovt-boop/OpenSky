@@ -71,24 +71,24 @@ public enum ScriptTemplate: Sendable, Equatable {
     }
 }
 
-/// Tier 2: In-process precompiled NSAppleScript execution with compiled script cache,
-/// plus optional osascript subprocess benchmark helper.
+/// Tier 2: In-process precompiled NSAppleScript execution on MainActor (macOS OSA / AppleEvent
+/// replies require main-thread RunLoop dispatch; background GCD queues can deadlock on Finder replies).
+/// Also provides a subprocess `osascript` benchmark helper to measure process spawn overhead.
 public final class ScriptHand: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "com.skydrive.script-hand", qos: .userInteractive)
+    @MainActor
     private var compiledCache: [String: NSAppleScript] = [:]
 
     public init() {}
 
-    /// Pre-compiles frequently used templates so runtime execution is ~2-8 ms.
+    /// Pre-compiles frequently used templates so runtime execution takes ~2-8 ms.
+    @MainActor
     public func warmUp(_ templates: [ScriptTemplate]) {
-        queue.sync {
-            for template in templates {
-                let source = template.source
-                guard compiledCache[source] == nil, let script = NSAppleScript(source: source) else { continue }
-                var errorDict: NSDictionary?
-                if script.compileAndReturnError(&errorDict) {
-                    compiledCache[source] = script
-                }
+        for template in templates {
+            let source = template.source
+            guard compiledCache[source] == nil, let script = NSAppleScript(source: source) else { continue }
+            var errorDict: NSDictionary?
+            if script.compileAndReturnError(&errorDict) {
+                compiledCache[source] = script
             }
         }
     }
@@ -101,46 +101,38 @@ public final class ScriptHand: @unchecked Sendable {
         let source = template.source
         let label = template.label
 
-        return try await withCheckedThrowingContinuation { continuation in
-            queue.async { [weak self] in
-                guard let self else {
-                    continuation.resume(throwing: HandError.cancelled)
-                    return
+        return try await MainActor.run {
+            let script: NSAppleScript
+            if let cached = self.compiledCache[source] {
+                script = cached
+            } else {
+                guard let fresh = NSAppleScript(source: source) else {
+                    throw HandError.scriptFailed("Не удалось инициализировать NSAppleScript")
                 }
-                let script: NSAppleScript
-                if let cached = self.compiledCache[source] {
-                    script = cached
-                } else {
-                    guard let fresh = NSAppleScript(source: source) else {
-                        continuation.resume(throwing: HandError.scriptFailed("Не удалось инициализировать NSAppleScript"))
-                        return
-                    }
-                    var compileErr: NSDictionary?
-                    if fresh.compileAndReturnError(&compileErr) {
-                        self.compiledCache[source] = fresh
-                    }
-                    script = fresh
+                var compileErr: NSDictionary?
+                if fresh.compileAndReturnError(&compileErr) {
+                    self.compiledCache[source] = fresh
                 }
-
-                onFirstAction?()
-                var errDict: NSDictionary?
-                let descriptor = script.executeAndReturnError(&errDict)
-                if let errDict {
-                    let msg = (errDict[NSAppleScript.errorMessage] as? String)
-                        ?? (errDict[NSAppleScript.errorBriefMessage] as? String)
-                        ?? "\(errDict)"
-                    continuation.resume(throwing: HandError.scriptFailed(msg))
-                    return
-                }
-                let output = descriptor.stringValue ?? String(descriptor.int32Value)
-                let summary = output.isEmpty ? label : "\(label) → \(output)"
-                continuation.resume(returning: HandActionResult(
-                    tier: .appScript,
-                    summary: summary,
-                    visibleConfirmed: true,
-                    detail: "in_process_nsapplescript"
-                ))
+                script = fresh
             }
+
+            onFirstAction?()
+            var errDict: NSDictionary?
+            let descriptor = script.executeAndReturnError(&errDict)
+            if let errDict {
+                let msg = (errDict[NSAppleScript.errorMessage] as? String)
+                    ?? (errDict[NSAppleScript.errorBriefMessage] as? String)
+                    ?? "\(errDict)"
+                throw HandError.scriptFailed(msg)
+            }
+            let output = descriptor.stringValue ?? String(descriptor.int32Value)
+            let summary = output.isEmpty ? label : "\(label) → \(output)"
+            return HandActionResult(
+                tier: .appScript,
+                summary: summary,
+                visibleConfirmed: true,
+                detail: "in_process_nsapplescript"
+            )
         }
     }
 

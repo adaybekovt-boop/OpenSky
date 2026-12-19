@@ -133,14 +133,20 @@ public final class SkyDriveViewModel: ObservableObject {
                 guard let app = targetApp else {
                     throw HandError.noActiveWindow
                 }
-                let result = try runtime.axHand.captureApplication(
-                    pid: app.processIdentifier,
-                    appName: app.localizedName ?? app.bundleIdentifier ?? "App",
-                    bundleID: app.bundleIdentifier,
-                    maxElements: 300
-                ) {
-                    session.mark(.firstAction, detail: "tier=3 AX capture \(app.localizedName ?? "")")
-                }
+                let pid = app.processIdentifier
+                let appName = app.localizedName ?? app.bundleIdentifier ?? "App"
+                let bundleID = app.bundleIdentifier
+                let axHand = runtime.axHand
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try axHand.captureApplication(
+                        pid: pid,
+                        appName: appName,
+                        bundleID: bundleID,
+                        maxElements: 300
+                    ) {
+                        session.mark(.firstAction, detail: "tier=3 AX capture \(appName)")
+                    }
+                }.value
                 if let snap = result.snapshot {
                     session.mark(
                         .snapshotCollected,

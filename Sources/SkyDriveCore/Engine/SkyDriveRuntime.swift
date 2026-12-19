@@ -55,7 +55,7 @@ public final class SkyDriveRuntime: @unchecked Sendable {
 
         // Pre-compile common Finder/system scripts so Tier 2 execution stays in single-digit milliseconds.
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        runtime.scriptHand.warmUp([
+        await runtime.scriptHand.warmUp([
             .finderOpenFolder(path: "\(home)/Downloads", displayName: "Загрузки"),
             .finderOpenFolder(path: "\(home)/Desktop", displayName: "Рабочий стол"),
             .finderOpenFolder(path: "\(home)/Documents", displayName: "Документы"),

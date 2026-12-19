@@ -1,0 +1,343 @@
+{
+  "axCheck" : {
+    "externalAXTrusted" : false,
+    "externalSnapshotResult" : "BLOCKED: Нет доступа к Универсальному доступу (Accessibility). Выдайте право в Системные настройки → Конфиденциальность и безопасность → Универсальный доступ.",
+    "selfWindowClickDurationMs" : 2.035417,
+    "selfWindowClickVerified" : true,
+    "selfWindowDurationMs" : 21.635292,
+    "selfWindowElementCount" : 300,
+    "selfWindowError" : "Не удалось выполнить действие: AXUIElementPerformAction failed (AXError -25200)",
+    "selfWindowSampleLines" : [
+      "Окно: SkyDriveBench, SkyDrive AX Test Window",
+      "@1 поле поиска «Поиск» [пусто] [фокус]",
+      "@2 кнопка «Запустить тест»",
+      "@3 флажок «Автосохранение» [вкл]",
+      "@4 кнопка «Элемент 1»",
+      "@5 кнопка «Элемент 2»",
+      "@6 кнопка «Элемент 3»",
+      "@7 кнопка «Элемент 4»",
+      "@8 кнопка «Элемент 5»",
+      "@9 кнопка «Элемент 6»",
+      "@10 кнопка «Элемент 7»",
+      "@11 кнопка «Элемент 8»"
+    ],
+    "selfWindowTruncated350Count" : 300,
+    "selfWindowTruncated350DurationMs" : 21.635292
+  },
+  "commands" : [
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 1.118042,
+      "firstActionWorstMs" : 1.684125,
+      "index" : 1,
+      "label" : "открой Brave",
+      "routeName" : "app.open",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 1,
+      "visibleMedianMs" : 7.130292,
+      "visibleWorstMs" : 29.209
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 0.61875,
+      "firstActionWorstMs" : 0.853208,
+      "index" : 2,
+      "label" : "открой в Brave YouTube и найди ролик про <Unreal Engine…>",
+      "routeName" : "url.search.youtube.in_browser",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 1,
+      "visibleMedianMs" : 16.26725,
+      "visibleWorstMs" : 46.061292
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 0.618458,
+      "firstActionWorstMs" : 0.91325,
+      "index" : 3,
+      "label" : "открой в Brave YouTube и найди видео про <SwiftUI…>",
+      "routeName" : "url.search.youtube.in_browser",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 1,
+      "visibleMedianMs" : 14.212375,
+      "visibleWorstMs" : 15.966542
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 0.468959,
+      "firstActionWorstMs" : 0.880875,
+      "index" : 4,
+      "label" : "найди на YouTube macOS Accessibility",
+      "routeName" : "url.search.youtube",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 1,
+      "visibleMedianMs" : 12.841583,
+      "visibleWorstMs" : 17.010875
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 0.442667,
+      "firstActionWorstMs" : 0.638083,
+      "index" : 5,
+      "label" : "открой в Brave Google и найди Apple Silicon",
+      "routeName" : "url.search.google.in_browser",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 1,
+      "visibleMedianMs" : 12.463625,
+      "visibleWorstMs" : 18.832875
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 0.557583,
+      "firstActionWorstMs" : 0.606959,
+      "index" : 6,
+      "label" : "открой в Brave GitHub и найди AXTerminator",
+      "routeName" : "url.search.github.in_browser",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 1,
+      "visibleMedianMs" : 12.640541,
+      "visibleWorstMs" : 13.223875
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 0.500417,
+      "firstActionWorstMs" : 0.677125,
+      "index" : 7,
+      "label" : "найди в Википедии Swift",
+      "routeName" : "url.search.wikipedia",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 1,
+      "visibleMedianMs" : 13.149791,
+      "visibleWorstMs" : 20.73275
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 0.508709,
+      "firstActionWorstMs" : 0.772417,
+      "index" : 8,
+      "label" : "открой в Brave apple.com",
+      "routeName" : "url.open.in_browser",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 1,
+      "visibleMedianMs" : 10.64475,
+      "visibleWorstMs" : 12.062084
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 1.443958,
+      "firstActionWorstMs" : 2.131291,
+      "index" : 9,
+      "label" : "открой Калькулятор",
+      "routeName" : "app.open",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 1,
+      "visibleMedianMs" : 6.695542,
+      "visibleWorstMs" : 10.795083
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 0.775625,
+      "firstActionWorstMs" : 1.533583,
+      "index" : 10,
+      "label" : "скрой Калькулятор",
+      "routeName" : "app.hide",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 1,
+      "visibleMedianMs" : 1.473042,
+      "visibleWorstMs" : 2.338333
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 1.583334,
+      "firstActionWorstMs" : 2.169875,
+      "index" : 11,
+      "label" : "открой Заметки",
+      "routeName" : "app.open",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 1,
+      "visibleMedianMs" : 5.037875,
+      "visibleWorstMs" : 18.795
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 1.2465,
+      "firstActionWorstMs" : 1.760292,
+      "index" : 12,
+      "label" : "открой Календарь",
+      "routeName" : "app.open",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 1,
+      "visibleMedianMs" : 5.452,
+      "visibleWorstMs" : 11.272375
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 3.411083,
+      "firstActionWorstMs" : 4.662542,
+      "index" : 13,
+      "label" : "открой Текстовый редактор",
+      "routeName" : "app.open",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 1,
+      "visibleMedianMs" : 6.811542,
+      "visibleWorstMs" : 9.860458
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 1.629583,
+      "firstActionWorstMs" : 1.875125,
+      "index" : 14,
+      "label" : "открой Finder",
+      "routeName" : "app.open",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 1,
+      "visibleMedianMs" : 5.99975,
+      "visibleWorstMs" : 7.859875
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 1.321042,
+      "firstActionWorstMs" : 3.200417,
+      "index" : 15,
+      "label" : "открой Брейв (алиас)",
+      "routeName" : "app.open",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 1,
+      "visibleMedianMs" : 3.606959,
+      "visibleWorstMs" : 7.515792
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 0.602417,
+      "firstActionWorstMs" : 0.875333,
+      "index" : 16,
+      "label" : "открой настройки звука",
+      "routeName" : "url.settings.sound",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 1,
+      "visibleMedianMs" : 15.516917,
+      "visibleWorstMs" : 23.101792
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 0.604375,
+      "firstActionWorstMs" : 0.809083,
+      "index" : 17,
+      "label" : "открой папку Загрузки",
+      "routeName" : "script.finder.downloads",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 2,
+      "visibleMedianMs" : 45.87025,
+      "visibleWorstMs" : 61.255291
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 0.6225,
+      "firstActionWorstMs" : 0.652916,
+      "index" : 18,
+      "label" : "открой папку Документы",
+      "routeName" : "script.finder.documents",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 2,
+      "visibleMedianMs" : 39.24775,
+      "visibleWorstMs" : 42.306417
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 0.49425,
+      "firstActionWorstMs" : 0.694875,
+      "index" : 19,
+      "label" : "текущая папка Finder",
+      "routeName" : "script.finder.front_folder",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 2,
+      "visibleMedianMs" : 15.133291,
+      "visibleWorstMs" : 17.736583
+    },
+    {
+      "errors" : [
+
+      ],
+      "firstActionMedianMs" : 0.56625,
+      "firstActionWorstMs" : 0.747917,
+      "index" : 20,
+      "label" : "какая громкость",
+      "routeName" : "script.system.volume",
+      "runs" : 5,
+      "successes" : 5,
+      "tier" : 2,
+      "visibleMedianMs" : 22.978584,
+      "visibleWorstMs" : 76.303292
+    }
+  ],
+  "iterationsPerCommand" : 5,
+  "macOSVersion" : "Version 27.4 (Build 26D5036g)",
+  "overallFirstActionMedianMs" : 0.6616245000000001,
+  "overallFirstActionWorstMs" : 4.662542,
+  "overallVisibleMedianMs" : 12.1100835,
+  "overallVisibleWorstMs" : 76.303292,
+  "scannedAppCount" : 85,
+  "scriptComparison" : {
+    "inProcessMedianMs" : 5.630667,
+    "inProcessWorstMs" : 26.176208,
+    "subprocessMedianMs" : 128.628208,
+    "subprocessWorstMs" : 150.301791
+  },
+  "timestamp" : "2026-12-19T20:15:24Z"
+}

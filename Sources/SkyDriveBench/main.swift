@@ -74,9 +74,10 @@ final class SelfWindowAXVerifier: NSObject {
             externalResult = "BLOCKED: \(error.localizedDescription)"
         }
 
-        // Ensure NSApplication is initialized so Cocoa AX hierarchy is exposed for own window
+        // Ensure NSApplication is initialized and AX Mach port registered
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        app.finishLaunching()
 
         let window = NSWindow(
             contentRect: NSRect(x: 100, y: 100, width: 640, height: 480),
@@ -103,7 +104,7 @@ final class SelfWindowAXVerifier: NSObject {
         checkbox.state = .on
         content.addSubview(checkbox)
 
-        // Add 340 additional buttons to test the 300-element cap and real timing
+        // Add 340 additional buttons to test the 300-element cap and real AXIPC timing
         for i in 1...340 {
             let col = (i - 1) % 10
             let row = (i - 1) / 10
@@ -113,31 +114,58 @@ final class SelfWindowAXVerifier: NSObject {
         }
 
         window.makeKeyAndOrderFront(nil)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
         defer {
             window.orderOut(nil)
             window.close()
         }
 
-        do {
-            let snap = try engine.captureApplication(
-                pid: getpid(),
-                appName: "SkyDriveBench",
-                bundleID: "com.skydrive.bench",
-                maxElements: 300
-            )
-            // Find our "Запустить тест" button and press it via @ref
-            var clickVerified = false
-            var clickDurationMs: Double?
-            if let targetElem = snap.elements.first(where: { $0.title == "Запустить тест" }) {
-                let before = clickCount
-                let clickInfo = try engine.click(ref: targetElem.ref)
-                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-                clickVerified = (clickCount == before + 1)
-                clickDurationMs = clickInfo.durationMs
-            }
+        // Query own process via AXUIElement from a background thread while RunLoop.main pumps replies
+        final class Box: @unchecked Sendable {
+            var snap: WindowSnapshot?
+            var clickInfo: ClickedElementInfo?
+            var clickElapsedMs: Double?
+            var error: Error?
+            var done = false
+        }
+        let box = Box()
+        let myPid = getpid()
 
-            let sampleLines = snap.formattedText.split(separator: "\n").prefix(10).map(String.init)
+        DispatchQueue.global(qos: .userInteractive).async {
+            do {
+                let snap = try engine.captureApplication(
+                    pid: myPid,
+                    appName: "SkyDriveBench",
+                    bundleID: "com.skydrive.bench",
+                    maxElements: 300
+                )
+                box.snap = snap
+                if let targetElem = snap.elements.first(where: { $0.title == "Запустить тест" }) {
+                    let clk = ContinuousClock()
+                    let t0 = clk.now
+                    do {
+                        box.clickInfo = try engine.click(ref: targetElem.ref)
+                    } catch {
+                        box.error = error
+                    }
+                    let dt = t0.duration(to: clk.now)
+                    box.clickElapsedMs = Double(dt.components.seconds) * 1000.0 + Double(dt.components.attoseconds) / 1e15
+                }
+            } catch {
+                box.error = error
+            }
+            box.done = true
+        }
+
+        let deadline = Date().addingTimeInterval(5.0)
+        while !box.done && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        // Pump once more so NSButton action delivered via AXPress executes
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
+
+        if let snap = box.snap {
+            let sampleLines = snap.formattedText.split(separator: "\n").prefix(12).map(String.init)
             return AXSelfWindowCheck(
                 externalAXTrusted: externalTrusted,
                 externalSnapshotResult: externalResult,
@@ -145,12 +173,12 @@ final class SelfWindowAXVerifier: NSObject {
                 selfWindowDurationMs: snap.durationMs,
                 selfWindowTruncated350Count: snap.truncated ? snap.elements.count : nil,
                 selfWindowTruncated350DurationMs: snap.durationMs,
-                selfWindowClickVerified: clickVerified,
-                selfWindowClickDurationMs: clickDurationMs,
+                selfWindowClickVerified: (clickCount == 1),
+                selfWindowClickDurationMs: box.clickInfo?.durationMs ?? box.clickElapsedMs,
                 selfWindowSampleLines: sampleLines,
-                selfWindowError: nil
+                selfWindowError: box.error?.localizedDescription
             )
-        } catch {
+        } else {
             return AXSelfWindowCheck(
                 externalAXTrusted: externalTrusted,
                 externalSnapshotResult: externalResult,
@@ -161,7 +189,7 @@ final class SelfWindowAXVerifier: NSObject {
                 selfWindowClickVerified: false,
                 selfWindowClickDurationMs: nil,
                 selfWindowSampleLines: [],
-                selfWindowError: error.localizedDescription
+                selfWindowError: box.error?.localizedDescription ?? "Timeout querying own AX window"
             )
         }
     }
@@ -209,24 +237,24 @@ struct SkyDriveBenchMain {
 
         let benchCommands: [BenchCommand] = [
             BenchCommand(index: 1, label: "открой Brave") { _ in "открой Brave" },
-            BenchCommand(index: 2, label: "открой Брейв (алиас)") { _ in "открой Брейв" },
-            BenchCommand(index: 3, label: "открой в Brave YouTube и найди ролик про <Unreal Engine…>") { r in
+            BenchCommand(index: 2, label: "открой в Brave YouTube и найди ролик про <Unreal Engine…>") { r in
                 "открой в Brave YouTube и найди ролик про \(youtubeQueries[r % youtubeQueries.count])"
             },
-            BenchCommand(index: 4, label: "открой в Brave YouTube и найди видео про <SwiftUI…>") { r in
+            BenchCommand(index: 3, label: "открой в Brave YouTube и найди видео про <SwiftUI…>") { r in
                 "открой в Brave YouTube и найди видео про \(swiftQueries[r % swiftQueries.count])"
             },
-            BenchCommand(index: 5, label: "найди на YouTube macOS Accessibility") { _ in "найди на YouTube macOS Accessibility" },
-            BenchCommand(index: 6, label: "открой в Brave Google и найди Apple Silicon") { _ in "открой в Brave Google и найди Apple Silicon" },
-            BenchCommand(index: 7, label: "открой в Brave GitHub и найди AXTerminator") { _ in "открой в Brave GitHub и найди AXTerminator" },
-            BenchCommand(index: 8, label: "найди в Википедии Swift") { _ in "найди в Википедии Swift" },
-            BenchCommand(index: 9, label: "открой в Brave apple.com") { _ in "открой в Brave apple.com" },
-            BenchCommand(index: 10, label: "открой Калькулятор") { _ in "открой Калькулятор" },
-            BenchCommand(index: 11, label: "скрой Калькулятор") { _ in "скрой Калькулятор" },
-            BenchCommand(index: 12, label: "открой Заметки") { _ in "открой Заметки" },
-            BenchCommand(index: 13, label: "открой Календарь") { _ in "открой Календарь" },
-            BenchCommand(index: 14, label: "открой Текстовый редактор") { _ in "открой Текстовый редактор" },
-            BenchCommand(index: 15, label: "открой Finder") { _ in "открой Finder" },
+            BenchCommand(index: 4, label: "найди на YouTube macOS Accessibility") { _ in "найди на YouTube macOS Accessibility" },
+            BenchCommand(index: 5, label: "открой в Brave Google и найди Apple Silicon") { _ in "открой в Brave Google и найди Apple Silicon" },
+            BenchCommand(index: 6, label: "открой в Brave GitHub и найди AXTerminator") { _ in "открой в Brave GitHub и найди AXTerminator" },
+            BenchCommand(index: 7, label: "найди в Википедии Swift") { _ in "найди в Википедии Swift" },
+            BenchCommand(index: 8, label: "открой в Brave apple.com") { _ in "открой в Brave apple.com" },
+            BenchCommand(index: 9, label: "открой Калькулятор") { _ in "открой Калькулятор" },
+            BenchCommand(index: 10, label: "скрой Калькулятор") { _ in "скрой Калькулятор" },
+            BenchCommand(index: 11, label: "открой Заметки") { _ in "открой Заметки" },
+            BenchCommand(index: 12, label: "открой Календарь") { _ in "открой Календарь" },
+            BenchCommand(index: 13, label: "открой Текстовый редактор") { _ in "открой Текстовый редактор" },
+            BenchCommand(index: 14, label: "открой Finder") { _ in "открой Finder" },
+            BenchCommand(index: 15, label: "открой Брейв (алиас)") { _ in "открой Брейв" },
             BenchCommand(index: 16, label: "открой настройки звука") { _ in "открой настройки звука" },
             BenchCommand(index: 17, label: "открой папку Загрузки") { _ in "открой папку Загрузки" },
             BenchCommand(index: 18, label: "открой папку Документы") { _ in "открой папку Документы" },
@@ -246,7 +274,9 @@ struct SkyDriveBenchMain {
                 tracesByCommand[cmd.index, default: []].append(outcome.trace)
                 let t1 = outcome.trace.textToFirstActionMs.map { String(format: "%.2f", $0) } ?? "-"
                 let t2 = outcome.trace.textToVisibleResultMs.map { String(format: "%.2f", $0) } ?? "-"
-                print(String(format: "  [%02d] %-10s act=%7s ms  vis=%8s ms  %@", cmd.index, outcome.trace.status.rawValue, t1, t2, text))
+                let statusCol = outcome.trace.status.rawValue.padding(toLength: 10, withPad: " ", startingAt: 0)
+                let idxStr = String(format: "%02d", cmd.index)
+                print("  [\(idxStr)] \(statusCol) act=\(t1) ms  vis=\(t2) ms  \(text)")
                 // Short breather so macOS window server settles between commands
                 try? await Task.sleep(for: .milliseconds(120))
             }
