@@ -207,6 +207,10 @@ struct SkyDriveBenchMain {
             await Phase4Bench.run(args: Array(args.dropFirst(2)))
             return
         }
+        if args.count > 1, args[1] == "phase5" {
+            await Phase5Bench.run(args: Array(args.dropFirst(2)))
+            return
+        }
         if args.count > 1, args[1] == "library-check" {
             await LibraryCheck.run(Array(args.dropFirst(2)))
             return

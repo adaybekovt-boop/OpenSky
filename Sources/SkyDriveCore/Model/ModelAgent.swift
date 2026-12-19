@@ -1,0 +1,295 @@
+import Foundation
+
+// MARK: - tool call → plan steps
+
+struct MappedTool {
+    enum Kind { case starter, interactive, reply }
+    var steps: [PlanStep]
+    var kind: Kind
+    var error: String?
+    /// The step whose outcome answers the model's tool call.
+    var resultStepID: String? { steps.last?.id }
+}
+
+struct ToolMapper {
+    let catalog: AppCatalog
+    let library: CommandLibrary
+    let inputText: String
+
+    func map(_ call: ToolCall) -> MappedTool {
+        let args = call.input.stringArguments
+        func fail(_ why: String) -> MappedTool { MappedTool(steps: [], kind: .starter, error: why) }
+        func need(_ k: String) -> String? { (args[k]?.isEmpty == false) ? args[k] : nil }
+
+        switch call.name {
+        case "run_command":
+            guard let id = need("id") else { return fail("нет id команды") }
+            var slots: [String: String] = [:]
+            for (k, v) in args where k.hasPrefix("args.") { slots[String(k.dropFirst(5))] = v }
+            switch library.invoke(id: id, args: slots, inputText: inputText, catalog: catalog) {
+            case .failure(let why): return fail(why)
+            case .plan(let plan):
+                let prefix = call.id + "#"
+                let steps = plan.steps.map { PlanStep(id: prefix + $0.id, action: $0.action, dependsOn: $0.dependsOn.map { prefix + $0 }, description: $0.description) }
+                let interactive = steps.contains { s in
+                    if case .op(let c) = s.action { return c.name.hasPrefix("keys.") || c.name.hasPrefix("menu.") || c.name.hasPrefix("win.") }
+                    if case .clickElementRef = s.action { return true }
+                    return false
+                }
+                return MappedTool(steps: steps, kind: interactive ? .interactive : .starter)
+            }
+        case "open_app":
+            guard let name = need("app") else { return fail("нет приложения") }
+            guard let app = resolveApp(name) else { return fail("приложение «\(name)» не найдено") }
+            return one(call, .openApp(app), "Открываю \(app.displayName)", .starter)
+        case "open_url":
+            guard let raw = need("url"), let url = URL(string: raw), let scheme = url.scheme?.lowercased() else { return fail("некорректный URL") }
+            guard !["javascript", "data", "file", "vbscript"].contains(scheme) else { return fail("схема \(scheme): не открываю") }
+            var app: AppEntry?
+            if let a = need("app") { app = resolveApp(a); if app == nil { return fail("приложение «\(a)» не найдено") } }
+            return one(call, .openURL(url, inApp: app), "Открываю \(url.host ?? raw)", .starter)
+        case "menu_item":
+            guard let item = need("item") else { return fail("нет пункта меню") }
+            var a = "front"
+            if let name = need("app") { guard let app = resolveApp(name) else { return fail("приложение «\(name)» не найдено") }; a = app.bundleID }
+            return one(call, .op(OpCall("menu.click", ["app": a, "item": item])), "Меню: \(item)", .interactive)
+        case "window_snapshot":
+            return one(call, .captureWindowSnapshot(maxElements: 300), "Смотрю на окно", .interactive)
+        case "click":
+            let r = (need("ref") ?? "").replacingOccurrences(of: "@", with: "")
+            guard let n = Int(r) else { return fail("нет номера элемента") }
+            return one(call, .clickElementRef(n), "Нажимаю @\(n)", .interactive)
+        case "type_text":
+            guard let t = need("text") else { return fail("нет текста") }
+            return one(call, .op(OpCall("keys.type", ["text": t])), "Печатаю текст", .interactive)
+        case "press_keys":
+            guard let c = need("combo") else { return fail("нет комбинации") }
+            return one(call, .op(OpCall("keys.press", ["combo": c])), "Клавиши: \(c)", .interactive)
+        case "reply":
+            guard let t = need("text") else { return fail("нет текста") }
+            return one(call, .op(OpCall("reply", ["text": t])), "Ответ", .reply)
+        case "ask_confirmation":
+            guard let a = need("action") else { return fail("нет описания действия") }
+            var ask = ["action": a]
+            if let r = need("recipient") { ask["recipient"] = r }
+            return one(call, .op(OpCall("agent.ask", ask)), a, .interactive)
+        default:
+            return fail("неизвестный инструмент \(call.name)")
+        }
+    }
+
+    private func one(_ call: ToolCall, _ action: StepAction, _ text: String, _ kind: MappedTool.Kind) -> MappedTool {
+        MappedTool(steps: [PlanStep(id: call.id, action: action, description: text)], kind: kind)
+    }
+
+    private func resolveApp(_ name: String) -> AppEntry? {
+        if let a = catalog.app(bundleID: name) { return a }
+        return catalog.bestMatch(for: name, threshold: 0.7)?.app
+    }
+}
+
+// MARK: - results for the model
+
+final class ResultBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outcomes: [String: StepOutcome] = [:]
+    private var waiters: [(ids: Set<String>, cont: CheckedContinuation<Void, Never>)] = []
+
+    func set(_ id: String, _ o: StepOutcome) {
+        var ready: [CheckedContinuation<Void, Never>] = []
+        lock.lock()
+        outcomes[id] = o
+        waiters.removeAll { w in
+            if w.ids.allSatisfy({ outcomes[$0] != nil }) { ready.append(w.cont); return true }
+            return false
+        }
+        lock.unlock()
+        for c in ready { c.resume() }
+    }
+
+    func outcome(_ id: String) -> StepOutcome? { lock.withLock { outcomes[id] } }
+
+    func waitAll(_ ids: Set<String>) async {
+        if ids.isEmpty { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if ids.allSatisfy({ outcomes[$0] != nil }) { lock.unlock(); cont.resume(); return }
+            waiters.append((ids, cont))
+            lock.unlock()
+        }
+    }
+
+    func releaseAll() {
+        lock.lock()
+        let w = waiters
+        waiters = []
+        lock.unlock()
+        for x in w { x.cont.resume() }
+    }
+}
+
+// MARK: - the agent
+
+/// Router couldn't decide ⇒ this runs: it streams the model's tool calls straight into the engine.
+public final class ModelAgent: @unchecked Sendable {
+    public let provider: any ModelProvider
+    public let engine: ExecutionEngine
+    public let catalog: AppCatalog
+    public let library: CommandLibrary
+    public var maxTurns = 4
+    public var maxTokens = 2048
+
+    private let lock = NSLock()
+    private var current: Task<ExecutionOutcome, Never>?
+    private var _speed: ModelSpeed
+    private let systemPrompt: String
+    private let tools = ModelTools.all
+
+    public init(provider: any ModelProvider, engine: ExecutionEngine, catalog: AppCatalog, library: CommandLibrary, speed: ModelSpeed = .stored) {
+        self.provider = provider
+        self.engine = engine
+        self.catalog = catalog
+        self.library = library
+        self._speed = speed
+        self.systemPrompt = ModelPrompt.system(catalog: catalog, library: library)
+    }
+
+    public var speed: ModelSpeed {
+        get { lock.withLock { _speed } }
+        set { lock.withLock { _speed = newValue } }
+    }
+
+    public var prefixCharacterCount: Int { systemPrompt.count }
+
+    /// Called when the hotkey goes down: the connection and the prompt cache are ready before the words are.
+    public func warmUp() async { await provider.warmUp(system: systemPrompt, tools: tools, speed: speed) }
+
+    public func cancel() { lock.withLock { current }?.cancel() }
+
+    public func screenSnapshotIfRelevant(for text: String, axHand: AccessibilityHand) -> String? {
+        guard ModelPrompt.isAboutScreen(text), axHand.isTrusted() else { return nil }
+        guard let r = try? axHand.captureActiveWindow(maxElements: 300), let s = r.snapshot else { return nil }
+        return s.formattedText
+    }
+
+    public func run(text: String, snapshot: String? = nil, session: TraceSession? = nil, events: (any AgentEventSink)? = nil) async -> ExecutionOutcome {
+        let session = session ?? TraceSession(inputText: text)
+        let task = Task { await self.drive(text: text, snapshot: snapshot, session: session, events: events) }
+        lock.withLock { current = task }
+        let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        lock.withLock { current = nil }
+        return outcome
+    }
+
+    private func drive(text: String, snapshot: String?, session: TraceSession, events: (any AgentEventSink)?) async -> ExecutionOutcome {
+        events?.emit(.phase(.thinking))
+        let mapper = ToolMapper(catalog: catalog, library: library, inputText: text)
+        let box = ResultBox()
+        let (stream, cont) = AsyncThrowingStream<PlanStep, Error>.makeStream()
+        let engineTask = Task {
+            await self.engine.executeStreaming(text: text, session: session, steps: stream) { id, o in box.set(id, o) }
+        }
+
+        var messages: [ModelMessage] = [.user(ModelPrompt.userMessage(text: text, snapshot: snapshot))]
+        var lastInteractive: String?
+        var emittedIDs: [String] = []
+        var failure: Error?
+
+        turns: for turn in 1...max(1, maxTurns) {
+            if Task.isCancelled { break }
+            let request = ModelRequest(system: systemPrompt, tools: tools, messages: messages, speed: speed, maxTokens: speed == .accurate ? max(maxTokens, 4096) : maxTokens)
+            session.mark(.modelCall, detail: "turn \(turn) \(provider.name) \(provider.modelID) \(speed.rawValue)")
+            var assistant: [ModelBlock] = []
+            var tracked: [(call: ToolCall, mapped: MappedTool)] = []
+            var sawFirst = false
+            var stop: ModelStop = .other
+            var usage = ModelUsage()
+            var spoken = ""
+            do {
+                for try await ev in provider.stream(request) {
+                    if !sawFirst { sawFirst = true; session.mark(.modelFirstEvent, detail: "turn \(turn)") }
+                    switch ev {
+                    case .textDelta(let t): spoken += t
+                    case .opaque(let v): assistant.append(.opaque(v))
+                    case .toolCall(let call):
+                        assistant.append(.toolUse(call))
+                        var mapped = mapper.map(call)
+                        if mapped.error == nil {
+                            // Interactive steps wait for everything before them; starters only for the last interactive one.
+                            var after: [String] = []
+                            switch mapped.kind {
+                            case .interactive: after = emittedIDs
+                            case .starter: if let l = lastInteractive { after = [l] }
+                            case .reply: break
+                            }
+                            mapped.steps = mapped.steps.enumerated().map { i, st in
+                                i == 0 ? PlanStep(id: st.id, action: st.action, dependsOn: st.dependsOn + after, description: st.description) : st
+                            }
+                            for st in mapped.steps { emittedIDs.append(st.id); cont.yield(st) }
+                            if mapped.kind == .interactive, let last = mapped.steps.last { lastInteractive = last.id }
+                        }
+                        tracked.append((call, mapped))
+                    case .finished(let s, let u): stop = s; usage = u
+                    }
+                }
+            } catch is CancellationError {
+                failure = CancellationError()
+                break turns
+            } catch {
+                failure = error
+                break turns
+            }
+            session.mark(.modelResponse, detail: "turn \(turn) stop=\(stop.rawValue) tools=\(tracked.count) in=\(usage.inputTokens) out=\(usage.outputTokens) cache_read=\(usage.cacheReadTokens) cache_write=\(usage.cacheWriteTokens)")
+
+            if stop == .refusal { failure = ModelError.refused("политика безопасности"); break }
+            if tracked.isEmpty {
+                // Plain text with no tool: show it as the answer.
+                if !spoken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let step = PlanStep(id: "say-\(turn)", action: .op(OpCall("reply", ["text": spoken.trimmingCharacters(in: .whitespacesAndNewlines)])), description: "Ответ")
+                    emittedIDs.append(step.id)
+                    cont.yield(step)
+                }
+                break
+            }
+
+            let needsAnswer = tracked.contains { ModelTools.resultBearing.contains($0.call.name) } || tracked.contains { $0.mapped.error != nil }
+            if !needsAnswer || turn == maxTurns { break }
+
+            // The model asked to see something (snapshot, the user's answer) or a call was invalid: answer and continue.
+            let ids = Set(tracked.compactMap { $0.mapped.error == nil ? $0.mapped.resultStepID : nil })
+            await box.waitAll(ids)
+            if Task.isCancelled { break }
+            var results: [ModelBlock] = []
+            for (call, mapped) in tracked {
+                if let e = mapped.error { results.append(.toolResult(id: call.id, content: "error: \(e)", isError: true)); continue }
+                guard let rid = mapped.resultStepID, let o = box.outcome(rid) else { results.append(.toolResult(id: call.id, content: "error: no result", isError: true)); continue }
+                switch o {
+                case .done(let r):
+                    if call.name == "window_snapshot", let snap = r.snapshot {
+                        results.append(.toolResult(id: call.id, content: ModelPrompt.userMessage(text: "Window snapshot:", snapshot: snap.formattedText), isError: false))
+                    } else if call.name == "ask_confirmation" {
+                        results.append(.toolResult(id: call.id, content: r.detail ?? "no", isError: false))
+                    } else {
+                        results.append(.toolResult(id: call.id, content: r.reply ?? r.summary, isError: false))
+                    }
+                case .failed(let m), .declined(let m), .skipped(let m): results.append(.toolResult(id: call.id, content: "error: \(m)", isError: true))
+                case .cancelled: results.append(.toolResult(id: call.id, content: "error: cancelled", isError: true))
+                }
+            }
+            messages.append(ModelMessage(role: .assistant, blocks: assistant))
+            messages.append(ModelMessage(role: .user, blocks: results))
+        }
+
+        if let failure, !(failure is CancellationError) {
+            if let me = failure as? ModelError { cont.finish(throwing: me) } else {
+                let msg = (failure as? LocalizedError)?.errorDescription ?? failure.localizedDescription
+                cont.finish(throwing: ModelError.transport(Secrets.redact(msg)))
+            }
+        } else {
+            cont.finish()
+        }
+        let outcome = await engineTask.value
+        await box.releaseAll()
+        return outcome
+    }
+}
