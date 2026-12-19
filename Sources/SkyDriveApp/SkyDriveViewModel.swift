@@ -5,6 +5,7 @@ import SkyDriveCore
 
 public enum AgentUIState: Equatable {
     case ready
+    case listening
     case running
     case error
 }
@@ -22,7 +23,13 @@ public final class SkyDriveViewModel: ObservableObject {
     @Published public var inputText: String = ""
     @Published public var selectedTab: PanelTab = .trace
     @Published public var uiState: AgentUIState = .ready
-    @Published public var statusMessage: String = "Готов (⌥Space — открыть, Enter — выполнить)"
+    @Published public var statusMessage: String = "Готов (⌥Space — голос/ввод, Enter — выполнить)"
+    @Published public var voiceStatus: String = "Голос: инициализация…"
+    @Published public var interimTranscript: String = ""
+    @Published public var interimRoutePreview: String = ""
+    @Published public var isVoiceReady: Bool = false
+    @Published public var isListening: Bool = false
+    @Published public var isMicAuthorized: Bool = false
     @Published public var traces: [CommandTrace] = []
     @Published public var selectedTraceID: UUID?
     @Published public var latestSnapshot: WindowSnapshot?
@@ -32,6 +39,7 @@ public final class SkyDriveViewModel: ObservableObject {
     @Published public var appSearchFilter: String = ""
 
     public private(set) var runtime: SkyDriveRuntime?
+    public private(set) var voiceController: VoiceSessionController?
     private var currentRunTask: Task<Void, Never>?
     private var previousFrontApp: NSRunningApplication?
 
@@ -44,8 +52,117 @@ public final class SkyDriveViewModel: ObservableObject {
         self.runtime = rt
         self.apps = rt.catalog.entries
         self.isAccessibilityTrusted = rt.axHand.isTrusted()
+        self.isMicAuthorized = WarmMicrophone.authorizationStatus() == .authorized
         self.traceLogPath = await rt.traceRecorder.logPath() ?? ""
         self.statusMessage = "Словарь: \(apps.count) приложений · Готов"
+
+        let vc = VoiceSessionController(runtime: rt)
+        self.voiceController = vc
+        await vc.setCallbacks(
+            onInterim: { [weak self] update in
+                Task { @MainActor [weak self] in
+                    self?.interimTranscript = update.normalizedText
+                    self?.interimRoutePreview = update.routeName ?? (update.isIncomplete ? "слушаю продолжение…" : "—")
+                }
+            },
+            onFinal: { [weak self] outcome in
+                Task { @MainActor [weak self] in
+                    self?.handleVoiceOutcome(outcome)
+                }
+            },
+            onStatus: { [weak self] msg in
+                Task { @MainActor [weak self] in
+                    self?.voiceStatus = msg
+                }
+            }
+        )
+
+        Task {
+            do {
+                let stats = try await vc.prepareAll(warmMic: self.isMicAuthorized)
+                self.isVoiceReady = true
+                self.voiceStatus = String(
+                    format: "Голос готов (VAD %.0f мс · Parakeet v3 %.0f мс · тёплый микрофон %.0f мс)",
+                    stats.vadLoadMs, stats.asrLoadMs, stats.micWarmMs
+                )
+            } catch {
+                self.voiceStatus = "Голос недоступен: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    public func toggleVoiceListening() {
+        guard let voiceController else { return }
+        if isListening {
+            Task {
+                await voiceController.stopListening()
+                self.isListening = false
+                self.setState(.ready)
+                self.voiceStatus = "Запись остановлена (микрофон тёплый)"
+            }
+            return
+        }
+
+        Task {
+            let granted = await WarmMicrophone.requestPermission()
+            self.isMicAuthorized = granted
+            guard granted else {
+                self.voiceStatus = MicrophoneError.permissionDenied.localizedDescription
+                self.setState(.error)
+                return
+            }
+            do {
+                if !self.isVoiceReady {
+                    _ = try await voiceController.prepareAll(warmMic: true)
+                    self.isVoiceReady = true
+                }
+                self.interimTranscript = ""
+                self.interimRoutePreview = ""
+                let toggleMs = try await voiceController.startListening()
+                self.isListening = true
+                self.setState(.listening)
+                self.statusMessage = String(format: "Слушаю… (тёплый старт %.2f мс)", toggleMs)
+            } catch {
+                self.voiceStatus = "Ошибка голоса: \(error.localizedDescription)"
+                self.setState(.error)
+            }
+        }
+    }
+
+    public func stopListeningIfActive() {
+        guard let voiceController, isListening else { return }
+        Task {
+            await voiceController.stopListening()
+            self.isListening = false
+            self.setState(.ready)
+        }
+    }
+
+    private func handleVoiceOutcome(_ outcome: VoiceCommandOutcome) {
+        self.isListening = false
+        self.inputText = outcome.finalTranscript
+        self.interimTranscript = ""
+        self.interimRoutePreview = ""
+
+        if let exec = outcome.execution {
+            self.traces.insert(exec.trace, at: 0)
+            if self.traces.count > 200 {
+                self.traces.removeLast(self.traces.count - 200)
+            }
+            self.selectedTraceID = exec.trace.id
+            if let snap = exec.snapshot {
+                self.latestSnapshot = snap
+            }
+            let total = exec.trace.speechToFirstActionMs.map { String(format: "%.0f", $0) } ?? "-"
+            let vad = exec.trace.speechToVadEndMs.map { String(format: "%.0f", $0) } ?? "-"
+            let asr = exec.trace.vadEndToTextReadyMs.map { String(format: "%.0f", $0) } ?? "-"
+            let rest = exec.trace.textToFirstActionMs.map { String(format: "%.1f", $0) } ?? "-"
+            self.statusMessage = "\(exec.trace.outputSummary ?? exec.trace.errorMessage ?? "")  [итого \(total) мс = VAD \(vad) + ASR \(asr) + ост \(rest)]"
+            self.setState(exec.trace.status == .succeeded ? .ready : .error)
+        } else {
+            self.statusMessage = "Отменено самопоправкой: «\(outcome.rawTranscript)»"
+            self.setState(.ready)
+        }
     }
 
     public func refreshPermissions() {
@@ -179,6 +296,7 @@ public final class SkyDriveViewModel: ObservableObject {
     public func stopExecution() {
         currentRunTask?.cancel()
         currentRunTask = nil
+        stopListeningIfActive()
         if let runtime {
             Task { await runtime.engine.stop() }
         }

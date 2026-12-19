@@ -43,6 +43,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
     <true/>
     <key>NSAppleEventsUsageDescription</key>
     <string>SkyDrive использует AppleScript для быстрого управления Finder и системными приложениями без кликов.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>SkyDrive использует микрофон для локального распознавания голосовых команд (Silero VAD + Parakeet v3 на Neural Engine).</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 </dict>

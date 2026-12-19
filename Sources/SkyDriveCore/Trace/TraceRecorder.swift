@@ -4,10 +4,12 @@ public final class TraceSession: @unchecked Sendable {
     private let lock = NSLock()
     private let clock = ContinuousClock()
     private let startInstant: ContinuousClock.Instant
+    private let baseOffsetMs: Double
     private var trace: CommandTrace
 
     public init(inputText: String, includeSpeechEnd: Bool = false) {
         self.startInstant = clock.now
+        self.baseOffsetMs = 0
         let nowDate = Date()
         var initialEvents: [TraceEvent] = []
         if includeSpeechEnd {
@@ -17,6 +19,28 @@ public final class TraceSession: @unchecked Sendable {
         self.trace = CommandTrace(
             inputText: inputText,
             startedAt: nowDate,
+            events: initialEvents
+        )
+    }
+
+    /// Creates a voice-anchored TraceSession where `speech_end = 0.00 ms`,
+    /// `vad_pause_end = vadPauseMs`, `text_ready = vadPauseMs + asrMs`,
+    /// and subsequent stages (`plan_selected`, `first_action`, `visible_result`) accumulate from `text_ready`.
+    public init(voiceInputText: String, vadPauseMs: Double, asrMs: Double, interimCount: Int = 0) {
+        self.startInstant = clock.now
+        let textReadyOffset = max(0, vadPauseMs) + max(0, asrMs)
+        self.baseOffsetMs = textReadyOffset
+        let nowDate = Date()
+        let speechEndDate = nowDate.addingTimeInterval(-textReadyOffset / 1000.0)
+        let vadEndDate = nowDate.addingTimeInterval(-max(0, asrMs) / 1000.0)
+        let initialEvents: [TraceEvent] = [
+            TraceEvent(stage: .speechEnd, offsetMs: 0, timestamp: speechEndDate, detail: "voice"),
+            TraceEvent(stage: .vadPauseEnd, offsetMs: max(0, vadPauseMs), timestamp: vadEndDate, detail: String(format: "vad_pause=%.2fms", vadPauseMs)),
+            TraceEvent(stage: .textReady, offsetMs: textReadyOffset, timestamp: nowDate, detail: String(format: "asr=%.2fms interims=%d chars=%d", asrMs, interimCount, voiceInputText.count)),
+        ]
+        self.trace = CommandTrace(
+            inputText: voiceInputText,
+            startedAt: speechEndDate,
             events: initialEvents
         )
     }
@@ -77,7 +101,7 @@ public final class TraceSession: @unchecked Sendable {
         let duration = startInstant.duration(to: clock.now)
         let seconds = Double(duration.components.seconds)
         let attoseconds = Double(duration.components.attoseconds)
-        return seconds * 1_000.0 + attoseconds / 1_000_000_000_000_000.0
+        return baseOffsetMs + seconds * 1_000.0 + attoseconds / 1_000_000_000_000_000.0
     }
 }
 

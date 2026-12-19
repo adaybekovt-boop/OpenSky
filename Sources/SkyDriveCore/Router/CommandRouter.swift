@@ -10,7 +10,24 @@ public struct CommandRouter: Sendable {
     }
 
     public func route(_ rawInput: String) -> ExecutionPlan? {
-        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let initialTrimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !initialTrimmed.isEmpty else { return nil }
+
+        // Resolve spoken/typed self-corrections first ("открой Brave… нет, Safari" -> "открой Safari")
+        let effectiveRaw: String
+        switch SpeechTextProcessor.resolveSelfCorrection(initialTrimmed) {
+        case .unchanged(let text):
+            effectiveRaw = text
+        case .corrected(_, let resolvedText, _):
+            effectiveRaw = resolvedText
+        case .aborted:
+            return nil
+        }
+
+        // Strip trailing sentence punctuation emitted by ASR (e.g. "Открой Brave." -> "Открой Brave"),
+        // while keeping internal dots like "apple.com".
+        let trimmed = SpeechTextProcessor.normalizeASRPhonetics(effectiveRaw)
+            .trimmingCharacters(in: CharacterSet(charactersIn: " .,!?…;:"))
         guard !trimmed.isEmpty else { return nil }
         let normalized = FuzzyMatcher.normalize(trimmed)
 

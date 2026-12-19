@@ -20,14 +20,21 @@ let package = Package(
             targets: ["SkyDriveBench"]
         ),
     ],
+    dependencies: [
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.7"),
+    ],
     targets: [
         .target(
             name: "SkyDriveCore",
+            dependencies: [
+                .product(name: "FluidAudio", package: "FluidAudio"),
+            ],
             path: "Sources/SkyDriveCore",
             linkerSettings: [
                 .linkedLibrary("sqlite3"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),
+                .linkedFramework("AVFoundation"),
                 .linkedFramework("Carbon"),
             ]
         ),

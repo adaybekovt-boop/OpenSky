@@ -44,6 +44,16 @@ public struct CommandPanelView: View {
                     .tint(.red)
                     .controlSize(.small)
                 } else {
+                    Button {
+                        viewModel.toggleVoiceListening()
+                    } label: {
+                        Image(systemName: viewModel.isListening ? "mic.fill" : "mic")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(viewModel.isListening ? .red : .blue)
+                    .controlSize(.small)
+                    .help("Голосовой ввод (Parakeet v3 + Silero VAD)")
+
                     Button("Выполнить") {
                         viewModel.executeCurrentInput()
                     }
@@ -54,6 +64,24 @@ public struct CommandPanelView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
+
+            if viewModel.isListening || !viewModel.interimTranscript.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "waveform")
+                        .foregroundStyle(.red)
+                    Text(viewModel.interimTranscript.isEmpty ? "Слушаю…" : "«\(viewModel.interimTranscript)»")
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                    Spacer()
+                    if !viewModel.interimRoutePreview.isEmpty {
+                        Text(viewModel.interimRoutePreview)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
+            }
 
             // Quick sample chips
             ScrollView(.horizontal, showsIndicators: false) {
@@ -152,6 +180,7 @@ public struct CommandPanelView: View {
     private var statusColor: Color {
         switch viewModel.uiState {
         case .ready: return .green
+        case .listening: return .red
         case .running: return .blue
         case .error: return .orange
         }
@@ -174,7 +203,9 @@ public struct CommandPanelView: View {
                     }
                     HStack(spacing: 8) {
                         Text(trace.routeName ?? "unmatched")
-                        if let t1 = trace.textToFirstActionMs {
+                        if let speechTotal = trace.speechToFirstActionMs {
+                            Text("voice: \(String(format: "%.0f", speechTotal)) ms")
+                        } else if let t1 = trace.textToFirstActionMs {
                             Text("act: \(String(format: "%.1f", t1)) ms")
                         }
                         if let t2 = trace.textToVisibleResultMs {

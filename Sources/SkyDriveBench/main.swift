@@ -199,12 +199,18 @@ final class SelfWindowAXVerifier: NSObject {
 struct SkyDriveBenchMain {
     static func main() async {
         let args = CommandLine.arguments
-        let iterations = parseIntArg(flag: "--runs", from: args) ?? 5
         let reportDirPath = parseStringArg(flag: "--out-dir", from: args)
             ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
                 .appendingPathComponent("bench_results").path
-
         let reportDir = URL(fileURLWithPath: reportDirPath, isDirectory: true)
+
+        if args.contains("--voice") {
+            let voiceRuns = parseIntArg(flag: "--runs", from: args) ?? 3
+            await VoiceBenchmarkRunner.run(iterations: voiceRuns, reportDir: reportDir)
+            return
+        }
+
+        let iterations = parseIntArg(flag: "--runs", from: args) ?? 5
         try? FileManager.default.createDirectory(at: reportDir, withIntermediateDirectories: true)
 
         let traceLogURL = reportDir.appendingPathComponent("bench_traces.jsonl")

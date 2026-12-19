@@ -254,4 +254,69 @@ struct SkyDriveCoreTests {
         #expect(catalog.bestMatch(for: "Калькулятор") != nil)
         #expect(catalog.bestMatch(for: "Finder") != nil)
     }
+
+    @Test("Self-corrections resolve to final target and never first target")
+    func selfCorrectionResolution() {
+        let catalog = AppCatalog(entries: makeTestCatalog().entries + [
+            AppEntry(
+                bundleID: "com.apple.Safari",
+                englishName: "Safari",
+                localizedName: "Safari",
+                aliases: ["Safari", "Сафари"],
+                appURL: URL(fileURLWithPath: "/Applications/Safari.app"),
+                urlSchemes: ["http", "https"],
+                hasScriptingDictionary: true
+            ),
+        ])
+        let router = CommandRouter(catalog: catalog)
+
+        let plan1 = router.route("открой Brave… нет, Safari")
+        #expect(plan1?.routeName == "app.open")
+        if case .openApp(let app) = plan1?.steps.first?.action {
+            #expect(app.bundleID == "com.apple.Safari")
+        } else {
+            Issue.record("Expected Safari, not Brave")
+        }
+
+        let plan2 = router.route("открой Калькулятор, ой, Заметки.")
+        #expect(plan2?.routeName == "app.open")
+        if case .openApp(let app) = plan2?.steps.first?.action {
+            #expect(app.bundleID == "com.apple.Notes")
+        } else {
+            Issue.record("Expected Notes, not Calculator")
+        }
+
+        let plan3 = router.route("открой папку Загрузки, вернее Документы")
+        #expect(plan3?.routeName == "script.finder.documents")
+
+        let aborted = router.route("открой Brave… нет, отмена")
+        #expect(aborted == nil)
+    }
+
+    @Test("Incomplete mid-phrase detector blocks premature early start")
+    func incompletePhraseDetector() {
+        #expect(SpeechTextProcessor.isLikelyIncomplete("открой") == true)
+        #expect(SpeechTextProcessor.isLikelyIncomplete("открой в Brave") == true)
+        #expect(SpeechTextProcessor.isLikelyIncomplete("открой в Brave YouTube и найди ролик про") == true)
+        #expect(SpeechTextProcessor.isLikelyIncomplete("открой папку") == true)
+        #expect(SpeechTextProcessor.isLikelyIncomplete("открой Brave, нет") == true)
+        #expect(SpeechTextProcessor.isLikelyIncomplete("открой Brave") == false)
+        #expect(SpeechTextProcessor.isLikelyIncomplete("открой в Brave YouTube и найди ролик про Unreal Engine") == false)
+    }
+
+    @Test("Voice TraceSession records speech_end, vad_pause_end, text_ready, and first_action breakdown")
+    func voiceTraceBreakdown() {
+        let session = TraceSession(voiceInputText: "открой Brave", vadPauseMs: 450.0, asrMs: 120.0, interimCount: 2)
+        session.setRoute(name: "app.open", handTier: 1)
+        session.mark(.planSelected)
+        session.mark(.firstAction)
+        session.mark(.visibleResult)
+        let trace = session.finish(status: .succeeded, summary: "Открыто: Brave Browser")
+
+        #expect(trace.isVoiceTrace == true)
+        #expect(abs((trace.speechToVadEndMs ?? 0) - 450.0) < 0.01)
+        #expect(abs((trace.vadEndToTextReadyMs ?? 0) - 120.0) < 0.01)
+        #expect((trace.textToFirstActionMs ?? -1) >= 0)
+        #expect((trace.speechToFirstActionMs ?? 0) >= 570.0)
+    }
 }

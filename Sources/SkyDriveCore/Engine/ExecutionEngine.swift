@@ -73,7 +73,28 @@ public actor ExecutionEngine {
     /// Executes a text command through Router -> RiskPolicy -> DAG Waves -> Hands, recording Trace at every stage.
     public func execute(text: String, using router: CommandRouter) async -> ExecutionOutcome {
         let session = TraceSession(inputText: text)
+        return await routeAndExecute(text: text, session: session, using: router)
+    }
 
+    /// Executes a voice-recognized command through the exact same Router -> Engine -> Hands path,
+    /// anchoring Trace at `speech_end = 0 ms` with measured VAD pause and ASR latencies.
+    public func executeVoice(
+        text: String,
+        vadPauseMs: Double,
+        asrMs: Double,
+        interimCount: Int = 0,
+        using router: CommandRouter
+    ) async -> ExecutionOutcome {
+        let session = TraceSession(
+            voiceInputText: text,
+            vadPauseMs: vadPauseMs,
+            asrMs: asrMs,
+            interimCount: interimCount
+        )
+        return await routeAndExecute(text: text, session: session, using: router)
+    }
+
+    private func routeAndExecute(text: String, session: TraceSession, using router: CommandRouter) async -> ExecutionOutcome {
         guard let plan = router.route(text) else {
             let err = EngineError.routeNotFound(text)
             let finished = session.finish(status: .failed, error: err.localizedDescription)

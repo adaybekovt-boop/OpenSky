@@ -2,6 +2,8 @@ import Foundation
 
 public enum TraceStage: String, Codable, Sendable, CaseIterable {
     case speechEnd = "speech_end"
+    case vadPauseEnd = "vad_pause_end"
+    case interimTranscript = "interim_transcript"
     case textReady = "text_ready"
     case planSelected = "plan_selected"
     case firstAction = "first_action"
@@ -78,6 +80,36 @@ public struct CommandTrace: Codable, Sendable, Equatable, Identifiable {
 
     public func offsetMs(for stage: TraceStage) -> Double? {
         events.first(where: { $0.stage == stage })?.offsetMs
+    }
+
+    public var isVoiceTrace: Bool {
+        offsetMs(for: .speechEnd) != nil
+    }
+
+    public var speechToVadEndMs: Double? {
+        guard let t0 = offsetMs(for: .speechEnd), let t1 = offsetMs(for: .vadPauseEnd) else { return nil }
+        return max(0, t1 - t0)
+    }
+
+    public var vadEndToTextReadyMs: Double? {
+        guard let t0 = offsetMs(for: .vadPauseEnd), let t1 = offsetMs(for: .textReady) else { return nil }
+        return max(0, t1 - t0)
+    }
+
+    public var speechToFirstActionMs: Double? {
+        guard let t0 = offsetMs(for: .speechEnd), let t1 = offsetMs(for: .firstAction) else { return nil }
+        return max(0, t1 - t0)
+    }
+
+    public var speechToVisibleResultMs: Double? {
+        guard let t0 = offsetMs(for: .speechEnd) else { return nil }
+        if let tv = offsetMs(for: .visibleResult) {
+            return max(0, tv - t0)
+        }
+        if let tc = offsetMs(for: .completed) {
+            return max(0, tc - t0)
+        }
+        return nil
     }
 
     public var textToPlanMs: Double? {

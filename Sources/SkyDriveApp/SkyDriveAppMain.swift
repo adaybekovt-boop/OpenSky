@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let symbolName: String
         switch state {
         case .ready: symbolName = "bolt.fill"
+        case .listening: symbolName = "mic.fill"
         case .running: symbolName = "bolt.badge.clock.fill"
         case .error: symbolName = "exclamationmark.triangle.fill"
         }
@@ -99,9 +100,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.center()
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        // Hotkey flips warm recording on immediately (0 ms audio engine startup wait)
+        if viewModel.isVoiceReady && !viewModel.isListening {
+            viewModel.toggleVoiceListening()
+        }
     }
 
     private func hidePanel() {
+        viewModel.stopListeningIfActive()
         panel?.orderOut(nil)
     }
 }
