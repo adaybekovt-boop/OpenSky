@@ -159,7 +159,7 @@ public struct SlotResolver: Sendable {
 
     // MARK: apps
 
-    static let emptyWords: Set<String> = ["мне", "меня", "мной", "его", "её", "ее", "их", "это", "этот", "эту", "этого", "там", "тут", "здесь", "себе", "нам", "us", "me", "it", "this", "that", "there", "here"]
+    static let emptyWords: Set<String> = ["мне", "меня", "мной", "его", "её", "ее", "их", "это", "этот", "эту", "этого", "там", "тут", "здесь", "себе", "нам", "обмена", "буфер", "буфера", "clipboard", "us", "me", "it", "this", "that", "there", "here"]
 
     private func appCandidates(spec: SlotSpec, toks: [Token], start: Int) -> [SlotCandidate] {
         var out: [SlotCandidate] = []

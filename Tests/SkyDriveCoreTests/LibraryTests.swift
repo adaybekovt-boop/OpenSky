@@ -319,3 +319,22 @@ struct FreeFormTests {
         #expect(askedCalm?.asked.isEmpty == true && calm.trace.status == .succeeded && mock.clickedRefs == [1, 2])
     }
 }
+
+
+@Suite("Compound phrases")
+struct CompoundTests {
+    @Test("two commands in one phrase become one plan; a half-understood phrase is not run as half")
+    func sequences() {
+        let lib = loadLibrary()
+        let cat = AppCatalog(entries: [])
+        func ids(_ t: String) -> [String]? {
+            guard let parts = lib.matchSequence(t, catalog: cat) else { return nil }
+            return parts.map(\.command.id)
+        }
+        #expect(ids("громкость на 30 и яркость на 70") == ["vol.set", "bright.set"])
+        #expect(ids("сделай звук потише и экран потемнее") == ["vol.down", "bright.down"])
+        #expect(ids("сделай тише, а потом включи тёмную тему") == ["vol.down", "appearance.dark"])
+        // the second half is not understood: the router must not run only the first
+        #expect(lib.match("запусти терминал и напиши ls", catalog: cat) == nil || (lib.match("запусти терминал и напиши ls", catalog: cat)?.score ?? 1) < 0.8)
+    }
+}

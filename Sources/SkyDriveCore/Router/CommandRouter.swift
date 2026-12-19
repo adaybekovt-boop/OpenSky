@@ -48,8 +48,18 @@ public struct CommandRouter: Sendable {
         }
 
         // 0b. The command library (data): known commands become a plan without any model call.
-        if let lib = library, let m = lib.match(trimmed, catalog: catalog), m.score >= CommandLibrary.confidentScore {
-            return lib.plan(for: m, inputText: rawInput, catalog: catalog)
+        if let lib = library {
+            let whole = lib.match(trimmed, catalog: catalog)
+            // Two commands in one phrase: when the whole phrase is not a near-exact single command, try its parts.
+            if whole == nil || whole!.score < 0.97, let parts = lib.matchSequence(trimmed, catalog: catalog) {
+                let swallowed = whole.map { w in parts.contains { $0.command.id == w.command.id } && !parts.allSatisfy { $0.command.id == w.command.id } } ?? false
+                if whole == nil || whole!.score < CommandLibrary.confidentScore || swallowed {
+                    return lib.plan(forSequence: parts, inputText: rawInput, catalog: catalog)
+                }
+            }
+            if let m = whole, m.score >= CommandLibrary.confidentScore {
+                return lib.plan(for: m, inputText: rawInput, catalog: catalog)
+            }
         }
 
         // 0c. Risky intents the library does not know how to carry out stay confirmation-only.
