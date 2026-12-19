@@ -19,14 +19,14 @@ public enum SpeechTextProcessor {
     /// Leading action verb prefixes that are inherited when a self-correction only replaces the target.
     /// Example: "открой Brave, нет, Safari" -> prefix "открой " + "Safari" = "открой Safari".
     private static let leadingVerbPatterns: [String] = [
-        #"^(открой\s+папку)\s+"#,
-        #"^(открой\s+настройки)\s+"#,
-        #"^(открой\s+в\s+\S+\s+youtube\s+и\s+найди)\s+"#,
-        #"^(открой\s+в\s+\S+\s+google\s+и\s+найди)\s+"#,
-        #"^(открой\s+в\s+\S+\s+github\s+и\s+найди)\s+"#,
-        #"^(открой\s+в)\s+"#,
-        #"^(найди\s+на\s+youtube|найди\s+на\s+ютубе|найди\s+в\s+гугле|найди\s+в\s+википедии|найди\s+на\s+карте)\s+"#,
-        #"^(открой|откой|запусти|переключись\s+на|переключи\s+на|скрой|спрячь|сверни|покажи|нажми|кликни)\s+"#,
+        #"^(открой\s+папку)[,\s]+"#,
+        #"^(открой\s+настройки)[,\s]+"#,
+        #"^(открой\s+в\s+\S+\s+youtube\s+и\s+найди)[,\s]+"#,
+        #"^(открой\s+в\s+\S+\s+google\s+и\s+найди)[,\s]+"#,
+        #"^(открой\s+в\s+\S+\s+github\s+и\s+найди)[,\s]+"#,
+        #"^(открой\s+в)[,\s]+"#,
+        #"^(найди\s+на\s+youtube|найди\s+на\s+ютубе|найди\s+в\s+гугле|найди\s+в\s+википедии|найди\s+на\s+карте)[,\s]+"#,
+        #"^(открой|откой|запусти|переключись\s+на|переключи\s+на|скрой|спрячь|сверни|покажи|нажми|кликни)[,\s]+"#,
     ]
 
     private static let standaloneActionStarts: [String] = [
@@ -125,19 +125,22 @@ public enum SpeechTextProcessor {
     public static func normalizeASRPhonetics(_ text: String) -> String {
         var s = text
         let replacements: [(pattern: String, replacement: String)] = [
+            (#"\bвбр[еэи]й[вф]\b"#, "в Brave"),
+            (#"\bв\s*бриф\b"#, "в Brave"),
             (#"\bбр[еэ]й[вф]\b"#, "Brave"),
             (#"\bбрейва\b"#, "Brave"),
+            (#"\bбриф\b"#, "Brave"),
             (#"\bютуб[еа]?\b"#, "YouTube"),
             (#"\bютьюб[еа]?\b"#, "YouTube"),
             (#"\bсафари\b"#, "Safari"),
             (#"\bанриал\s+энджин\b"#, "Unreal Engine"),
             (#"\bанрил\s+энджин\b"#, "Unreal Engine"),
             (#"\bсвифт\s*юай\b"#, "SwiftUI"),
-            (#"\bгит\s*хаб[еа]?\b"#, "GitHub"),
+            (#"\bгит\s*ха[бп][еа]?\b"#, "GitHub"),
             (#"\bэппл\s+силикон\b"#, "Apple Silicon"),
             (#"\bэппл\s+ком\b"#, "apple.com"),
             (#"\bэпл\s+ком\b"#, "apple.com"),
-            (#"\bфайндер[еа]?\b"#, "Finder"),
+            (#"\bфа[йи]ндер[еа]?\b"#, "Finder"),
             (#"\bфиндер[еа]?\b"#, "Finder"),
             (#"\bакс\s*терминатор\b"#, "AXTerminator"),
             (#"\bмакос\s+аксессибилити\b"#, "macOS Accessibility"),

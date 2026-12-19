@@ -282,9 +282,9 @@ public struct CommandRouter: Sendable {
         // "открой в Сафари гугл и поищи Swift concurrency"
         // "в Brave найди на YouTube Unreal Engine"
         let patterns = [
-            #"^(?:открой|откой|запусти|перейди)\s+в\s+(.+?)\s+(youtube|ютуб[еа]?|ютьюб[еа]?|google|гугл[еа]?|github|гитхаб[еа]?|wikipedia|wiki|википеди[июя]|вики|duckduckgo)\s+и\s+(?:найди|поищи|ищи|найти|покажи)\s+(.+)$"#,
-            #"^(?:в)\s+(.+?)\s+(?:найди|поищи|ищи)\s+(?:на|в)\s+(youtube|ютуб[еа]?|ютьюб[еа]?|google|гугл[еа]?|github|гитхаб[еа]?|wikipedia|wiki|википеди[июя]|вики|duckduckgo)\s+(.+)$"#,
-            #"^(?:найди|поищи|ищи)\s+в\s+(.+?)\s+на\s+(youtube|ютуб[еа]?|ютьюб[еа]?|github|гитхаб[еа]?|википеди[июя]|вики)\s+(.+)$"#,
+            #"^(?:открой|откой|запусти|перейди)[,\s]+(?:в\s+)?(.+?)[,\s]+(youtube|ютуб[еа]?|ютьюб[еа]?|google|гугл[еа]?|github|гитхаб[еа]?|wikipedia|wiki|википеди[июя]|вики|duckduckgo)[,\s]+и\s+(?:найди|поищи|ищи|найти|покажи)\s+(.+)$"#,
+            #"^(?:в)\s+(.+?)[,\s]+(?:найди|поищи|ищи)\s+(?:(?:на|в)\s+)?(youtube|ютуб[еа]?|ютьюб[еа]?|google|гугл[еа]?|github|гитхаб[еа]?|wikipedia|wiki|википеди[июя]|вики|duckduckgo)\s+(.+)$"#,
+            #"^(?:найди|поищи|ищи)\s+в\s+(.+?)[,\s]+на\s+(youtube|ютуб[еа]?|ютьюб[еа]?|github|гитхаб[еа]?|википеди[июя]|вики)\s+(.+)$"#,
         ]
 
         for pattern in patterns {
@@ -318,7 +318,7 @@ public struct CommandRouter: Sendable {
         // "поищи в гугле рецепт пасты"
         // "найди на карте Алматы"
         // "покажи на карте парк Горького"
-        let pattern = #"^(?:найди|поищи|ищи|покажи|search)\s+(?:на|в)\s+(youtube|ютуб[еа]?|ютьюб[еа]?|google|гугл[еа]?|github|гитхаб[еа]?|wikipedia|wiki|википеди[июя]|вики|duckduckgo|карт[еау]|картах|maps)\s+(.+)$"#
+        let pattern = #"^(?:найди|поищи|ищи|покажи|search)[,\s]+(?:(?:на|в)\s+)?(youtube|ютуб[еа]?|ютьюб[еа]?|google|гугл[еа]?|github|гитхаб[еа]?|wikipedia|wiki|википеди[июя]|вики|duckduckgo|карт[еау]|картах|maps)[,\s]+(.+)$"#
         guard let caps = regexCaptures(pattern, in: raw, caseInsensitive: true) else { return nil }
         let serviceRaw = FuzzyMatcher.normalize(caps[1])
         let queryRaw = cleanSearchQuery(caps[2])
@@ -539,8 +539,8 @@ public struct CommandRouter: Sendable {
     ]
 
     private func matchOpenURLOrSite(raw: String, normalized: String) -> ExecutionPlan? {
-        // "открой в Brave github.com" / "открой в Brave YouTube"
-        if let caps = regexCaptures(#"^(?:открой|откой|запусти)\s+в\s+(.+?)\s+(?:сайт\s+)?(\S+)$"#, in: raw, caseInsensitive: true) {
+        // "открой в Brave github.com" / "открой Brave apple.com" / "открой в Brave YouTube"
+        if let caps = regexCaptures(#"^(?:открой|откой|запусти)[,\s]+(?:в\s+)?(.+?)[,\s]+(?:сайт\s+)?(\S+)$"#, in: raw, caseInsensitive: true) {
             let browserRaw = caps[1].trimmingCharacters(in: .whitespacesAndNewlines)
             let siteRaw = caps[2].trimmingCharacters(in: CharacterSet(charactersIn: " .,!?«»\"'"))
             if let url = resolveURL(siteRaw),

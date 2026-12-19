@@ -691,7 +691,8 @@ enum VoiceBenchmarkRunner {
     }
 
     private static func cleanupNewlyOpenedApps(initiallyRunningBundles: Set<String>) async {
-        let benchBundles: Set<String> = [
+        let initialLower = Set(initiallyRunningBundles.map { $0.lowercased() })
+        let benchBundlesLower: Set<String> = [
             "com.brave.browser",
             "com.apple.calculator",
             "com.apple.notes",
@@ -699,18 +700,13 @@ enum VoiceBenchmarkRunner {
             "com.apple.textedit",
             "com.apple.systempreferences",
         ]
-        for bid in benchBundles where !initiallyRunningBundles.contains(bid) {
-            for app in NSRunningApplication.runningApplications(withBundleIdentifier: bid) {
-                _ = app.terminate()
-            }
+        let targets = NSWorkspace.shared.runningApplications.filter { app in
+            guard let bid = app.bundleIdentifier?.lowercased() else { return false }
+            return benchBundlesLower.contains(bid) && !initialLower.contains(bid)
         }
+        for app in targets { _ = app.terminate() }
         try? await Task.sleep(for: .milliseconds(500))
-        // Force terminate Calculator/Brave if still lingering from our benchmark
-        for bid in benchBundles where !initiallyRunningBundles.contains(bid) {
-            for app in NSRunningApplication.runningApplications(withBundleIdentifier: bid) where !app.isTerminated {
-                _ = app.forceTerminate()
-            }
-        }
+        for app in targets where !app.isTerminated { _ = app.forceTerminate() }
         // Close Downloads/Documents Finder windows opened during benchmark
         let closeFinderScript = """
         tell application "Finder"
