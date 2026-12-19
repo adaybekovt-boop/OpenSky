@@ -1,0 +1,206 @@
+import Foundation
+
+public struct AppEntry: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { bundleID }
+    public let bundleID: String
+    public let englishName: String
+    public let localizedName: String
+    public let aliases: [String]
+    public let appURL: URL
+    public let urlSchemes: [String]
+    public let hasScriptingDictionary: Bool
+
+    public init(
+        bundleID: String,
+        englishName: String,
+        localizedName: String,
+        aliases: [String],
+        appURL: URL,
+        urlSchemes: [String],
+        hasScriptingDictionary: Bool
+    ) {
+        self.bundleID = bundleID
+        self.englishName = englishName
+        self.localizedName = localizedName
+        self.aliases = aliases
+        self.appURL = appURL
+        self.urlSchemes = urlSchemes
+        self.hasScriptingDictionary = hasScriptingDictionary
+    }
+
+    public var displayName: String {
+        localizedName.isEmpty ? englishName : localizedName
+    }
+
+    public var isChromium: Bool {
+        let lower = bundleID.lowercased()
+        return lower.contains("brave")
+            || lower.contains("google.chrome")
+            || lower.contains("microsoft.edgemac")
+            || lower.contains("chromium")
+            || lower.contains("company.thebrowser.browser") // Arc
+            || lower.contains("vivaldi")
+            || lower.contains("operasoftware")
+    }
+
+    public var isElectron: Bool {
+        let lower = bundleID.lowercased()
+        if lower.contains("vscode") || lower.contains("discord") || lower.contains("slack")
+            || lower.contains("notion") || lower.contains("obsidian") || lower.contains("claude") {
+            return true
+        }
+        let electronFramework = appURL
+            .appendingPathComponent("Contents/Frameworks/Electron Framework.framework")
+        return FileManager.default.fileExists(atPath: electronFramework.path)
+    }
+}
+
+public struct AppMatch: Sendable, Equatable {
+    public let app: AppEntry
+    public let matchedAlias: String
+    public let score: Double
+
+    public init(app: AppEntry, matchedAlias: String, score: Double) {
+        self.app = app
+        self.matchedAlias = matchedAlias
+        self.score = score
+    }
+}
+
+public struct AppCatalog: Sendable {
+    public let entries: [AppEntry]
+    private let byBundleID: [String: AppEntry]
+    private let aliasIndex: [(normalized: String, appIndex: Int, rawAlias: String)]
+
+    public init(entries: [AppEntry]) {
+        self.entries = entries
+        var map: [String: AppEntry] = [:]
+        var aliases: [(String, Int, String)] = []
+
+        for (idx, entry) in entries.enumerated() {
+            map[entry.bundleID.lowercased()] = entry
+            var seen = Set<String>()
+            let allRaw = [entry.englishName, entry.localizedName] + entry.aliases
+            for raw in allRaw {
+                let norm = FuzzyMatcher.normalize(raw)
+                guard !norm.isEmpty, seen.insert(norm).inserted else { continue }
+                aliases.append((norm, idx, raw))
+            }
+        }
+        self.byBundleID = map
+        self.aliasIndex = aliases
+    }
+
+    public func app(bundleID: String) -> AppEntry? {
+        byBundleID[bundleID.lowercased()]
+    }
+
+    public func app(forURLScheme scheme: String) -> AppEntry? {
+        let target = scheme.lowercased()
+        return entries.first { $0.urlSchemes.contains { $0.lowercased() == target } }
+    }
+
+    public func bestMatch(for query: String, threshold: Double = 0.72) -> AppMatch? {
+        let normQuery = FuzzyMatcher.normalize(query)
+        guard !normQuery.isEmpty else { return nil }
+        let translitQuery = FuzzyMatcher.transliterateCyrillicToLatin(normQuery)
+
+        var best: AppMatch?
+        for item in aliasIndex {
+            if item.normalized == normQuery {
+                return AppMatch(app: entries[item.appIndex], matchedAlias: item.rawAlias, score: 1.0)
+            }
+            var score = FuzzyMatcher.similarity(normQuery, item.normalized)
+            if translitQuery != normQuery {
+                let tScore = FuzzyMatcher.similarity(translitQuery, item.normalized)
+                score = max(score, tScore * 0.98)
+            }
+            // Prefix bonus when query is a full word prefix of a multi-word app name (e.g. "brave" -> "brave browser")
+            if item.normalized.hasPrefix(normQuery + " ") || item.normalized.hasPrefix(translitQuery + " ") {
+                score = max(score, 0.96)
+            }
+            if score >= threshold {
+                if best == nil || score > best!.score {
+                    best = AppMatch(app: entries[item.appIndex], matchedAlias: item.rawAlias, score: score)
+                }
+            }
+        }
+        return best
+    }
+}
+
+public enum FuzzyMatcher {
+    public static func normalize(_ input: String) -> String {
+        let lowered = input.lowercased()
+            .replacingOccurrences(of: "ё", with: "е")
+            .replacingOccurrences(of: "«", with: " ")
+            .replacingOccurrences(of: "»", with: " ")
+            .replacingOccurrences(of: "\"", with: " ")
+            .replacingOccurrences(of: "'", with: " ")
+        let allowed = lowered.unicodeScalars.map { scalar -> Character in
+            if CharacterSet.alphanumerics.contains(scalar) || scalar == "@" || scalar == "." || scalar == "-" {
+                return Character(scalar)
+            }
+            return " "
+        }
+        return String(allowed)
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+    }
+
+    public static func similarity(_ a: String, _ b: String) -> Double {
+        if a == b { return 1.0 }
+        let lhs = Array(a)
+        let rhs = Array(b)
+        let maxLen = max(lhs.count, rhs.count)
+        guard maxLen > 0 else { return 0.0 }
+        let dist = damerauLevenshtein(lhs, rhs)
+        return max(0.0, 1.0 - Double(dist) / Double(maxLen))
+    }
+
+    public static func damerauLevenshtein(_ a: [Character], _ b: [Character]) -> Int {
+        let m = a.count
+        let n = b.count
+        if m == 0 { return n }
+        if n == 0 { return m }
+
+        var dp = Array(repeating: Array(repeating: 0, count: n + 1), count: m + 1)
+        for i in 0...m { dp[i][0] = i }
+        for j in 0...n { dp[0][j] = j }
+
+        for i in 1...m {
+            for j in 1...n {
+                let cost = a[i - 1] == b[j - 1] ? 0 : 1
+                var best = min(
+                    dp[i - 1][j] + 1,
+                    min(dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost)
+                )
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    best = min(best, dp[i - 2][j - 2] + 1)
+                }
+                dp[i][j] = best
+            }
+        }
+        return dp[m][n]
+    }
+
+    public static func transliterateCyrillicToLatin(_ text: String) -> String {
+        let map: [Character: String] = [
+            "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+            "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+            "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+            "ф": "f", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch",
+            "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+        ]
+        var out = String()
+        out.reserveCapacity(text.count)
+        for ch in text {
+            if let mapped = map[ch] {
+                out.append(mapped)
+            } else {
+                out.append(ch)
+            }
+        }
+        return out
+    }
+}

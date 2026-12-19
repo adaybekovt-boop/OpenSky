@@ -1,0 +1,455 @@
+import AppKit
+import ApplicationServices
+import Foundation
+
+/// Tier 3: Swift Accessibility API snapshot & click engine.
+/// Uses batch attribute reads (`AXUIElementCopyMultipleAttributeValues`),
+/// surgical Chromium/Electron accessibility activation with automatic restoration,
+/// privacy-safe text field masking, 300-line cap, and live AXUIElement press-by-ref.
+public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Sendable {
+    public let engineName = "SwiftAX"
+
+    private let lock = NSLock()
+    private var lastSnapshot: WindowSnapshot?
+    private var liveElements: [Int: (element: AXUIElement, meta: SnapshotElement)] = [:]
+
+    private static let batchAttributeNames: [String] = [
+        kAXRoleAttribute,
+        kAXSubroleAttribute,
+        kAXTitleAttribute,
+        kAXDescriptionAttribute,
+        kAXValueAttribute,
+        kAXEnabledAttribute,
+        kAXFocusedAttribute,
+        kAXSelectedAttribute,
+        kAXPositionAttribute,
+        kAXSizeAttribute,
+        kAXChildrenAttribute,
+    ]
+
+    public init() {}
+
+    public func isAccessibilityTrusted() -> Bool {
+        AXIsProcessTrusted()
+    }
+
+    public static func requestAccessibilityPrompt() -> Bool {
+        let key = "AXTrustedCheckOptionPrompt" as CFString
+        let options = [key: kCFBooleanTrue!] as CFDictionary
+        return AXIsProcessTrustedWithOptions(options)
+    }
+
+    public func latestSnapshot() -> WindowSnapshot? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastSnapshot
+    }
+
+    public func captureActiveWindow(maxElements: Int = 300) throws -> WindowSnapshot {
+        guard isAccessibilityTrusted() else {
+            throw HandError.accessibilityPermissionDenied
+        }
+        guard let frontApp = NSWorkspace.shared.frontmostApplication else {
+            throw HandError.noActiveWindow
+        }
+        return try captureApplication(
+            pid: frontApp.processIdentifier,
+            appName: frontApp.localizedName ?? frontApp.bundleIdentifier ?? "App",
+            bundleID: frontApp.bundleIdentifier,
+            maxElements: maxElements
+        )
+    }
+
+    public func captureApplication(
+        pid: pid_t,
+        appName: String,
+        bundleID: String?,
+        maxElements: Int = 300
+    ) throws -> WindowSnapshot {
+        let isSelf = (pid == getpid())
+        if !isSelf && !isAccessibilityTrusted() {
+            throw HandError.accessibilityPermissionDenied
+        }
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let appElement = AXUIElementCreateApplication(pid)
+
+        // Surgically enable Chromium / Electron accessibility tree and always restore on exit.
+        let toggledAttr = enableTreeFlagIfNeeded(appElement: appElement, bundleID: bundleID)
+        defer {
+            if let attr = toggledAttr {
+                AXUIElementSetAttributeValue(appElement, attr as CFString, kCFBooleanFalse)
+            }
+        }
+
+        guard let windowElement = resolveTargetWindow(appElement: appElement) else {
+            throw HandError.noActiveWindow
+        }
+
+        let windowTitle = copyStringAttribute(windowElement, kAXTitleAttribute) ?? ""
+        let limit = max(1, min(maxElements, 300))
+
+        var collected: [SnapshotElement] = []
+        collected.reserveCapacity(min(limit, 128))
+        var handleMap: [Int: (AXUIElement, SnapshotElement)] = [:]
+        handleMap.reserveCapacity(min(limit, 128))
+
+        // BFS traversal so top-level / primary visible controls are discovered before deep nested lists.
+        var queue: [AXUIElement] = [windowElement]
+        var head = 0
+        var visited = 0
+        let maxVisited = 2500
+        var truncated = false
+
+        while head < queue.count {
+            if collected.count >= limit || visited >= maxVisited {
+                truncated = true
+                break
+            }
+            let current = queue[head]
+            head += 1
+            visited += 1
+
+            let attrs = readBatchAttributes(current)
+            let role = attrs.role ?? ""
+            let subrole = attrs.subrole
+
+            // Prune zero-sized invisible containers (except root window / web area / scroll area).
+            if let size = attrs.size,
+               size.width <= 0 || size.height <= 0,
+               role != "AXWindow", role != "AXWebArea", role != "AXGroup", role != "AXScrollArea" {
+                continue
+            }
+
+            if shouldInclude(role: role, subrole: subrole, attrs: attrs) {
+                let ref = collected.count + 1
+                let label = resolveLabel(role: role, subrole: subrole, attrs: attrs)
+                let states = resolveStates(role: role, subrole: subrole, attrs: attrs)
+                let frame: CGRect? = {
+                    if let p = attrs.position, let s = attrs.size {
+                        return CGRect(origin: p, size: s)
+                    }
+                    return nil
+                }()
+                let item = SnapshotElement(
+                    ref: ref,
+                    axRole: role,
+                    russianRole: AXRoleMapper.russianRole(for: role, subrole: subrole),
+                    title: label,
+                    states: states,
+                    frame: frame
+                )
+                collected.append(item)
+                handleMap[ref] = (current, item)
+                if collected.count >= limit {
+                    truncated = head < queue.count || !(attrs.children?.isEmpty ?? true)
+                    break
+                }
+            }
+
+            if let children = attrs.children, !children.isEmpty {
+                for child in children {
+                    queue.append(child)
+                }
+            }
+        }
+
+        let elapsed = start.duration(to: clock.now)
+        let durationMs = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
+
+        let snapshot = WindowSnapshot(
+            appName: appName,
+            bundleID: bundleID,
+            windowTitle: windowTitle,
+            elements: collected,
+            durationMs: durationMs,
+            visitedNodeCount: visited,
+            truncated: truncated,
+            engineName: engineName,
+            enhancedFlagToggled: toggledAttr
+        )
+
+        lock.lock()
+        self.lastSnapshot = snapshot
+        self.liveElements = handleMap
+        lock.unlock()
+
+        return snapshot
+    }
+
+    public func click(ref: Int) throws -> ClickedElementInfo {
+        let clock = ContinuousClock()
+        let start = clock.now
+
+        lock.lock()
+        let entry = liveElements[ref]
+        lock.unlock()
+
+        guard let entry else {
+            throw HandError.elementNotFound("@\(ref) (сначала соберите снимок окна)")
+        }
+
+        let actionUsed = try performBestClickAction(on: entry.element)
+        let elapsed = start.duration(to: clock.now)
+        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
+
+        return ClickedElementInfo(
+            ref: ref,
+            russianRole: entry.meta.russianRole,
+            title: entry.meta.title,
+            actionUsed: actionUsed,
+            durationMs: ms
+        )
+    }
+
+    public func clickByName(_ query: String, preferredRole: String? = nil) throws -> ClickedElementInfo {
+        // Ensure we have a snapshot; capture fresh if none exists.
+        if latestSnapshot() == nil {
+            _ = try captureActiveWindow(maxElements: 300)
+        }
+        guard let snap = latestSnapshot() else {
+            throw HandError.noActiveWindow
+        }
+
+        let normQuery = FuzzyMatcher.normalize(query)
+        guard !normQuery.isEmpty else {
+            throw HandError.elementNotFound(query)
+        }
+
+        var bestRef: Int?
+        var bestScore = 0.0
+
+        for elem in snap.elements {
+            let normTitle = FuzzyMatcher.normalize(elem.title)
+            guard !normTitle.isEmpty else { continue }
+            var score = FuzzyMatcher.similarity(normQuery, normTitle)
+            if normTitle.contains(normQuery) {
+                score = max(score, 0.90)
+            }
+            if let preferredRole, elem.russianRole.contains(preferredRole) {
+                score += 0.05
+            }
+            if score >= 0.72 && score > bestScore {
+                bestScore = score
+                bestRef = elem.ref
+            }
+        }
+
+        guard let ref = bestRef else {
+            throw HandError.elementNotFound(query)
+        }
+        return try click(ref: ref)
+    }
+
+    // MARK: - Internal helpers
+
+    private func performBestClickAction(on element: AXUIElement) throws -> String {
+        let preferredActions = [
+            kAXPressAction as String,
+            kAXConfirmAction as String,
+            kAXPickAction as String,
+            kAXRaiseAction as String,
+        ]
+
+        var availableRef: CFArray?
+        let available: [String]
+        if AXUIElementCopyActionNames(element, &availableRef) == .success,
+           let list = availableRef as? [String] {
+            available = list
+        } else {
+            available = [kAXPressAction as String]
+        }
+
+        let ordered = preferredActions.filter { available.contains($0) }
+        let candidates = ordered.isEmpty ? [kAXPressAction as String] : ordered
+
+        var lastError: AXError = .failure
+        for action in candidates {
+            let err = AXUIElementPerformAction(element, action as CFString)
+            if err == .success {
+                return action
+            }
+            lastError = err
+        }
+
+        if lastError == .apiDisabled || lastError == .cannotComplete {
+            if !isAccessibilityTrusted() {
+                throw HandError.accessibilityPermissionDenied
+            }
+        }
+        throw HandError.actionFailed("AXUIElementPerformAction failed (AXError \(lastError.rawValue))")
+    }
+
+    private func resolveTargetWindow(appElement: AXUIElement) -> AXUIElement? {
+        for attr in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            var ref: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appElement, attr as CFString, &ref) == .success,
+               let ref,
+               CFGetTypeID(ref) == AXUIElementGetTypeID() {
+                return (ref as! AXUIElement)
+            }
+        }
+        var windowsRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+           let windows = windowsRef as? [AXUIElement],
+           let first = windows.first {
+            return first
+        }
+        return nil
+    }
+
+    private func enableTreeFlagIfNeeded(appElement: AXUIElement, bundleID: String?) -> String? {
+        guard let bid = bundleID?.lowercased() else { return nil }
+        let attrName: String?
+        if bid.contains("brave") || bid.contains("chrome") || bid.contains("edgemac") || bid.contains("chromium") || bid.contains("thebrowser") {
+            attrName = "AXEnhancedUserInterface"
+        } else if bid.contains("vscode") || bid.contains("discord") || bid.contains("slack") || bid.contains("obsidian") {
+            attrName = "AXManualAccessibility"
+        } else {
+            attrName = nil
+        }
+
+        guard let attrName else { return nil }
+        var currentVal: CFTypeRef?
+        let readErr = AXUIElementCopyAttributeValue(appElement, attrName as CFString, &currentVal)
+        let alreadyOn = (readErr == .success) && ((currentVal as? Bool) == true)
+        if alreadyOn {
+            return nil
+        }
+        let setErr = AXUIElementSetAttributeValue(appElement, attrName as CFString, kCFBooleanTrue)
+        return setErr == .success ? attrName : nil
+    }
+
+    private struct BatchValues {
+        var role: String?
+        var subrole: String?
+        var title: String?
+        var description: String?
+        var value: AnyObject?
+        var enabled: Bool?
+        var focused: Bool?
+        var selected: Bool?
+        var position: CGPoint?
+        var size: CGSize?
+        var children: [AXUIElement]?
+    }
+
+    private func readBatchAttributes(_ element: AXUIElement) -> BatchValues {
+        var result = BatchValues()
+        var valuesRef: CFArray?
+        let err = AXUIElementCopyMultipleAttributeValues(element, Self.batchAttributeNames as CFArray, [], &valuesRef)
+        guard err == .success, let values = valuesRef as? [AnyObject], values.count == 11 else {
+            // Fallback for elements that reject batch queries
+            result.role = copyStringAttribute(element, kAXRoleAttribute)
+            result.title = copyStringAttribute(element, kAXTitleAttribute)
+            var childrenRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef) == .success {
+                result.children = childrenRef as? [AXUIElement]
+            }
+            return result
+        }
+
+        result.role = validValue(values[0]) as? String
+        result.subrole = validValue(values[1]) as? String
+        result.title = validValue(values[2]) as? String
+        result.description = validValue(values[3]) as? String
+        result.value = validValue(values[4])
+        result.enabled = (validValue(values[5]) as? NSNumber)?.boolValue
+        result.focused = (validValue(values[6]) as? NSNumber)?.boolValue
+        result.selected = (validValue(values[7]) as? NSNumber)?.boolValue
+        result.position = extractCGPoint(validValue(values[8]))
+        result.size = extractCGSize(validValue(values[9]))
+        result.children = validValue(values[10]) as? [AXUIElement]
+        return result
+    }
+
+    private func validValue(_ candidate: AnyObject) -> AnyObject? {
+        if CFGetTypeID(candidate) == AXValueGetTypeID() {
+            let axVal = candidate as! AXValue
+            if AXValueGetType(axVal) == .axError {
+                return nil
+            }
+        }
+        return candidate
+    }
+
+    private func extractCGPoint(_ val: AnyObject?) -> CGPoint? {
+        guard let val, CFGetTypeID(val) == AXValueGetTypeID() else { return nil }
+        let axVal = val as! AXValue
+        guard AXValueGetType(axVal) == .cgPoint else { return nil }
+        var point = CGPoint.zero
+        return AXValueGetValue(axVal, .cgPoint, &point) ? point : nil
+    }
+
+    private func extractCGSize(_ val: AnyObject?) -> CGSize? {
+        guard let val, CFGetTypeID(val) == AXValueGetTypeID() else { return nil }
+        let axVal = val as! AXValue
+        guard AXValueGetType(axVal) == .cgSize else { return nil }
+        var size = CGSize.zero
+        return AXValueGetValue(axVal, .cgSize, &size) ? size : nil
+    }
+
+    private func copyStringAttribute(_ element: AXUIElement, _ attr: String) -> String? {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attr as CFString, &ref) == .success else { return nil }
+        return ref as? String
+    }
+
+    private func shouldInclude(role: String, subrole: String?, attrs: BatchValues) -> Bool {
+        if attrs.enabled == false {
+            return false
+        }
+        if AXRoleMapper.interactiveRoles.contains(role) {
+            let title = resolveLabel(role: role, subrole: subrole, attrs: attrs)
+            return !title.isEmpty || AXRoleMapper.textInputRoles.contains(role)
+        }
+        if role == "AXHeading" {
+            return !resolveLabel(role: role, subrole: subrole, attrs: attrs).isEmpty
+        }
+        return false
+    }
+
+    private func resolveLabel(role: String, subrole: String?, attrs: BatchValues) -> String {
+        let candidates: [String?] = [
+            attrs.title,
+            attrs.description,
+            // Never read raw string value of text inputs or password fields into the label!
+            (AXRoleMapper.textInputRoles.contains(role) || subrole == "AXSecureTextField")
+                ? nil
+                : (attrs.value as? String),
+        ]
+        for c in candidates {
+            if let s = c?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                let singleLine = s.replacingOccurrences(of: "\n", with: " ")
+                return singleLine.count > 80 ? String(singleLine.prefix(77)) + "…" : singleLine
+            }
+        }
+        if AXRoleMapper.textInputRoles.contains(role) {
+            return subrole == "AXSearchField" ? "Поиск" : "Ввод"
+        }
+        return ""
+    }
+
+    private func resolveStates(role: String, subrole: String?, attrs: BatchValues) -> [String] {
+        var states: [String] = []
+        if AXRoleMapper.textInputRoles.contains(role) || subrole == "AXSecureTextField" {
+            if let str = attrs.value as? String {
+                states.append(str.isEmpty ? "пусто" : "заполнено")
+            } else {
+                states.append("пусто")
+            }
+        } else if role == "AXCheckBox" || role == "AXSwitch" || role == "AXRadioButton" {
+            if let num = attrs.value as? NSNumber {
+                states.append(num.intValue != 0 ? "вкл" : "выкл")
+            }
+        }
+        if attrs.selected == true {
+            states.append("выбрана")
+        }
+        if attrs.focused == true {
+            states.append("фокус")
+        }
+        return states
+    }
+}

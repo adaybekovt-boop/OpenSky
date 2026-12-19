@@ -1,0 +1,306 @@
+import Foundation
+import SQLite3
+
+private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+public enum StoreError: Error, LocalizedError, Sendable {
+    case openFailed(String)
+    case executionFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .openFailed(let msg): return "SQLite open failed: \(msg)"
+        case .executionFailed(let msg): return "SQLite execution failed: \(msg)"
+        }
+    }
+}
+
+public struct StoredHistoryRecord: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let inputText: String
+    public let routeName: String?
+    public let handTier: Int?
+    public let status: String
+    public let textToFirstActionMs: Double?
+    public let textToVisibleResultMs: Double?
+    public let outputSummary: String?
+    public let createdAt: Date
+}
+
+public actor SQLiteStore {
+    private nonisolated(unsafe) var db: OpaquePointer?
+    public let path: String
+
+    public init(path: String = SQLiteStore.defaultDatabasePath()) throws {
+        self.path = path
+        if path != ":memory:" {
+            let dir = URL(fileURLWithPath: path).deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        var handle: OpaquePointer?
+        let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
+        let rc = sqlite3_open_v2(path, &handle, flags, nil)
+        guard rc == SQLITE_OK, let opened = handle else {
+            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "code \(rc)"
+            if let h = handle { sqlite3_close(h) }
+            throw StoreError.openFailed(msg)
+        }
+        self.db = opened
+        try Self.bootstrapSchema(db: opened)
+    }
+
+    deinit {
+        if let db {
+            sqlite3_close(db)
+        }
+    }
+
+    public static func defaultDatabasePath() -> String {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return appSupport
+            .appendingPathComponent("SkyDrive", isDirectory: true)
+            .appendingPathComponent("skydrive.sqlite")
+            .path
+    }
+
+    private static func bootstrapSchema(db: OpaquePointer) throws {
+        let sql = """
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+
+        CREATE TABLE IF NOT EXISTS apps (
+            bundle_id TEXT PRIMARY KEY,
+            english_name TEXT NOT NULL,
+            localized_name TEXT NOT NULL,
+            aliases_json TEXT NOT NULL,
+            app_path TEXT NOT NULL,
+            url_schemes_json TEXT NOT NULL,
+            has_scripting_dictionary INTEGER NOT NULL,
+            updated_at REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS command_history (
+            id TEXT PRIMARY KEY,
+            input_text TEXT NOT NULL,
+            route_name TEXT,
+            hand_tier INTEGER,
+            status TEXT NOT NULL,
+            text_to_first_action_ms REAL,
+            text_to_visible_result_ms REAL,
+            output_summary TEXT,
+            created_at REAL NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_command_history_created_at ON command_history(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS plan_cache (
+            normalized_phrase TEXT PRIMARY KEY,
+            route_name TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            hit_count INTEGER NOT NULL DEFAULT 1,
+            updated_at REAL NOT NULL
+        );
+        """
+        var errMsg: UnsafeMutablePointer<CChar>?
+        let rc = sqlite3_exec(db, sql, nil, nil, &errMsg)
+        if rc != SQLITE_OK {
+            let message = errMsg.map { String(cString: $0) } ?? "code \(rc)"
+            sqlite3_free(errMsg)
+            throw StoreError.executionFailed(message)
+        }
+    }
+
+    public func saveApps(_ apps: [AppEntry]) throws {
+        guard let db else { return }
+        try exec("BEGIN IMMEDIATE TRANSACTION;")
+        do {
+            try exec("DELETE FROM apps;")
+            let sql = """
+            INSERT OR REPLACE INTO apps
+            (bundle_id, english_name, localized_name, aliases_json, app_path, url_schemes_json, has_scripting_dictionary, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+            """
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                throw StoreError.executionFailed(String(cString: sqlite3_errmsg(db)))
+            }
+            defer { sqlite3_finalize(stmt) }
+            let encoder = JSONEncoder()
+            let now = Date().timeIntervalSince1970
+
+            for app in apps {
+                sqlite3_reset(stmt)
+                sqlite3_clear_bindings(stmt)
+                let aliasesData = (try? encoder.encode(app.aliases)) ?? Data("[]".utf8)
+                let schemesData = (try? encoder.encode(app.urlSchemes)) ?? Data("[]".utf8)
+                let aliasesStr = String(decoding: aliasesData, as: UTF8.self)
+                let schemesStr = String(decoding: schemesData, as: UTF8.self)
+
+                bindText(stmt, index: 1, value: app.bundleID)
+                bindText(stmt, index: 2, value: app.englishName)
+                bindText(stmt, index: 3, value: app.localizedName)
+                bindText(stmt, index: 4, value: aliasesStr)
+                bindText(stmt, index: 5, value: app.appURL.path)
+                bindText(stmt, index: 6, value: schemesStr)
+                sqlite3_bind_int(stmt, 7, app.hasScriptingDictionary ? 1 : 0)
+                sqlite3_bind_double(stmt, 8, now)
+
+                let rc = sqlite3_step(stmt)
+                if rc != SQLITE_DONE {
+                    throw StoreError.executionFailed(String(cString: sqlite3_errmsg(db)))
+                }
+            }
+            try exec("COMMIT;")
+        } catch {
+            try? exec("ROLLBACK;")
+            throw error
+        }
+    }
+
+    public func loadApps() throws -> [AppEntry] {
+        guard let db else { return [] }
+        let sql = """
+        SELECT bundle_id, english_name, localized_name, aliases_json, app_path, url_schemes_json, has_scripting_dictionary
+        FROM apps ORDER BY english_name ASC;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw StoreError.executionFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        let decoder = JSONDecoder()
+        var result: [AppEntry] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let bundleID = columnText(stmt, 0) ?? ""
+            let englishName = columnText(stmt, 1) ?? ""
+            let localizedName = columnText(stmt, 2) ?? englishName
+            let aliasesJSON = columnText(stmt, 3) ?? "[]"
+            let appPath = columnText(stmt, 4) ?? ""
+            let schemesJSON = columnText(stmt, 5) ?? "[]"
+            let hasSdef = sqlite3_column_int(stmt, 6) != 0
+
+            let aliases = (try? decoder.decode([String].self, from: Data(aliasesJSON.utf8))) ?? []
+            let schemes = (try? decoder.decode([String].self, from: Data(schemesJSON.utf8))) ?? []
+
+            result.append(AppEntry(
+                bundleID: bundleID,
+                englishName: englishName,
+                localizedName: localizedName,
+                aliases: aliases,
+                appURL: URL(fileURLWithPath: appPath),
+                urlSchemes: schemes,
+                hasScriptingDictionary: hasSdef
+            ))
+        }
+        return result
+    }
+
+    public func recordTrace(_ trace: CommandTrace) throws {
+        guard let db else { return }
+        let sql = """
+        INSERT OR REPLACE INTO command_history
+        (id, input_text, route_name, hand_tier, status, text_to_first_action_ms, text_to_visible_result_ms, output_summary, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw StoreError.executionFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        bindText(stmt, index: 1, value: trace.id.uuidString)
+        bindText(stmt, index: 2, value: trace.inputText)
+        bindOptionalText(stmt, index: 3, value: trace.routeName)
+        if let tier = trace.handTier {
+            sqlite3_bind_int(stmt, 4, Int32(tier))
+        } else {
+            sqlite3_bind_null(stmt, 4)
+        }
+        bindText(stmt, index: 5, value: trace.status.rawValue)
+        if let t1 = trace.textToFirstActionMs {
+            sqlite3_bind_double(stmt, 6, t1)
+        } else {
+            sqlite3_bind_null(stmt, 6)
+        }
+        if let t2 = trace.textToVisibleResultMs {
+            sqlite3_bind_double(stmt, 7, t2)
+        } else {
+            sqlite3_bind_null(stmt, 7)
+        }
+        bindOptionalText(stmt, index: 8, value: trace.outputSummary ?? trace.errorMessage)
+        sqlite3_bind_double(stmt, 9, trace.startedAt.timeIntervalSince1970)
+
+        let rc = sqlite3_step(stmt)
+        if rc != SQLITE_DONE {
+            throw StoreError.executionFailed(String(cString: sqlite3_errmsg(db)))
+        }
+    }
+
+    public func recentHistory(limit: Int = 50) throws -> [StoredHistoryRecord] {
+        guard let db else { return [] }
+        let sql = """
+        SELECT id, input_text, route_name, hand_tier, status, text_to_first_action_ms, text_to_visible_result_ms, output_summary, created_at
+        FROM command_history ORDER BY created_at DESC LIMIT ?;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw StoreError.executionFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int(stmt, 1, Int32(limit))
+
+        var rows: [StoredHistoryRecord] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let tier: Int? = sqlite3_column_type(stmt, 3) == SQLITE_NULL ? nil : Int(sqlite3_column_int(stmt, 3))
+            let t1: Double? = sqlite3_column_type(stmt, 5) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, 5)
+            let t2: Double? = sqlite3_column_type(stmt, 6) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, 6)
+            rows.append(StoredHistoryRecord(
+                id: columnText(stmt, 0) ?? "",
+                inputText: columnText(stmt, 1) ?? "",
+                routeName: columnText(stmt, 2),
+                handTier: tier,
+                status: columnText(stmt, 4) ?? "",
+                textToFirstActionMs: t1,
+                textToVisibleResultMs: t2,
+                outputSummary: columnText(stmt, 7),
+                createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 8))
+            ))
+        }
+        return rows
+    }
+
+    private func exec(_ sql: String) throws {
+        guard let db else { return }
+        var errMsg: UnsafeMutablePointer<CChar>?
+        let rc = sqlite3_exec(db, sql, nil, nil, &errMsg)
+        if rc != SQLITE_OK {
+            let msg = errMsg.map { String(cString: $0) } ?? "code \(rc)"
+            sqlite3_free(errMsg)
+            throw StoreError.executionFailed(msg)
+        }
+    }
+
+    private func bindText(_ stmt: OpaquePointer, index: Int32, value: String) {
+        value.withCString { cStr in
+            _ = sqlite3_bind_text(stmt, index, cStr, -1, SQLITE_TRANSIENT)
+        }
+    }
+
+    private func bindOptionalText(_ stmt: OpaquePointer, index: Int32, value: String?) {
+        if let value {
+            bindText(stmt, index: index, value: value)
+        } else {
+            sqlite3_bind_null(stmt, index)
+        }
+    }
+
+    private func columnText(_ stmt: OpaquePointer, _ index: Int32) -> String? {
+        guard sqlite3_column_type(stmt, index) != SQLITE_NULL,
+              let ptr = sqlite3_column_text(stmt, index) else {
+            return nil
+        }
+        return String(cString: ptr)
+    }
+}
