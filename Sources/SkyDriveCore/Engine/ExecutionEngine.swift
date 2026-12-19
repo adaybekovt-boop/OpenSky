@@ -112,11 +112,30 @@ public actor ExecutionEngine {
     public private(set) var confirmation: (any ConfirmationProvider)?
     public private(set) var events: (any AgentEventSink)?
     public private(set) var runOptions: RunOptions
+    public private(set) var activityGate: UserActivityGate?
     public private(set) var lastPlan: ExecutionPlan?
 
     private var activeTask: Task<ExecutionOutcome, Never>?
     private var activeSession: TraceSession?
     private var stopRequested = false
+    /// Counts every stop; whoever started waiting before a stop must not carry on after it (a recognised phrase, a queued run).
+    public private(set) var stopEpoch = 0
+    private var runBusy = false
+    private var runWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// One run at a time. A newer command replaces the running one: the old one is cancelled and finishes first.
+    private func acquireRunSlot() async {
+        if runBusy {
+            activeTask?.cancel()
+            await withCheckedContinuation { runWaiters.append($0) }   // the slot is handed over, `runBusy` stays true
+        } else {
+            runBusy = true
+        }
+    }
+
+    private func releaseRunSlot() {
+        if runWaiters.isEmpty { runBusy = false } else { runWaiters.removeFirst().resume() }
+    }
 
     public init(
         urlHand: URLWorkspaceHand = URLWorkspaceHand(),
@@ -148,8 +167,10 @@ public actor ExecutionEngine {
         tables: LibraryTables? = nil,
         confirmation: (any ConfirmationProvider)?? = nil,
         events: (any AgentEventSink)?? = nil,
-        options: RunOptions? = nil
+        options: RunOptions? = nil,
+        activityGate: UserActivityGate?? = nil
     ) {
+        if let activityGate { self.activityGate = activityGate }
         if let catalog { self.catalog = catalog }
         if let tables { self.tables = tables }
         if let confirmation { self.confirmation = confirmation }
@@ -162,6 +183,7 @@ public actor ExecutionEngine {
     /// Instant stop: no new step starts after this returns, the running one is cancelled.
     public func stop() {
         stopRequested = true
+        stopEpoch += 1
         activeSession?.mark(.stopRequested)
         activeTask?.cancel()
         events?.emit(.stopped)
@@ -213,6 +235,7 @@ public actor ExecutionEngine {
             s.mark(.planSelected, detail: plan.routeName)
             return s
         }()
+        await acquireRunSlot()
         traceSession.setSource(plan.source)
         stopRequested = false
         lastPlan = plan
@@ -223,6 +246,7 @@ public actor ExecutionEngine {
         let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         activeTask = nil
         activeSession = nil
+        releaseRunSlot()
         let wasDryRun = options.dryRun
         let isMeta = plan.steps.contains { step in
             if case .op(let c) = step.action { return ["agent.repeat", "agent.stop", "agent.help", "reply"].contains(c.name) }
@@ -334,6 +358,7 @@ public actor ExecutionEngine {
         steps: AsyncThrowingStream<PlanStep, Error>,
         onResult: @escaping @Sendable (String, StepOutcome) -> Void
     ) async -> ExecutionOutcome {
+        await acquireRunSlot()
         session.setSource(.model)
         stopRequested = false
         activeSession = session
@@ -343,6 +368,7 @@ public actor ExecutionEngine {
         let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         activeTask = nil
         activeSession = nil
+        releaseRunSlot()
         events?.emit(.phase(.idle))
         return outcome
     }
@@ -498,10 +524,37 @@ public actor ExecutionEngine {
         )
     }
 
+    /// The real user touched the mouse or keyboard: wait until they have been quiet for a moment (or stop).
+    private func pauseWhileUserActive(session: TraceSession) async throws {
+        guard let gate = activityGate, gate.isActive else { return }
+        session.mark(.userPause)
+        events?.emit(.caption("Пауза"))
+        while gate.isActive {
+            try checkStop()
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try checkStop()
+        session.mark(.userResume)
+    }
+
+    /// Where the cursor should fly for this step, when it is known before the step runs.
+    private func targetPoint(of step: PlanStep) -> CGPoint? {
+        switch step.action {
+        case .clickElementRef(let ref):
+            return axHand.elementFrame(ref: ref).map { CGPoint(x: $0.midX, y: $0.midY) }
+        case .op(let call) where call.name == "keys.click_at":
+            if let x = call.args["x"].flatMap(Double.init), let y = call.args["y"].flatMap(Double.init) { return CGPoint(x: x, y: y) }
+            return nil
+        default:
+            return nil
+        }
+    }
+
     private func runStep(_ step: PlanStep, index: Int, total: Int, planConfirmed: Bool, session: TraceSession) async throws -> HandActionResult {
         try checkStop()
+        try await pauseWhileUserActive(session: session)
         session.mark(.stepStarted, detail: "\(index + 1)/\(total) \(step.description)")
-        events?.emit(.stepStarted(index: index, total: total, caption: step.description, target: nil))
+        events?.emit(.stepStarted(index: index, total: total, caption: step.description, target: targetPoint(of: step)))
         do {
             let result = try await perform(step, planConfirmed: planConfirmed, session: session)
             session.mark(.firstAction, detail: "tier=\(step.action.tier.rawValue) \(step.description)")
@@ -593,6 +646,8 @@ public actor ExecutionEngine {
             guard let prev = repeatablePlan else { throw HandError.actionFailed("Повторять нечего") }
             var results: [HandActionResult] = []
             for st in prev.steps {
+                try checkStop()
+                try await pauseWhileUserActive(session: session)
                 results.append(try await perform(st, planConfirmed: true, session: session))
             }
             return HandActionResult(tier: .urlAndWorkspace, summary: "Повторено: " + prev.routeName, reply: results.last(where: { $0.reply != nil })?.reply)

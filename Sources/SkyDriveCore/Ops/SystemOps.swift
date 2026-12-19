@@ -232,6 +232,10 @@ struct SystemOps: OperationHandler {
         case "area_clipboard": args = ["-i", "-x", "-c"]
         default: args = ["-x", path]
         }
+        // The agent's own cursor and the «Стоп» capsule step aside, so they never end up in the picture.
+        ctx.events?.emit(.overlaySuspended(true))
+        defer { ctx.events?.emit(.overlaySuspended(false)) }
+        try await Task.sleep(for: .milliseconds(90))
         ctx.markFirst()
         let out = try await Self.runProcess("/usr/sbin/screencapture", args)
         if out.status != 0 { throw HandError.actionFailed("screencapture завершился с кодом \(out.status)") }

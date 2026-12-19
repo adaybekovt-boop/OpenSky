@@ -13,6 +13,11 @@ public final class AccessibilityHand: @unchecked Sendable {
         snapshotEngine.latestSnapshot()?.elements.first { $0.ref == ref }?.title
     }
 
+    /// On-screen frame of element `ref` in the latest snapshot (global coordinates, origin top-left).
+    public func elementFrame(ref: Int) -> CGRect? {
+        snapshotEngine.latestSnapshot()?.elements.first { $0.ref == ref }?.frame
+    }
+
     public func isTrusted() -> Bool {
         snapshotEngine.isAccessibilityTrusted()
     }
@@ -67,12 +72,14 @@ public final class AccessibilityHand: @unchecked Sendable {
     ) throws -> HandActionResult {
         try Task.checkCancellation()
         onFirstAction?()
+        let frame = elementFrame(ref: ref)
         let info = try snapshotEngine.click(ref: ref)
         return HandActionResult(
             tier: .accessibility,
             summary: "Нажато @\(info.ref) \(info.russianRole) «\(info.title)» (\(String(format: "%.2f", info.durationMs)) мс)",
             visibleConfirmed: true,
-            detail: "action=\(info.actionUsed)"
+            detail: "action=\(info.actionUsed)",
+            target: frame
         )
     }
 
@@ -88,7 +95,8 @@ public final class AccessibilityHand: @unchecked Sendable {
             tier: .accessibility,
             summary: "Нажато @\(info.ref) \(info.russianRole) «\(info.title)» (\(String(format: "%.2f", info.durationMs)) мс)",
             visibleConfirmed: true,
-            detail: "action=\(info.actionUsed)"
+            detail: "action=\(info.actionUsed)",
+            target: elementFrame(ref: info.ref)
         )
     }
 }

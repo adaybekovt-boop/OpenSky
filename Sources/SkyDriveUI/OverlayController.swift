@@ -1,0 +1,338 @@
+import AppKit
+import QuartzCore
+import SkyDriveCore
+
+/// Transparent, click-through window above everything on one display. It holds that display's cursor, target ring and flash.
+@MainActor
+final class OverlayWindow: NSWindow {
+    let cursor = AgentCursor()
+    let targetRing = CAShapeLayer()
+    let flash = CAShapeLayer()
+    let displayID: CGDirectDisplayID
+
+    init(screen: NSScreen) {
+        self.displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+        super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        ignoresMouseEvents = true
+        level = .screenSaver
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        isReleasedWhenClosed = false
+        sharingType = .none          // our own cursor never ends up in screenshots the agent takes
+        let v = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
+        v.wantsLayer = true
+        contentView = v
+        let root = v.layer!
+        for l in [targetRing, flash] {
+            l.fillColor = nil
+            l.opacity = 0
+            root.addSublayer(l)
+        }
+        targetRing.strokeColor = AgentCursor.accent.withAlphaComponent(0.95).cgColor
+        targetRing.fillColor = AgentCursor.accent.withAlphaComponent(0.10).cgColor
+        targetRing.lineWidth = 1.5
+        targetRing.shadowColor = AgentCursor.accent.cgColor
+        targetRing.shadowOpacity = 0.8
+        targetRing.shadowRadius = 8
+        targetRing.shadowOffset = .zero
+        flash.fillColor = AgentCursor.accentSoft.withAlphaComponent(0.22).cgColor
+        flash.strokeColor = NSColor.white.withAlphaComponent(0.9).cgColor
+        flash.lineWidth = 1.5
+        root.addSublayer(cursor.holder)
+        cursor.holder.opacity = 0
+    }
+
+    func roundedPath(_ r: CGRect) -> CGPath {
+        CGPath(roundedRect: r, cornerWidth: min(10, r.height / 2), cornerHeight: min(10, r.height / 2), transform: nil)
+    }
+
+    func showTarget(_ rect: CGRect) {
+        let r = rect.insetBy(dx: -6, dy: -6)
+        targetRing.path = roundedPath(r)
+        let a = CABasicAnimation(keyPath: "opacity")
+        a.fromValue = 0; a.toValue = 1; a.duration = 0.16
+        targetRing.opacity = 1
+        targetRing.add(a, forKey: "in")
+    }
+
+    func hideTarget() {
+        guard targetRing.opacity > 0 else { return }
+        let a = CABasicAnimation(keyPath: "opacity")
+        a.fromValue = targetRing.presentation()?.opacity ?? 1; a.toValue = 0; a.duration = 0.25
+        targetRing.opacity = 0
+        targetRing.add(a, forKey: "out")
+    }
+
+    /// The target flashes once when the click lands.
+    func flashTarget(_ rect: CGRect) {
+        let r = rect.insetBy(dx: -4, dy: -4)
+        flash.path = roundedPath(r)
+        let g = CAAnimationGroup()
+        let o = CAKeyframeAnimation(keyPath: "opacity"); o.values = [0, 1, 0]; o.keyTimes = [0, 0.18, 1]
+        let s = CABasicAnimation(keyPath: "transform"); s.fromValue = CATransform3DIdentity
+        let cx = r.midX, cy = r.midY
+        var t = CATransform3DMakeTranslation(cx, cy, 0); t = CATransform3DScale(t, 1.06, 1.06, 1); t = CATransform3DTranslate(t, -cx, -cy, 0)
+        s.fromValue = NSValue(caTransform3D: t); s.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+        g.animations = [o, s]; g.duration = 0.5; g.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        flash.add(g, forKey: "flash")
+    }
+}
+
+/// Shows what the agent is doing: the cursor flies to the target, rings it, clicks; a short caption rides along.
+/// It never delays an action: events arrive fire-and-forget and all animation runs in the render server.
+@MainActor
+public final class OverlayController {
+    public var onStop: (@MainActor () -> Void)? {
+        didSet { stopPanel.onStop = onStop }
+    }
+    public private(set) var phase: AgentPhase = .idle
+    /// For the menu bar icon and for starting / ending the input monitor.
+    public var onPhase: (@MainActor (AgentPhase) -> Void)?
+
+    private var windows: [CGDirectDisplayID: OverlayWindow] = [:]
+    private var current: OverlayWindow?
+    private var visible = false
+    private var suspended = false
+    private var hideWork: DispatchWorkItem?
+    private let stopPanel = StopPanel()
+    private var screenObserver: NSObjectProtocol?
+    /// Bumped whenever pending completions must not fire any more: a new flight, a stop, a hide.
+    private var flightToken = 0
+    private var hideEpoch = 0
+
+    public init() {
+        screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.screensChanged() }
+        }
+    }
+
+    /// The sink the engine and the model agent write to.
+    public nonisolated var sink: any AgentEventSink { OverlayEventSink(controller: self) }
+
+    private var cursorEnabled: Bool { CursorSpeed.stored != .off }
+
+    // MARK: events
+
+    public func handle(_ event: AgentEvent) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        switch event {
+        case .phase(let p):
+            phase = p
+            onPhase?(p)
+            switch p {
+            case .listening: break
+            case .thinking:
+                show(); current?.cursor.setThinking(true); stopPanel.show()
+            case .acting, .awaitingConfirmation:
+                show(); current?.cursor.setThinking(false); stopPanel.show()
+            case .idle:
+                scheduleHide(after: 1.3)
+            }
+        case .stepStarted(_, _, let caption, let target):
+            show()
+            current?.cursor.setThinking(false)
+            setCaption(caption)
+            if let t = target { fly(to: t, ringRect: CGRect(x: t.x - 18, y: t.y - 14, width: 36, height: 28), then: nil) }
+        case .stepFinished(_, let ok, let rect):
+            current?.hideTarget()
+            guard cursorEnabled, let w = current else { break }
+            if let r = rect, ok {
+                fly(to: CGPoint(x: r.midX, y: r.midY), ringRect: r, then: { [weak self] in
+                    guard let self, let w = self.current else { return }
+                    w.cursor.click()
+                    if let local = self.local(of: r, in: w) { w.flashTarget(local) }
+                    w.hideTarget()
+                })
+            } else if ok {
+                w.cursor.ripple(strong: false)
+            } else {
+                w.cursor.shake()
+            }
+        case .caption(let text):
+            setCaption(text)
+        case .reply, .confirmation, .planPreview:
+            break
+        case .stopped:
+            // Whatever was about to happen on screen does not happen any more: no late click, no late flash.
+            flightToken += 1
+            current?.cursor.cancelFlight()
+            current?.cursor.setThinking(false)
+            current?.hideTarget()
+            setCaption("Остановлено")
+            scheduleHide(after: 0.7)
+        case .overlaySuspended(let on):
+            setSuspended(on)
+        }
+    }
+
+    // MARK: showing and hiding
+
+    /// Shows the cursor at rest (measurements and manual checks); `hide()` takes it away.
+    public func showAtRest() {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        show()
+        CATransaction.commit()
+    }
+
+    public func hide() { hideNow() }
+
+    private func show() {
+        hideWork?.cancel(); hideWork = nil
+        guard cursorEnabled else { return }
+        if visible { return }
+        visible = true
+        hideEpoch += 1                      // a hide that is still fading out must not close what is shown now
+        rebuildWindows()
+        let mouse = NSEvent.mouseLocation          // AppKit coordinates
+        let screen = screenContaining(mouse)
+        current = windows[displayID(of: screen)]
+        guard let w = current else { return }
+        w.cursor.holder.position = CGPoint(x: mouse.x - screen.frame.minX, y: mouse.y - screen.frame.minY)
+        w.cursor.fadeIn()
+        w.cursor.startBreathing()
+        if !suspended { w.orderFrontRegardless() }
+    }
+
+    private func scheduleHide(after delay: TimeInterval) {
+        hideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.hideNow() } }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func hideNow() {
+        hideWork = nil
+        flightToken += 1
+        stopPanel.hide()
+        guard visible else { return }
+        visible = false
+        hideEpoch += 1
+        let epoch = hideEpoch
+        for w in windows.values {
+            w.cursor.setThinking(false)
+            w.cursor.setCaption(nil, flipLeft: false)
+            w.hideTarget()
+            w.cursor.fadeOut { [weak self, weak w] in
+                // Only if nothing was shown again in the meantime.
+                guard let self, let w, !self.visible, self.hideEpoch == epoch else { return }
+                w.cursor.removeAllAnimations()   // nothing keeps running while idle
+                w.orderOut(nil)
+            }
+        }
+        current = nil
+    }
+
+    private func setSuspended(_ on: Bool) {
+        suspended = on
+        stopPanel.setSuspended(on)
+        for w in windows.values {
+            if on { w.orderOut(nil) } else if visible { w.orderFrontRegardless() }
+        }
+    }
+
+    private func rebuildWindows() {
+        var fresh: [CGDirectDisplayID: OverlayWindow] = [:]
+        for s in NSScreen.screens {
+            let id = displayID(of: s)
+            if let w = windows[id], w.frame == s.frame { fresh[id] = w } else { fresh[id] = OverlayWindow(screen: s) }
+        }
+        for (id, w) in windows where fresh[id] !== w { w.orderOut(nil) }
+        windows = fresh
+        if !suspended { for w in windows.values { w.orderFrontRegardless() } }
+    }
+
+    private func screensChanged() {
+        guard visible else { windows.removeAll(); return }
+        let was = current
+        rebuildWindows()
+        let screen = screenContaining(NSEvent.mouseLocation)
+        let now = windows[displayID(of: screen)]
+        if let was, was !== now { was.cursor.stopBreathing(); was.cursor.setThinking(false); was.cursor.holder.opacity = 0 }
+        current = now
+        if let now, now !== was { now.cursor.fadeIn(); now.cursor.startBreathing() }
+    }
+
+    private func displayID(of screen: NSScreen) -> CGDirectDisplayID {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+    }
+
+    private func screenContaining(_ appKitPoint: CGPoint) -> NSScreen {
+        NSScreen.screens.first { $0.frame.contains(appKitPoint) } ?? NSScreen.main ?? NSScreen.screens[0]
+    }
+
+    // MARK: moving
+
+    /// Global point (origin top-left of the primary display, as the accessibility API reports it) → window and window-local point.
+    private func resolve(_ p: CGPoint) -> (OverlayWindow, CGPoint)? {
+        guard let primary = NSScreen.screens.first else { return nil }
+        let ns = CGPoint(x: p.x, y: primary.frame.height - p.y)
+        let screen = screenContaining(ns)
+        guard let w = windows[displayID(of: screen)] else { return nil }
+        return (w, CGPoint(x: ns.x - screen.frame.minX, y: ns.y - screen.frame.minY))
+    }
+
+    private func local(of rect: CGRect, in window: OverlayWindow) -> CGRect? {
+        guard let primary = NSScreen.screens.first else { return nil }
+        let screen = window.screen ?? primary
+        let y = primary.frame.height - rect.maxY
+        return CGRect(x: rect.minX - screen.frame.minX, y: y - screen.frame.minY, width: rect.width, height: rect.height)
+    }
+
+    private func fly(to globalPoint: CGPoint, ringRect: CGRect, then done: (@MainActor () -> Void)?) {
+        flightToken += 1
+        let token = flightToken
+        guard cursorEnabled, let (w, p) = resolve(globalPoint) else { done?(); return }
+        if let old = current, old !== w {
+            // Another display: the old cursor leaves, the new one appears at the target (no flight across the gap).
+            old.cursor.stopBreathing()
+            old.cursor.setThinking(false)
+            old.cursor.setCaption(nil, flipLeft: false)
+            old.hideTarget()
+            old.cursor.fadeOut(duration: 0.15)
+            current = w
+            w.cursor.holder.position = p
+            w.cursor.fadeIn()
+            w.cursor.startBreathing()
+            if !suspended { w.orderFrontRegardless() }
+        }
+        if let local = local(of: ringRect, in: w) { w.showTarget(local) }
+        flipCaption(p.x + 260 > (w.screen?.frame.width ?? .greatestFiniteMagnitude))
+        w.cursor.fly(to: p, speed: CursorSpeed.stored) { [weak self] in
+            // A newer flight, a stop or a hide cancels this arrival.
+            guard let self, self.flightToken == token else { return }
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            done?()
+            CATransaction.commit()
+        }
+    }
+
+    // MARK: caption
+
+    private var lastCaption: String?
+    private var flipLeft = false
+
+    private func setCaption(_ text: String?) {
+        lastCaption = text
+        current?.cursor.setCaption(text, flipLeft: flipLeft)
+    }
+
+    private func flipCaption(_ flip: Bool) {
+        guard flip != flipLeft else { return }
+        flipLeft = flip
+        current?.cursor.setCaption(lastCaption, flipLeft: flip)
+    }
+}
+
+/// Engine → overlay. Returns immediately; the work happens on the main queue in arrival order.
+final class OverlayEventSink: AgentEventSink {
+    private let controller: OverlayController
+    init(controller: OverlayController) { self.controller = controller }
+    func emit(_ event: AgentEvent) {
+        let c = controller
+        DispatchQueue.main.async { MainActor.assumeIsolated { c.handle(event) } }
+    }
+}

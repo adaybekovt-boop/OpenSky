@@ -83,6 +83,7 @@ struct KeyOps: OperationHandler {
             ctx.markFirst()
             var count = 0
             for ch in text {
+                try Task.checkCancellation()   // «Стоп» also ends typing in the middle of a text
                 if ch == "\n" {
                     for down in [true, false] {
                         if let e = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: down) { SyntheticEvent.tag(e); e.post(tap: .cghidEventTap) }

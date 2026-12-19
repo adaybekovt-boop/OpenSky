@@ -207,6 +207,14 @@ struct SkyDriveBenchMain {
             await Phase4Bench.run(args: Array(args.dropFirst(2)))
             return
         }
+        if args.count > 1, args[1] == "cursor-frames" {
+            await MainActor.run { CursorBench.frames(args: Array(args.dropFirst(2))) }
+            return
+        }
+        if args.count > 1, args[1] == "cursor-idle" {
+            await MainActor.run { CursorBench.idle(args: Array(args.dropFirst(2))) }
+            return
+        }
         if args.count > 1, args[1] == "phase5" {
             await Phase5Bench.run(args: Array(args.dropFirst(2)))
             return

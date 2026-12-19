@@ -69,6 +69,8 @@ public enum AgentEvent: Sendable, Equatable {
     case reply(String)
     case planPreview([String])
     case stopped
+    /// The overlay steps aside (true) and comes back (false): a screenshot must not contain the agent's own cursor.
+    case overlaySuspended(Bool)
 }
 
 /// Per-run switches. Tests use them to confine browser operations to a test window / backend.

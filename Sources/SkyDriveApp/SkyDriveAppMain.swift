@@ -1,5 +1,6 @@
 import AppKit
 import SkyDriveCore
+import SkyDriveUI
 import SwiftUI
 
 final class SpotlightPanel: NSPanel {
@@ -13,6 +14,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: SpotlightPanel?
     private var hotKey: GlobalHotKey?
     private let viewModel = SkyDriveViewModel()
+    private let overlay = OverlayController()
+    private let stopMonitor = StopMonitor()
+    private var monitorOffWork: DispatchWorkItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -24,8 +28,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.updateStatusIcon(for: state)
         }
 
+        // Stop: the «Стоп» capsule, Esc Esc, and the menu all end the same run.
+        overlay.onStop = { [weak self] in self?.viewModel.stopExecution() }
+        stopMonitor.onDoubleEsc = { [weak self] in self?.viewModel.stopExecution() }
+        overlay.onPhase = { [weak self] phase in self?.phaseChanged(phase) }
+
         Task {
             await viewModel.bootstrap()
+            if let rt = viewModel.runtime {
+                await rt.setEvents(overlay.sink)
+                await rt.engine.configure(activityGate: .some(stopMonitor.gate))
+            }
+        }
+    }
+
+    /// The input monitor (Esc Esc, pause on the user's own mouse and keys) lives only while the agent works.
+    /// Input Monitoring is asked for the first time a run needs it.
+    private func phaseChanged(_ phase: AgentPhase) {
+        switch phase {
+        case .thinking, .acting, .awaitingConfirmation:
+            monitorOffWork?.cancel(); monitorOffWork = nil
+            stopMonitor.start(requestPermission: true)
+        case .idle:
+            monitorOffWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.stopMonitor.stop() } }
+            monitorOffWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+        case .listening:
+            break
         }
     }
 

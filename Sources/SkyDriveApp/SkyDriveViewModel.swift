@@ -298,7 +298,7 @@ public final class SkyDriveViewModel: ObservableObject {
         currentRunTask = nil
         stopListeningIfActive()
         if let runtime {
-            Task { await runtime.engine.stop() }
+            Task { await runtime.stop() }   // engine and model request together
         }
         statusMessage = "Остановлено"
         setState(.ready)

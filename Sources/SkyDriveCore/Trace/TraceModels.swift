@@ -12,6 +12,8 @@ public enum TraceStage: String, Codable, Sendable, CaseIterable {
     case stepStarted = "step_started"
     case stepFinished = "step_finished"
     case stopRequested = "stop_requested"
+    case userPause = "user_pause"
+    case userResume = "user_resume"
     case modelCall = "model_call"
     case modelFirstEvent = "model_first_event"
     case modelResponse = "model_response"

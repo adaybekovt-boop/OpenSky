@@ -11,6 +11,10 @@ let package = Package(
             name: "SkyDriveCore",
             targets: ["SkyDriveCore"]
         ),
+        .library(
+            name: "SkyDriveUI",
+            targets: ["SkyDriveUI"]
+        ),
         .executable(
             name: "SkyDriveApp",
             targets: ["SkyDriveApp"]
@@ -38,9 +42,18 @@ let package = Package(
                 .linkedFramework("Carbon"),
             ]
         ),
+        .target(
+            name: "SkyDriveUI",
+            dependencies: ["SkyDriveCore"],
+            path: "Sources/SkyDriveUI",
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("QuartzCore"),
+            ]
+        ),
         .executableTarget(
             name: "SkyDriveApp",
-            dependencies: ["SkyDriveCore"],
+            dependencies: ["SkyDriveCore", "SkyDriveUI"],
             path: "Sources/SkyDriveApp",
             linkerSettings: [
                 .linkedFramework("AppKit"),
@@ -50,7 +63,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "SkyDriveBench",
-            dependencies: ["SkyDriveCore"],
+            dependencies: ["SkyDriveCore", "SkyDriveUI"],
             path: "Sources/SkyDriveBench"
         ),
         .testTarget(

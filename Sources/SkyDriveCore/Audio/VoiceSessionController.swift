@@ -270,8 +270,14 @@ public actor VoiceSessionController {
         speechEndInstant: ContinuousClock.Instant
     ) async {
         guard !earlyStarted else { return }
+        let epochAtStart = await runtime.engine.stopEpoch
         do {
             let transcription = try await asr.transcribe(samples, reuse: reuseContext)
+            // «Стоп» pressed while the phrase was being recognised: the phrase is dropped, not run.
+            if await runtime.engine.stopEpoch != epochAtStart {
+                onStatusCallback?("Остановлено")
+                return
+            }
             let correction = SpeechTextProcessor.resolveSelfCorrection(transcription.normalizedText)
             let resolvedText: String
             switch correction {
