@@ -172,6 +172,10 @@ public final class SkyDriveRuntime: @unchecked Sendable {
             session.mark(.planSelected, detail: "\(plan.routeName) (conf=\(String(format: "%.2f", plan.confidence)), steps=\(plan.steps.count))")
             return await engine.execute(plan: plan, session: session)
         }
+        // «…нет, отмена»: the speaker took the command back. It stays local: no memory, no model, nothing runs.
+        if case .aborted = SpeechTextProcessor.resolveSelfCorrection(command.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return await engine.finishAborted(session: session)
+        }
         // A plan the model made earlier for this very phrase and that worked: no model call.
         if let memory, let plan = await memory.recall(command, catalog: catalog) {
             session.setRoute(name: "memory", handTier: plan.primaryTier)

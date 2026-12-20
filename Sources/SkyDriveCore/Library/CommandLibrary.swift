@@ -312,18 +312,23 @@ public final class CommandLibrary: Sendable {
     private func matchOnce(_ text: String, catalog: AppCatalog) -> LibraryMatch? {
         var u = Utterance(text)
         // «закрой, пожалуйста, вкладку»: a polite word in the middle is dropped too.
-        if u.words.count > 2, u.words[1..<(u.words.count - 1)].contains(where: { Self.politeWords.contains($0.token.norm) }) {
-            let ns = text as NSString
-            u = Utterance(u.words.filter { !Self.politeWords.contains($0.token.norm) }
-                .map { ns.substring(with: NSRange(location: $0.start, length: $0.end - $0.start)) }.joined(separator: " "))
+        if u.words.count > 2 {
+            let middle = u.words.dropFirst().dropLast().filter { !$0.quoted && Self.politeWords.contains($0.token.norm) }
+            if !middle.isEmpty {
+                let cleaned = NSMutableString(string: u.text)
+                // Edit from the end so all ranges still refer to the same original UTF-16 offsets.
+                // Keep punctuation/whitespace inside literal arguments exactly as written.
+                for word in middle.reversed() {
+                    cleaned.replaceCharacters(in: NSRange(location: word.start, length: word.end - word.start), with: "")
+                }
+                u = Utterance(cleaned as String)
+            }
         }
-        var words = u.words
-        while let f = words.first, Self.leadingFillers.contains(f.token.norm), words.count > 1 { words.removeFirst() }
-        while let l = words.last, Self.trailingFillers.contains(l.token.norm), words.count > 1 { words.removeLast() }
-        if words.count != u.words.count {
-            let from = words.first!.start
-            let to = words.last!.end
-            u = Utterance(((text as NSString).substring(with: NSRange(location: from, length: to - from))))
+        var first = 0, last = u.words.count
+        while last - first > 1, !u.words[first].quoted, Self.leadingFillers.contains(u.words[first].token.norm) { first += 1 }
+        while last - first > 1, !u.words[last - 1].quoted, Self.trailingFillers.contains(u.words[last - 1].token.norm) { last -= 1 }
+        if first != 0 || last != u.words.count {
+            u = Utterance(u.rawSpan(first, last))
         }
         let tokens = u.tokens
         guard !tokens.isEmpty else { return nil }

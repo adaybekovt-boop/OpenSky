@@ -189,6 +189,21 @@ struct SafetyTests {
         #expect(PlanMemory.decode(stored, text: "x y", catalog: gone) == nil)
     }
 
+    @Test("a typed phrase the speaker cancelled never reaches the model or memory")
+    func abortedStaysLocal() async {
+        let handler = CountingHandler(ops: ["test.slow"], delayMs: 0)
+        let runtime = SkyDriveRuntime(catalog: testCatalog(), store: nil, traceRecorder: TraceRecorder(logFileURL: nil),
+                                      library: testLibrary(), registry: OpRegistry(handlers: [handler]))
+        let stub = StubProvider(turns: [.init(events: [
+            .toolCall(ToolCall(id: "a", name: "run_command", input: JSONValue.parse(#"{"id":"t.a"}"#)!)),
+            .finished(.toolUse, ModelUsage())])])
+        runtime.useModel(provider: stub, speed: .fast)
+        let out = await runtime.run(command: "открой калькулятор… нет, отмена")
+        #expect(out.trace.status == .cancelled)
+        #expect(out.trace.modelCalls == 0 && stub.requests.isEmpty)
+        #expect(handler.count == 0 && out.plan == nil)
+    }
+
     @Test("the second time, the same phrase runs without a model call")
     func memorySecondRunNoModel() async throws {
         let dbURL = tempURL("memory.sqlite")

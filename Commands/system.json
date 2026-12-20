@@ -34,6 +34,49 @@
       ]
     },
     {
+      "id": "vol.set_fraction",
+      "category": "system",
+      "title": "Громкость: доля полной шкалы",
+      "slots": {
+        "level": {
+          "type": "enum",
+          "values": {
+            "25": [
+              "четверть",
+              "четверти",
+              "one quarter",
+              "a quarter"
+            ],
+            "50": [
+              "половину",
+              "половина",
+              "половины",
+              "half"
+            ],
+            "75": [
+              "три четверти",
+              "three quarters"
+            ]
+          }
+        }
+      },
+      "phrases": [
+        "(поставь|установи|выставь|сделай) (звук|громкость) [на|до] {level} (шкалы|от максимума|от полной громкости)",
+        "(звук|громкость) (на|до) {level} (шкалы|от максимума|от полной громкости)",
+        "(поставь|выставь|установи) [на] {level} (полной громкости|максимальной громкости)",
+        "(set|put) [the] volume (to|at) {level} (of maximum|of full volume)"
+      ],
+      "steps": [
+        {
+          "op": "vol.set",
+          "args": {
+            "value": "{level}"
+          },
+          "caption": "Громкость {level}%"
+        }
+      ]
+    },
+    {
       "id": "vol.up",
       "category": "system",
       "title": "Громче",
@@ -320,7 +363,9 @@
         "(volume level|sound level|current volume|current sound level|volume status)",
         "how (loud|high) is (it|the volume|the sound|my volume|my mac|the mac)",
         "(check|show|tell me|give me|get) [the|my] [current] (volume|volume level|sound level)",
-        "what volume (is it|is it at|am i at|is it set to|is set|are we at)"
+        "what volume (is it|is it at|am i at|is it set to|is set|are we at)",
+        "(насколько|как) громко [сейчас] (играет|звучит) (мак|макбук|компьютер)",
+        "(сколько|какой процент) [сейчас] показывает шкала громкости"
       ],
       "steps": [
         {

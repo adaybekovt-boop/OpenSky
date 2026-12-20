@@ -234,6 +234,13 @@ public actor ExecutionEngine {
         return await execute(plan: plan, session: session)
     }
 
+    /// A phrase the speaker took back is recorded as cancelled, not as «not recognised».
+    public func finishAborted(session: TraceSession) async -> ExecutionOutcome {
+        let finished = session.finish(status: .cancelled, summary: "Команда отменена")
+        await persist(finished)
+        return ExecutionOutcome(trace: finished, plan: nil, stepResults: [], snapshot: nil)
+    }
+
     /// Executes a pre-built ExecutionPlan as a DAG of parallel waves.
     public func execute(plan: ExecutionPlan, session: TraceSession? = nil) async -> ExecutionOutcome {
         let traceSession = session ?? {

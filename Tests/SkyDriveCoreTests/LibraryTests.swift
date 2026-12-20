@@ -72,6 +72,51 @@ struct LibraryTests {
         #expect(Set(lib.commands.map(\.id)).count == lib.commands.count)
     }
 
+    @Test("Unicode spans retain literal spelling and UTF-16 offsets")
+    func rulesUnicodeSpans() {
+        let u = Utterance("  «чай 🍵 и café»  завтра")
+        #expect(u.words.map(\.token.raw) == ["чай", "🍵", "и", "café", "завтра"])
+        #expect(u.rawSpan(0, 4) == "чай 🍵 и café")
+        #expect(u.words[1].end - u.words[1].start == 2)
+        #expect(u.words.map(\.quoted) == [true, true, true, true, false])
+    }
+
+    @Test("Quoted search terms are not filler or sequence separators")
+    func rulesQuotedSearch() throws {
+        let lib = loadLibrary(), catalog = testCatalog()
+        let phrase = "ну загугли «скажи, пожалуйста, мне сейчас»"
+        let match = try #require(lib.match(phrase, catalog: catalog))
+        #expect(match.command.id == "web.google")
+        #expect(match.bindings["query"]?.value == "скажи, пожалуйста, мне сейчас")
+        #expect(lib.matchSequence("загугли «громкость и сделай потише»", catalog: catalog) == nil)
+        #expect(lib.match("ну открой, пожалуйста, калькулятор", catalog: catalog)?.command.id == "app.open")
+    }
+
+    @Test("Natural read-only volume questions route to vol.get without a model")
+    func rulesReadOnlyVolume() {
+        let lib = loadLibrary(), catalog = testCatalog()
+        for phrase in ["насколько громко сейчас играет макбук", "сколько показывает шкала громкости"] {
+            #expect(lib.match(phrase, catalog: catalog)?.command.id == "vol.get")
+        }
+        #expect(lib.match("громкость 40", catalog: catalog)?.command.id == "vol.set")
+    }
+
+    @Test("Explicit fractions of full volume preserve absolute versus relative intent")
+    func rulesVolumeFractions() {
+        let lib = loadLibrary(), catalog = testCatalog()
+        let examples = [("поставь звук на половину от максимума", "50"),
+                        ("громкость на три четверти шкалы", "75"),
+                        ("set the volume to a quarter of full volume", "25")]
+        for (phrase, value) in examples {
+            let m = lib.match(phrase, catalog: catalog)
+            #expect(m?.command.id == "vol.set_fraction")
+            #expect(m?.bindings["level"]?.value == value)
+        }
+        for phrase in ["громче на четверть", "не ставь звук на половину от максимума", "подожди полминуты"] {
+            #expect(lib.match(phrase, catalog: catalog)?.command.id != "vol.set_fraction")
+        }
+    }
+
     @Test("Phrases route to the intended command")
     func routing() {
         let lib = loadLibrary()

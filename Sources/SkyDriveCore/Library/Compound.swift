@@ -29,10 +29,11 @@ extension CommandLibrary {
         for i in 1..<words.count - 1 {
             let n = words[i].token.norm
             let prev = words[i - 1].token.norm
+            if words[i].quoted { continue } // a conjunction/comma inside a title is data, not another command
             if Self.clauseJoiners.contains(n) {
                 if Self.leadingJoiners.contains(prev) { continue }   // «а потом»: cut once, at «а»
                 var r = i + 1
-                while r < words.count - 1, Self.leadingJoiners.contains(words[r].token.norm) { r += 1 }
+                while r < words.count - 1, !words[r].quoted, Self.leadingJoiners.contains(words[r].token.norm) { r += 1 }
                 cuts.append((i, r))
             } else {
                 let between = ns.substring(with: NSRange(location: words[i - 1].end, length: words[i].start - words[i - 1].end))

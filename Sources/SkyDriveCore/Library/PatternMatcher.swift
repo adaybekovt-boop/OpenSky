@@ -8,6 +8,7 @@ public struct Utterance: Sendable {
         public let token: Token
         public let start: Int   // UTF-16 offset in `text`
         public let end: Int
+        let quoted: Bool
     }
     public let text: String
     public let words: [Located]
@@ -17,25 +18,43 @@ public struct Utterance: Sendable {
         self.text = text
         let ns = text as NSString
         var out: [Located] = []
-        var i = 0
-        let n = ns.length
         let ws = CharacterSet.whitespacesAndNewlines
         let edge = CharacterSet(charactersIn: ",.!?;:«»\"'“”„()[]{}…—–")
-        while i < n {
-            while i < n, let u = Unicode.Scalar(ns.character(at: i)), ws.contains(u) { i += 1 }
-            if i >= n { break }
-            var j = i
-            while j < n, let u = Unicode.Scalar(ns.character(at: j)), !ws.contains(u) { j += 1 }
-            var s = i
-            var e = j
-            while s < e, let u = Unicode.Scalar(ns.character(at: s)), edge.contains(u) { s += 1 }
-            while e > s, let u = Unicode.Scalar(ns.character(at: e - 1)), edge.contains(u) { e -= 1 }
-            if e > s {
-                let raw = ns.substring(with: NSRange(location: s, length: e - s))
-                out.append(Located(token: Token(raw: raw), start: s, end: e))
+        var offset = 0
+        var first: Int?, last = 0, quotedWord = false
+        var closingQuote: Unicode.Scalar?
+        func emit() {
+            if let first {
+                let raw = ns.substring(with: NSRange(location: first, length: last - first))
+                out.append(Located(token: Token(raw: raw), start: first, end: last, quoted: quotedWord))
             }
-            i = j
+            first = nil
+            quotedWord = false
         }
+        for scalar in text.unicodeScalars {
+            let next = offset + (scalar.value > 0xFFFF ? 2 : 1)
+            if ws.contains(scalar) {
+                emit()
+            } else {
+                if let close = closingQuote {
+                    if scalar == close { closingQuote = nil }
+                } else {
+                    switch scalar {
+                    case "«": closingQuote = "»"
+                    case "“": closingQuote = "”"
+                    case "\"": closingQuote = "\""
+                    default: break
+                    }
+                }
+                if !edge.contains(scalar) {
+                    if first == nil { first = offset }
+                    last = next
+                    if closingQuote != nil { quotedWord = true }
+                }
+            }
+            offset = next
+        }
+        emit()
         self.words = out
     }
 
