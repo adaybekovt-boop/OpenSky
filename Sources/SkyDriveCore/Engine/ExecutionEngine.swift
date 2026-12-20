@@ -548,7 +548,9 @@ public actor ExecutionEngine {
                         }
                         do {
                             let r = try await self.runStep(step, index: index, total: index + 1, session: session)
-                            await board.complete(step.id, ok: true)
+                            // Several equal matches: nothing was pressed or focused, so the steps waiting on it (the
+                            // paste of focus_and_paste, keys typed after a click) must not act on whatever has focus.
+                            await board.complete(step.id, ok: !Self.leftChoiceOpen(r))
                             onResult(step.id, .done(r))
                             return StreamReport(step: step, outcome: .done(r))
                         } catch {
@@ -986,6 +988,9 @@ public actor ExecutionEngine {
     }
 
     private var repeatablePlan: ExecutionPlan?
+
+    /// click_element / focus_and_paste found several equal elements and pressed none of them (see `clickFind`).
+    static func leftChoiceOpen(_ r: HandActionResult) -> Bool { r.detail?.hasPrefix("ambiguous") == true }
 
     /// click_element / focus_and_paste: the window is read and the element found here, in one go, with no model turn.
     /// One clear match is pressed (or focused) after the label risk check; several equal ones come back as a list,

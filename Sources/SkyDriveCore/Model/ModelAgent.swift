@@ -507,6 +507,16 @@ public final class ModelAgent: @unchecked Sendable {
             let ids = Set(tracked.compactMap { $0.mapped.error == nil ? $0.mapped.resultStepID : nil })
             await withTaskCancellationHandler { await box.waitAll(ids) } onCancel: { box.releaseAll() }
             if Task.isCancelled { break }
+            // A choice left open (several equal matches) and the steps skipped behind it are answered now: the model's
+            // next steps (its `click(@N)`) do not wait on them. A real failure still holds back what follows it.
+            emittedIDs.removeAll { id in
+                switch box.outcome(id) {
+                case .skipped?: return true
+                case .done(let r)?: return ExecutionEngine.leftChoiceOpen(r)
+                default: return false
+                }
+            }
+            if let l = lastInteractive, !emittedIDs.contains(l) { lastInteractive = nil }
             var results: [ModelBlock] = []
             var pictures: [ModelBlock] = []
             for (call, mapped) in tracked {
