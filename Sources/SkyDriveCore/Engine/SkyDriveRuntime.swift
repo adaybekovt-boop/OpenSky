@@ -19,6 +19,13 @@ public final class SkyDriveRuntime: @unchecked Sendable {
     public private(set) var lastRunWasVoice = false
     public private(set) var modelAgent: ModelAgent?
     private var eventSink: (any AgentEventSink)?
+    private let routeMemo = RouteMemo<ExecutionPlan?>()
+
+    /// The router's plan for `text`, worked out once: the voice loop's preview of the last words and the final run
+    /// share it, and a miss is not routed a second time.
+    public func routeOnce(_ text: String) -> ExecutionPlan? {
+        routeMemo.value(text, policy: router.policy.simpleOnly ? "simple" : "all") { router.route($0) }
+    }
 
     public init(
         catalog: AppCatalog,
@@ -205,7 +212,7 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         }
         // «найди мне какой-нибудь видос»: the choice is left to the agent, so a template must not paste the words into a search box.
         let judgement = modelAgent != nil && JudgementGate.needsJudgement(command)
-        if let plan = (judgement ? router.localDialoguePlan(command) : router.route(command)) {
+        if let plan = (judgement ? router.localDialoguePlan(command) : routeOnce(command)) {
             session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
             session.mark(.planSelected, detail: "\(plan.routeName) (conf=\(String(format: "%.2f", plan.confidence)), steps=\(plan.steps.count))")
             await reconcile(spec, with: plan, session: session)
@@ -255,6 +262,19 @@ public final class SkyDriveRuntime: @unchecked Sendable {
                                       session: session, events: eventSink)
         if !judgement, let memory, !(await engine.runOptions.dryRun) { await memory.remember(command, plan: outcome.plan, outcome: outcome) }
         return outcome
+    }
+
+    // MARK: privacy
+
+    /// «Очистить всю историю и логи»: the command history and remembered plans, traces.jsonl, steps.jsonl,
+    /// the conversation the model sees, and the undo stack. The app list and settings stay.
+    public func clearAllHistory() async {
+        await traceRecorder.clearAll()
+        try? await store?.clearHistory()
+        await stepLog?.clear()
+        engine.conversation.clear()
+        engine.undo.clear()
+        ClosedTabStack.shared.clear()
     }
 
     // MARK: undo

@@ -66,13 +66,15 @@ struct PasteOps: OperationHandler {
         }
         let ours = pb.changeCount
         Self.recentPaste.mark()
+        // Armed before ⌘V: the step goes on the moment the field changes, not after a fixed pause.
+        let changed = await Self.valueWait()
         ctx.markFirst()
         Self.press(9, .maskCommand)      // ⌘V
-        // Apps read the pasteboard asynchronously: wait until the field shows the text (or at most 600 ms), then give the clipboard back.
-        try? await Task.sleep(for: .milliseconds(120))
-        for _ in 0..<10 {
+        // Apps read the pasteboard asynchronously: wait until the field shows the text (or at most ~600 ms), then give the clipboard back.
+        if let changed { _ = await changed.wait(timeout: .milliseconds(600)) } else { try? await Task.sleep(for: .milliseconds(120)) }
+        for _ in 0..<12 {
             if let v = Self.focusedValue(), Self.fieldHolds(v, text) { break }
-            try? await Task.sleep(for: .milliseconds(50))
+            try? await Task.sleep(for: .milliseconds(35))
         }
         if pb.changeCount == ours { Self.restore(saved, to: pb) }
         return try await submitIfAsked(op, text: text, probe: probe, target: target, how: "вставлено")
@@ -94,8 +96,11 @@ struct PasteOps: OperationHandler {
             return HandActionResult(tier: .keyEvents, summary: "\(how.capitalized), но не отправлено: текста не видно в поле", visibleConfirmed: false,
                                     reply: "Текст \(how), но в поле я его не вижу целиком, поэтому не отправил. Проверьте поле и отправьте сами.")
         }
+        let sent = await Self.valueWait()
         Self.press(36, [])               // Return, once
-        try? await Task.sleep(for: .milliseconds(700))
+        // A sent message empties the field: go on when it does, or look after 700 ms at most.
+        if let sent { _ = await sent.wait(timeout: .milliseconds(700)); try? await Task.sleep(for: .milliseconds(60)) }
+        else { try? await Task.sleep(for: .milliseconds(700)) }
         let after = Self.focusedValue()
         // Readable field that still holds the text: the send did not happen. Never press again on our own.
         if let after, !probe.isEmpty, after.contains(probe) {
@@ -104,6 +109,12 @@ struct PasteOps: OperationHandler {
         }
         // An emptied field is a hint, not proof of delivery: the result says what was done, not that it arrived.
         return HandActionResult(tier: .keyEvents, summary: "Вставлено, нажат Return: \(chars) симв.", visibleConfirmed: false)
+    }
+
+    /// A wait for the focused field's value to change, armed now; nil when the app cannot be observed.
+    static func valueWait() async -> AXNotificationWait? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, let field = focusedElement() else { return nil }
+        return await AXNotificationWait.armed([kAXValueChangedNotification as String], element: field, pid: pid)
     }
 
     static func press(_ code: CGKeyCode, _ flags: CGEventFlags) {

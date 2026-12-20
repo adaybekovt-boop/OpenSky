@@ -35,9 +35,14 @@ struct ScreenOCROps: OperationHandler {
 }
 
 enum ScreenOCR {
-    static func recognize(_ image: CGImage, fast: Bool = false) async throws -> [OCRLine] {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<[OCRLine], Error>) in
+    /// The picture crosses to a background queue; it is never changed.
+    private struct ImageBox: @unchecked Sendable { let image: CGImage }
+
+    static func recognize(_ cgImage: CGImage, fast: Bool = false) async throws -> [OCRLine] {
+        let box = ImageBox(image: cgImage)
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<[OCRLine], Error>) in
             DispatchQueue.global(qos: .userInitiated).async {
+                let image = box.image
                 let request = VNRecognizeTextRequest()
                 request.recognitionLevel = fast ? .fast : .accurate
                 request.recognitionLanguages = ["ru-RU", "en-US"]

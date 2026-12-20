@@ -84,7 +84,7 @@ public final class ScriptHand: @unchecked Sendable {
     @MainActor
     public func warmUp(_ templates: [ScriptTemplate]) {
         for template in templates {
-            let source = template.source
+            let source = ScriptTimeout.guarded(template.source)
             guard compiledCache[source] == nil, let script = NSAppleScript(source: source) else { continue }
             var errorDict: NSDictionary?
             if script.compileAndReturnError(&errorDict) {
@@ -98,7 +98,7 @@ public final class ScriptHand: @unchecked Sendable {
         onFirstAction: (@Sendable () -> Void)? = nil
     ) async throws -> HandActionResult {
         try Task.checkCancellation()
-        let source = template.source
+        let source = ScriptTimeout.guarded(template.source)
         let label = template.label
 
         return try await MainActor.run {
@@ -137,8 +137,9 @@ public final class ScriptHand: @unchecked Sendable {
     }
 
     /// Runs AppleScript source and returns its textual result (compiled scripts are cached).
-    public func runSource(_ source: String, onFirstAction: (@Sendable () -> Void)? = nil) async throws -> String {
+    public func runSource(_ raw: String, onFirstAction: (@Sendable () -> Void)? = nil) async throws -> String {
         try Task.checkCancellation()
+        let source = ScriptTimeout.guarded(raw)
         return try await MainActor.run {
             let script: NSAppleScript
             if let cached = self.compiledCache[source] {
@@ -163,7 +164,7 @@ public final class ScriptHand: @unchecked Sendable {
                     throw HandError.permissionRequired("Автоматизация: macOS не разрешила управлять приложением (\(msg))")
                 }
                 if number == -1712 {
-                    throw HandError.permissionRequired("Автоматизация: приложение не ответило — возможно, ждёт ответа на запрос macOS")
+                    throw HandError.permissionRequired("Автоматизация: приложение не ответило за \(ScriptTimeout.seconds) с — оно занято или ждёт ответа на запрос macOS")
                 }
                 throw HandError.scriptFailed(msg)
             }

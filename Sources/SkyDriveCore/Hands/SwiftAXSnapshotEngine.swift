@@ -37,7 +37,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
         kAXChildrenAttribute,
     ]
 
-    public init() {}
+    public init() { AXResponsiveness.configure() }
 
     public func isAccessibilityTrusted() -> Bool {
         AXIsProcessTrusted()
@@ -130,6 +130,12 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
         let clock = ContinuousClock()
         let start = clock.now
         let appElement = AXUIElementCreateApplication(pid)
+        AXResponsiveness.limit(appElement)
+        // A hung app answers nothing for seconds: one cheap read finds out before hundreds of reads wait on it.
+        var probe: CFTypeRef?
+        if AXUIElementCopyAttributeValue(appElement, kAXRoleAttribute as CFString, &probe) == .cannotComplete {
+            throw HandError.actionFailed("«\(appName)» сейчас не отвечает. Попробуйте ещё раз, когда оно оживёт")
+        }
 
         // Surgically enable Chromium / Electron accessibility tree and always restore on exit.
         let toggledAttr = enableTreeFlagIfNeeded(appElement: appElement, bundleID: bundleID)

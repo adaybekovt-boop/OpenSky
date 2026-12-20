@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -14,10 +15,15 @@ public enum AppUpdater {
         public let assetName: String
         public let assetURL: URL
         public let notes: String
+        /// The zip's SHA-256 when the release publishes one (asset digest or the notes).
+        public var sha256: String? = nil
+        /// A `<zip>.sha256` or `SHA256SUMS` asset to read the hash from.
+        public var checksumURL: URL? = nil
     }
 
     public enum Failure: LocalizedError, Equatable {
         case unsignedBuild, notWritable(String), translocated, badArchive, signatureMismatch(String), wrongVersion(String), http(Int)
+        case checksumMismatch, unsafeFolder(String)
         public var errorDescription: String? {
             switch self {
             case .unsignedBuild: return "Эта сборка подписана без постоянного сертификата: обновление ставится вручную."
@@ -27,6 +33,8 @@ public enum AppUpdater {
             case .signatureMismatch(let why): return "Подпись обновления не совпадает с текущей: \(why)"
             case .wrongVersion(let v): return "В архиве другая версия: \(v)."
             case .http(let code): return "GitHub ответил \(code)."
+            case .checksumMismatch: return "Контрольная сумма обновления не совпала: архив повреждён или подменён."
+            case .unsafeFolder(let p): return "Папка для обновлений небезопасна: \(p)."
             }
         }
     }
@@ -43,6 +51,8 @@ public enum AppUpdater {
     private struct APIAsset: Decodable {
         let name: String
         let browser_download_url: URL
+        /// «sha256:…», published by GitHub for newer uploads.
+        let digest: String?
     }
 
     /// The newest release above `current` that has a SkyDrive zip. Pre-releases count while the app itself is one
@@ -53,7 +63,11 @@ public enum AppUpdater {
         return all.compactMap { r -> Release? in
             guard !r.draft, pre || !r.prerelease, let v = AppVersion(r.tag_name), v > current,
                   let asset = r.assets.first(where: { $0.name.hasPrefix(assetPrefix) && $0.name.hasSuffix(".zip") }) else { return nil }
-            return Release(version: v, tag: r.tag_name, assetName: asset.name, assetURL: asset.browser_download_url, notes: r.body ?? "")
+            var rel = Release(version: v, tag: r.tag_name, assetName: asset.name, assetURL: asset.browser_download_url, notes: r.body ?? "")
+            rel.sha256 = ReleaseChecksum.fromDigest(asset.digest) ?? ReleaseChecksum.find(for: asset.name, in: r.body ?? "")
+            rel.checksumURL = r.assets.first(where: { $0.name == asset.name + ".sha256" })?.browser_download_url
+                ?? r.assets.first(where: { ["sha256sums", "sha256sums.txt", "checksums.txt"].contains($0.name.lowercased()) })?.browser_download_url
+            return rel
         }.max { $0.version < $1.version }
     }
 
@@ -116,12 +130,55 @@ public enum AppUpdater {
 
     // MARK: download and install
 
-    /// Downloads the zip, unpacks it next to nothing the user owns, and checks it. Returns the new SkyDrive.app.
+    /// ~/Library/Application Support/SkyDrive/Updates, only the user can enter it (0700), never a symlink:
+    /// nobody else on the Mac can swap the archive or the install script between the check and the install.
+    public static func updatesDirectory() throws -> URL {
+        let fm = FileManager.default
+        guard let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { throw Failure.unsafeFolder("Application Support") }
+        let dir = support.appendingPathComponent("SkyDrive", isDirectory: true).appendingPathComponent("Updates", isDirectory: true)
+        try secureDirectory(dir)
+        return dir
+    }
+
+    /// Creates `dir` with 0700, or makes an existing one 0700; refuses a symlink or a folder owned by someone else.
+    static func secureDirectory(_ dir: URL) throws {
+        let fm = FileManager.default
+        if let attrs = try? fm.attributesOfItem(atPath: dir.path) {
+            if attrs[.type] as? FileAttributeType == .typeSymbolicLink { throw Failure.unsafeFolder(dir.path) }
+            if let owner = attrs[.ownerAccountID] as? NSNumber, owner.uint32Value != getuid() { throw Failure.unsafeFolder(dir.path) }
+        } else {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+    }
+
+    /// SHA-256 of a file, lowercase hex, read in 1 MB pieces.
+    public static func sha256(of url: URL) throws -> String {
+        let h = try FileHandle(forReadingFrom: url)
+        defer { try? h.close() }
+        var hasher = SHA256()
+        while let chunk = try h.read(upToCount: 1 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The published hash: in the release itself, or in its checksum file.
+    static func expectedHash(_ release: Release, session: URLSession) async -> String? {
+        if let h = release.sha256 { return h }
+        guard let url = release.checksumURL else { return nil }
+        var req = URLRequest(url: url)
+        req.setValue("SkyDrive-Updater", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 20
+        guard let reply = try? await session.data(for: req), (reply.1 as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return ReleaseChecksum.find(for: release.assetName, in: String(decoding: reply.0, as: UTF8.self))
+    }
+
+    /// Downloads the zip into the private Updates folder, checks its SHA-256 when the release publishes one,
+    /// unpacks it and checks the signature. Returns the new SkyDrive.app.
     public static func prepare(_ release: Release, session: URLSession = .shared,
                                progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> URL {
-        let stage = FileManager.default.temporaryDirectory.appendingPathComponent("skydrive-update-\(release.version)", isDirectory: true)
+        let stage = try updatesDirectory().appendingPathComponent("\(release.version)", isDirectory: true)
         try? FileManager.default.removeItem(at: stage)
-        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        try secureDirectory(stage)
         var req = URLRequest(url: release.assetURL)
         req.setValue("SkyDrive-Updater", forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 60
@@ -130,8 +187,14 @@ public enum AppUpdater {
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard code == 200 else { throw Failure.http(code) }
         progress(0.8)
-        let zip = stage.appendingPathComponent(release.assetName)
+        let zip = stage.appendingPathComponent(URL(fileURLWithPath: release.assetName).lastPathComponent)
         try FileManager.default.moveItem(at: file, to: zip)
+        if let expected = await expectedHash(release, session: session) {
+            guard try sha256(of: zip) == expected.lowercased() else {
+                try? FileManager.default.removeItem(at: stage)
+                throw Failure.checksumMismatch
+            }
+        }
         let unzip = Process()
         unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
         unzip.arguments = ["-x", "-k", zip.path, stage.path]

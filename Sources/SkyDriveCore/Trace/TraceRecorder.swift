@@ -157,10 +157,13 @@ public actor TraceRecorder {
     private let logFileURL: URL?
     private let encoder: JSONEncoder
     private var listeners: [UUID: @Sendable (CommandTrace) -> Void] = [:]
+    /// traces.jsonl is rotated past this size: one older file (traces.1.jsonl) is kept, nothing more.
+    private let maxFileBytes: Int
 
-    public init(logFileURL: URL? = TraceRecorder.defaultLogURL(), maxInMemory: Int = 500) {
+    public init(logFileURL: URL? = TraceRecorder.defaultLogURL(), maxInMemory: Int = 500, maxFileBytes: Int = 5_000_000) {
         self.logFileURL = logFileURL
         self.maxInMemory = maxInMemory
+        self.maxFileBytes = maxFileBytes
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
         self.encoder = enc
@@ -185,7 +188,8 @@ public actor TraceRecorder {
             traces.removeFirst(traces.count - maxInMemory)
         }
         if let url = logFileURL {
-            appendJSONLine(trace, to: url)
+            // On disk without dictated texts and keys (TracePrivacy); in memory, for this session's journal, as is.
+            appendJSONLine(TracePrivacy.masked(trace), to: url)
         }
         let callbacks = Array(listeners.values)
         for callback in callbacks {
@@ -205,6 +209,16 @@ public actor TraceRecorder {
         traces.removeAll()
     }
 
+    /// «Очистить всю историю и логи»: memory and both files.
+    public func clearAll() {
+        traces.removeAll()
+        guard let url = logFileURL else { return }
+        try? FileManager.default.removeItem(at: url)
+        try? FileManager.default.removeItem(at: Self.rotated(url))
+    }
+
+    static func rotated(_ url: URL) -> URL { url.deletingPathExtension().appendingPathExtension("1.jsonl") }
+
     public func addListener(_ callback: @escaping @Sendable (CommandTrace) -> Void) -> UUID {
         let id = UUID()
         listeners[id] = callback
@@ -222,6 +236,11 @@ public actor TraceRecorder {
     private func appendJSONLine(_ trace: CommandTrace, to url: URL) {
         guard var data = try? encoder.encode(trace) else { return }
         data.append(0x0A) // newline
+        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int, size + data.count > maxFileBytes {
+            let old = Self.rotated(url)
+            try? FileManager.default.removeItem(at: old)
+            try? FileManager.default.moveItem(at: url, to: old)
+        }
         if FileManager.default.fileExists(atPath: url.path) {
             if let handle = try? FileHandle(forWritingTo: url) {
                 defer { try? handle.close() }

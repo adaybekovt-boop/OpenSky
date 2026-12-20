@@ -46,7 +46,86 @@ public actor SQLiteStore {
             throw StoreError.openFailed(msg)
         }
         self.db = opened
+        // Another connection (a second window, the bench) holding a lock makes this one wait, not fail.
+        sqlite3_busy_timeout(opened, 3000)
         try Self.bootstrapSchema(db: opened)
+        try Self.migrate(db: opened, path: path)
+    }
+
+    // MARK: versioned migrations
+
+    /// The schema version this build writes (`PRAGMA user_version`).
+    public static let schemaVersion: Int32 = 2
+
+    /// Steps from one version to the next. Each runs in its own transaction; before the first step on an existing
+    /// file the database is copied aside (`skydrive.sqlite.bak-v<from>`), so a failed upgrade never loses data.
+    static let migrations: [(to: Int32, sql: String)] = [
+        // v1: the tables of `bootstrapSchema` (created there, idempotently).
+        (1, ""),
+        // v2: remembered plans are listed and trimmed newest first.
+        (2, "CREATE INDEX IF NOT EXISTS idx_plan_cache_updated_at ON plan_cache(updated_at DESC);"),
+    ]
+
+    static func userVersion(_ db: OpaquePointer) -> Int32 {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &stmt, nil) == SQLITE_OK, let stmt else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        return sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int(stmt, 0) : 0
+    }
+
+    private static func migrate(db: OpaquePointer, path: String) throws {
+        let from = userVersion(db)
+        guard from < schemaVersion else { return }
+        if path != ":memory:", from > 0 || hasRows(db) { backup(db: db, path: path, from: from) }
+        for step in migrations where step.to > from {
+            var sql = "BEGIN IMMEDIATE;\n"
+            if !step.sql.isEmpty { sql += step.sql + "\n" }
+            sql += "PRAGMA user_version = \(step.to);\nCOMMIT;"
+            var errMsg: UnsafeMutablePointer<CChar>?
+            if sqlite3_exec(db, sql, nil, nil, &errMsg) != SQLITE_OK {
+                let message = errMsg.map { String(cString: $0) } ?? "migration v\(step.to)"
+                sqlite3_free(errMsg)
+                sqlite3_exec(db, "ROLLBACK;", nil, nil, nil)
+                throw StoreError.executionFailed("миграция до v\(step.to): \(message)")
+            }
+        }
+    }
+
+    private static func hasRows(_ db: OpaquePointer) -> Bool {
+        var stmt: OpaquePointer?
+        let sql = "SELECT (SELECT COUNT(*) FROM apps) + (SELECT COUNT(*) FROM command_history) + (SELECT COUNT(*) FROM plan_cache);"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return false }
+        defer { sqlite3_finalize(stmt) }
+        return sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int64(stmt, 0) > 0
+    }
+
+    /// A consistent copy (WAL included) next to the database; the last two are kept.
+    private static func backup(db: OpaquePointer, path: String, from: Int32) {
+        let target = "\(path).bak-v\(from)"
+        try? FileManager.default.removeItem(atPath: target)
+        let quoted = target.replacingOccurrences(of: "'", with: "''")
+        if sqlite3_exec(db, "VACUUM INTO '\(quoted)';", nil, nil, nil) == SQLITE_OK {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target)
+        }
+        let dir = URL(fileURLWithPath: path).deletingLastPathComponent()
+        let base = URL(fileURLWithPath: path).lastPathComponent + ".bak-v"
+        let old = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+            .filter { $0.hasPrefix(base) }.sorted { (Int($0.dropFirst(base.count)) ?? 0) > (Int($1.dropFirst(base.count)) ?? 0) }
+        for name in old.dropFirst(2) { try? FileManager.default.removeItem(at: dir.appendingPathComponent(name)) }
+    }
+
+    /// The schema version the open database is at (tests, diagnostics).
+    public func currentSchemaVersion() -> Int32 {
+        guard let db else { return 0 }
+        return Self.userVersion(db)
+    }
+
+    /// «Очистить всю историю»: commands and remembered plans are deleted, and the file is compacted so the
+    /// deleted text does not linger in free pages. App list (no personal data) stays.
+    public func clearHistory() throws {
+        try exec("DELETE FROM command_history; DELETE FROM plan_cache;")
+        try? exec("PRAGMA wal_checkpoint(TRUNCATE);")
+        try? exec("VACUUM;")
     }
 
     deinit {
@@ -210,6 +289,8 @@ public actor SQLiteStore {
         }
         defer { sqlite3_finalize(stmt) }
 
+        // What the user dictated or typed for someone else is not kept; keys and tokens are masked (TracePrivacy).
+        let trace = TracePrivacy.masked(trace)
         bindText(stmt, index: 1, value: trace.id.uuidString)
         bindText(stmt, index: 2, value: trace.inputText)
         bindOptionalText(stmt, index: 3, value: trace.routeName)
