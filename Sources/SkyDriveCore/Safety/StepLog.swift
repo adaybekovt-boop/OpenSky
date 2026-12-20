@@ -24,7 +24,7 @@ public struct StepRecord: Codable, Sendable, Equatable {
     }
 
     static let contentKeys: Set<String> = ["text", "artifact", "body", "content", "message", "password", "subject", "token", "secret", "api_key"]
-    static let contentOps: Set<String> = ["msg.send", "msg.compose", "mail.compose", "keys.type", "text.paste", "clip.set", "notes.new"]
+    static let contentOps: Set<String> = ["msg.send", "msg.compose", "mail.compose", "keys.type", "text.paste", "clip.set", "notes.new", "ui.sticker"]
 
     /// Arguments as they may be written down.
     public static func sanitized(_ args: [String: String]) -> [String: String] {

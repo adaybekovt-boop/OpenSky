@@ -119,6 +119,7 @@ public final class OverlayController {
     private var hideWork: DispatchWorkItem?
     private let stopPanel = StopPanel()
     private let card = CardPanel()
+    private let stickers = StickerBoard()
     private var screenObserver: NSObjectProtocol?
     private var motionObserver: NSObjectProtocol?
     /// Bumped whenever pending completions must not fire any more: a new flight, a stop, a hide.
@@ -241,6 +242,10 @@ public final class OverlayController {
             scheduleHide(after: 0.7)
         case .overlaySuspended(let on):
             setSuspended(on)
+        case .sticker(let text, let near):
+            stickers.place(text, near: near)
+        case .stickersCleared:
+            stickers.clear()
         }
     }
 
@@ -307,6 +312,7 @@ public final class OverlayController {
     private func setSuspended(_ on: Bool) {
         suspended = on
         stopPanel.setSuspended(on)
+        stickers.setSuspended(on)
         for w in windows.values {
             if on { w.orderOut(nil) } else if visible { w.orderFrontRegardless() }
         }

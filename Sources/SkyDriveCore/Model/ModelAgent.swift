@@ -86,6 +86,14 @@ struct ToolMapper {
                 args["submit"] = "1"
             }
             return one(call, .op(OpCall("text.paste", args)), args["submit"] == "1" ? "Вставляю и отправляю" : "Вставляю текст", .interactive)
+        case "place_sticker":
+            guard let t = need("text") else { return fail("нет текста") }
+            var args = ["text": t]
+            if let r = need("ref") { args["ref"] = r }
+            if let n = need("name") { args["name"] = n }
+            return one(call, .op(OpCall("ui.sticker", args)), "Стикер", .interactive)
+        case "clear_stickers":
+            return one(call, .op(OpCall("ui.stickers_clear", [:])), "Убираю стикеры", .interactive)
         case "copy_text":
             var text = need("text")
             if let ref = need("artifact") {

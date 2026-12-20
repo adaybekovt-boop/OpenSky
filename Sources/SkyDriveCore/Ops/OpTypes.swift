@@ -91,6 +91,9 @@ public enum AgentEvent: Sendable, Equatable {
     case permissionNeeded(title: String, reason: String)
     /// The model has not answered for a while (true) or has started answering again (false).
     case connection(slow: Bool)
+    /// A note pinned next to `near` (global screen rect, origin top-left), or at the top of the screen.
+    case sticker(text: String, near: CGRect?)
+    case stickersCleared
 }
 
 /// Per-run switches. Tests use them to confine browser operations to a test window / backend.
@@ -175,7 +178,7 @@ public final class OpRegistry: Sendable {
     ]
 
     public static let standard = OpRegistry(handlers: [
-        AppOps(), AppMakeOps(), SystemOps(), LocalOps(), ClipboardOps(), FileOps(), ChromiumOps(), UIOps(), KeyOps(), PasteOps(), MediaOps(), PIMOps(), ScreenOps(),
+        AppOps(), AppMakeOps(), SystemOps(), LocalOps(), ClipboardOps(), FileOps(), ChromiumOps(), UIOps(), KeyOps(), PasteOps(), MediaOps(), PIMOps(), ScreenOps(), StickerOps(),
     ])
 
     public static var allKnownOps: Set<String> { standard.names.union(engineOps).union(["app.open", "app.hide", "url.open"]) }

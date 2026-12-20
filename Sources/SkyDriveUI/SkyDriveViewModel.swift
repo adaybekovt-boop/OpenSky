@@ -226,6 +226,8 @@ public final class SkyDriveViewModel: ObservableObject {
             interimTranscript = ""
             interimRoutePreview = ""
             if uiState == .listening { setState(.running) }
+            // A call goes on after the answer: only the mic button hangs up.
+            if voiceSessionActive { requestListening(continuous: false) }
             return
         }
         self.inputText = outcome.finalTranscript
@@ -425,7 +427,8 @@ public final class SkyDriveViewModel: ObservableObject {
     public func stopExecution() {
         currentRunTask?.cancel()
         currentRunTask = nil
-        stopListeningIfActive()
+        // «Стоп» ends the task, not the call: the microphone comes back for the next phrase.
+        if !voiceSessionActive { stopListeningIfActive() }
         if let runtime {
             Task { await runtime.stop() }   // engine and model request together
         }

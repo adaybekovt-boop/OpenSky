@@ -14,4 +14,5 @@ jobs:
       - name: Xcode
         run: sudo xcode-select -s /Applications/Xcode_27.2.app
       - name: Test
-        run: swift test -j 4
+        # Serial: several tests measure timing, and a shared runner stalls parallel ones.
+        run: swift test -j 4 --no-parallel

@@ -158,3 +158,50 @@ struct UpdateTests {
         #expect(try AppUpdater.pick(from: json, current: try #require(AppVersion("0.0.1"))) == nil)   // a release app skips alphas
     }
 }
+
+@Suite("What the user reads")
+struct UserMessageTests {
+    @Test("errors lose timings, element numbers, coordinates and op ids")
+    func clean() {
+        #expect(UserMessage.error("Нет активного приложения  [итого 812 мс = VAD 450 + ASR 80 + ост 12.3]") == "Нет активного приложения")
+        #expect(UserMessage.error("Не удалось выполнить действие: Эту прокрутку нельзя выполнить без вашей мыши. Прокрутите вручную.")
+                == "Эту прокрутку нельзя выполнить без вашей мыши. Прокрутите вручную.")
+        #expect(UserMessage.error("Элемент @12 (AXButton) не найден в точке (512, 300)") == "Элемент не найден в точке")
+        #expect(UserMessage.error("Команда не распознана локальным роутером: «Закрой все вкладки.» (этап Brain/ИИ отключён)")
+                == "Не понял «Закрой все вкладки.». Для таких команд нужен ключ Claude")
+        #expect(UserMessage.error("Нужно разрешение: Универсальный доступ (отправка нажатий клавиш)").hasPrefix("Нужен Универсальный доступ"))
+        #expect(UserMessage.error("Ошибка keys.click_at") == "Ошибка")
+        #expect(UserMessage.error(nil) == "Не получилось")
+    }
+}
+
+private final class EventLog: AgentEventSink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [AgentEvent] = []
+    func emit(_ event: AgentEvent) { lock.withLock { items.append(event) } }
+    var all: [AgentEvent] { lock.withLock { items } }
+}
+
+@Suite("Stickers")
+struct StickerTests {
+    @Test("a sticker lands next to the element named by ref or title, else at the top; it is never replayed")
+    func placement() async throws {
+        let snap = MockSnapshotEngine(elements: [
+            SnapshotElement(ref: 1, axRole: "AXStaticText", russianRole: "текст", title: "Погода: −12°", frame: CGRect(x: 100, y: 200, width: 120, height: 30)),
+        ])
+        let ax = AccessibilityHand(snapshotEngine: snap)
+        _ = try ax.captureActiveWindow(maxElements: 50)
+        let hands = HandSet(url: URLWorkspaceHand(), script: ScriptHand(), ax: ax)
+        let log = EventLog()
+        let ctx = ExecContext(catalog: AppCatalog(entries: []), hands: hands, events: log)
+        let ops = StickerOps()
+        _ = try await ops.perform(OpCall("ui.sticker", ["text": "Надень шапку", "ref": "@1"]), context: ctx)
+        _ = try await ops.perform(OpCall("ui.sticker", ["text": "Холодно", "name": "погода"]), context: ctx)
+        _ = try await ops.perform(OpCall("ui.sticker", ["text": "Просто заметка"]), context: ctx)
+        _ = try await ops.perform(OpCall("ui.stickers_clear", [:]), context: ctx)
+        let frame = CGRect(x: 100, y: 200, width: 120, height: 30)
+        #expect(log.all == [.sticker(text: "Надень шапку", near: frame), .sticker(text: "Холодно", near: frame),
+                            .sticker(text: "Просто заметка", near: nil), .stickersCleared])
+        #expect(PlanMemory.unkeepableOps.contains("ui.sticker"))
+    }
+}

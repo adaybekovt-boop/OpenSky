@@ -497,6 +497,9 @@ struct PillView: View {
         return "Готов к команде"
     }
 
+    /// A voice call: on from the mic button until the mic button, through every command and question.
+    private var inCall: Bool { viewModel.isListening || viewModel.voiceSessionActive }
+
     private var orbMood: AgentOrb.Mood {
         if viewModel.agentPhase == .awaitingConfirmation { return .waiting }
         if viewModel.uiState == .error { return .error }
@@ -536,8 +539,9 @@ struct PillView: View {
                     .foregroundStyle(.secondary)
                     .accessibilityLabel("Шаг \(viewModel.stepIndex + 1) из \(viewModel.stepTotal)")
             }
-            if busy {
+            if busy && !viewModel.voiceSessionActive {
                 // The orb already shows the work; the separate «Стоп» control stays visible throughout a run.
+                // In a call the mic button stays: it is how the call ends.
                 Color.clear.frame(width: 8, height: 40).accessibilityHidden(true)
             } else if canSubmit && !viewModel.isStartingVoice {
                 Button(action: { viewModel.executeCurrentInput() }) {
@@ -552,15 +556,15 @@ struct PillView: View {
                 .transition(.scale(scale: 0.6).combined(with: .opacity))
             } else {
                 Button(action: onMic) {
-                    Image(systemName: viewModel.isListening ? "mic.fill" : "mic")
+                    Image(systemName: inCall ? "mic.fill" : "mic")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(viewModel.isListening ? Color.white : Color.primary.opacity(0.85))
+                        .foregroundStyle(inCall ? Color.white : Color.primary.opacity(0.85))
                         .frame(width: 30, height: 30)
-                        .background(Circle().fill(viewModel.isListening ? Color.accentColor : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06)))
+                        .background(Circle().fill(inCall ? Color.accentColor : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06)))
                         .frame(width: 40, height: 40).contentShape(Circle())
                 }
                 .disabled(viewModel.isStartingVoice).buttonStyle(.plain)
-                .accessibilityLabel(viewModel.isListening ? "Остановить диктовку" : "Начать диктовку")
+                .accessibilityLabel(inCall ? "Завершить разговор" : "Начать разговор")
             }
         }
         .padding(.horizontal, 6)

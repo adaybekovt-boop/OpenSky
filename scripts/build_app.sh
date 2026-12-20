@@ -18,6 +18,8 @@ cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/SkyDrive"
 mkdir -p "$APP_DIR/Contents/Resources/commands"
 cp "$ROOT_DIR"/Commands/*.json "$APP_DIR/Contents/Resources/commands/"
 cp "$ROOT_DIR/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+mkdir -p "$APP_DIR/Contents/Resources/Sounds"
+cp "$ROOT_DIR"/Resources/Sounds/*.wav "$APP_DIR/Contents/Resources/Sounds/"
 
 # One version for the app, the release tag and the updater: VERSION (e.g. 0.0.1-alpha).
 VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"

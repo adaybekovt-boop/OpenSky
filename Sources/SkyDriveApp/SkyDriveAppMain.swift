@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SkyDriveCore
 import SkyDriveUI
 import SwiftUI
@@ -28,6 +29,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var commandItem: NSMenuItem?
     private var stopItem: NSMenuItem?
     private var spaceObserver: NSObjectProtocol?
+    private var callWatch: AnyCancellable?
+    private var soundedTrace: UUID?
+    private var soundsItem: NSMenuItem?
     private var activateObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -58,9 +62,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             guard let self else { return }
             self.refreshStatusIcon()
             if state == .listening { self.pill?.phaseChanged(.listening) }
-            if state == .error { self.overlay.showNote([String(self.viewModel.statusMessage.prefix(140))], seconds: 5) }
+            self.soundResult(state)
+            if state == .error {
+                let raw = self.viewModel.traces.first.flatMap { $0.status == .failed ? $0.errorMessage : nil } ?? self.viewModel.statusMessage
+                self.overlay.showNote([UserMessage.error(raw)], seconds: 5)
+            }
         }
         connectRuntime()
+        // A voice call has a beginning and an end you can hear.
+        callWatch = viewModel.$voiceSessionActive.removeDuplicates().dropFirst().sink { on in
+            MainActor.assumeIsolated { Sounds.play(on ? .callStart : .callEnd) }
+        }
 
         // Stop: the «Стоп» capsule, Esc Esc, and the menu all end the same run.
         overlay.onStop = { [weak self] in self?.viewModel.stopExecution() }
@@ -164,12 +176,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func questionResolved() {
         overlay.dismissQuestion()
-        viewModel.stopListeningIfActive()
+        // Only the one-off listening for the answer ends here; a call (voice session) keeps going.
+        if !viewModel.voiceSessionActive { viewModel.stopListeningIfActive() }
     }
 
     /// The input monitor (Esc Esc, pause on the user's own mouse and keys) lives only while the agent works.
     /// Input Monitoring is asked for the first time a run needs it.
+    /// Done or failed: once per command, for the newest trace.
+    private func soundResult(_ state: AgentUIState) {
+        guard state == .ready || state == .error, let t = viewModel.traces.first, t.id != soundedTrace,
+              Date().timeIntervalSince(t.startedAt) < 120 else { return }
+        soundedTrace = t.id
+        switch t.status {
+        case .succeeded: Sounds.play(.done)
+        case .failed: Sounds.play(.error)
+        default: break
+        }
+    }
+
     private func phaseChanged(_ phase: AgentPhase) {
+        let before = viewModel.agentPhase
+        if phase == .awaitingConfirmation, before != .awaitingConfirmation { Sounds.play(.question) }
+        if (phase == .thinking || phase == .acting), before == .idle || before == .listening { Sounds.play(.heard) }
         viewModel.agentPhase = phase
         if phase == .idle { viewModel.clearStep() }
         refreshStatusIcon()
@@ -212,12 +240,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         journal.target = self
         let settings = NSMenuItem(title: "Настройки…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
+        let sounds = NSMenuItem(title: "Звуки", action: #selector(toggleSounds), keyEquivalent: "")
+        sounds.target = self
+        soundsItem = sounds
         let setup = NSMenuItem(title: "Настройка доступа…", action: #selector(showSetup), keyEquivalent: "")
         setup.target = self
         let update = NSMenuItem(title: "Проверить обновления", action: #selector(checkUpdates), keyEquivalent: "")
         update.target = self
         let quit = NSMenuItem(title: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        [command, stop, .separator(), dry, rec, journal, setup, settings, update, .separator(), quit].forEach { menu.addItem($0) }
+        [command, stop, .separator(), dry, rec, sounds, journal, setup, settings, update, .separator(), quit].forEach { menu.addItem($0) }
         item.menu = menu
         statusItem = item
     }
@@ -229,6 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         stopItem?.isEnabled = viewModel.uiState == .running || viewModel.agentPhase != .idle
         dryRunItem?.state = UserDefaults.standard.bool(forKey: "skydrive.dryRun") ? .on : .off
         recordingItem?.state = RecordingVisibility.stored ? .on : .off
+        soundsItem?.state = Sounds.enabled ? .on : .off
     }
 
     private func statusSymbol(_ name: String) -> NSImage? {
@@ -309,6 +341,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let on = !RecordingVisibility.stored
         if let settingsModel { settingsModel.visibleInRecordings = on } else { RecordingVisibility.stored = on }
     }
+
+    @objc private func toggleSounds() { Sounds.enabled.toggle() }
 
     @objc private func toggleDryRun() {
         let on = !UserDefaults.standard.bool(forKey: "skydrive.dryRun")
