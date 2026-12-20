@@ -489,7 +489,7 @@ public final class ModelAgent: @unchecked Sendable {
             // found nothing or several equal matches.
             let onTrouble = tracked.filter { ModelTools.answersOnTrouble.contains($0.call.name) && $0.mapped.error == nil }
             if !needsAnswer, turn < maxTurns, !onTrouble.isEmpty {
-                let ids = Set(onTrouble.compactMap(\.mapped.resultStepID))
+                let ids = Set(onTrouble.compactMap { $0.mapped.resultStepID })
                 await withTaskCancellationHandler { await box.waitAll(ids) } onCancel: { box.releaseAll() }
                 if Task.isCancelled { break }
                 needsAnswer = onTrouble.contains { t in

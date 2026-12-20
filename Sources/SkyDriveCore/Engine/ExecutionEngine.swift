@@ -1081,7 +1081,8 @@ public actor ExecutionEngine {
                 continue
             }
         }
-        return front().map { .process($0.pid) } ?? .none
+        if let f = front() { return .process(f.pid) }
+        return .none
     }
 
     /// Every check a step can meet (its op, its click label), bound to the app it will act on.
