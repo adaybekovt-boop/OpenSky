@@ -64,6 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         overlay.onStop = { [weak self] in self?.viewModel.stopExecution() }
         stopMonitor.onDoubleEsc = { [weak self] in self?.viewModel.stopExecution() }
         overlay.onPhase = { [weak self] phase in self?.phaseChanged(phase) }
+        overlay.onStep = { [weak self] i, n, caption in self?.viewModel.showStep(index: i, total: n, caption: caption) }
+        overlay.onConnection = { [weak self] slow in self?.viewModel.connectionSlow = slow }
 
         // «Да» / «Нет»: the card, Return / Esc and the voice all answer the same question.
         overlay.onAnswer = { [weak self] yes in
@@ -81,7 +83,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func connectRuntime(headless: Bool = false) {
         viewModel.onRuntimeReady = { [weak self] rt in
             guard let self else { return }
-            if !headless { await rt.setEvents(self.overlay.sink) }
+            if !headless {
+                await rt.setEvents(self.overlay.sink)
+                let overlay = self.overlay
+                await rt.engine.setPresenter { rect, caption, click in await overlay.reach(rect, caption: caption, click: click) }
+            }
             await rt.engine.configure(activityGate: .some(self.stopMonitor.gate))
             self.connectBroker(rt)
         }
@@ -155,6 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     /// Input Monitoring is asked for the first time a run needs it.
     private func phaseChanged(_ phase: AgentPhase) {
         viewModel.agentPhase = phase
+        if phase == .idle { viewModel.clearStep() }
         refreshStatusIcon()
         pill?.phaseChanged(phase)
         switch phase {

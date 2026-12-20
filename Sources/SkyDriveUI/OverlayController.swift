@@ -148,6 +148,35 @@ public final class OverlayController {
     public nonisolated var sink: any AgentEventSink { OverlayEventSink(controller: self) }
 
     private var cursorEnabled: Bool { CursorSpeed.stored != .off }
+    /// Step i of n has started (the island shows what is being done).
+    public var onStep: ((Int, Int, String) -> Void)?
+    /// The model is slow to answer (true) or answering again (false).
+    public var onConnection: ((Bool) -> Void)?
+
+    /// The engine waits on this before a visible step: the pointer flies to `rect` (global, top-left origin),
+    /// «clicks» when asked, and the step runs once it has arrived. Never waits longer than 0.7 s.
+    public func reach(_ rect: CGRect, caption: String, click: Bool) async {
+        guard cursorEnabled, !suspended else { return }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        show()
+        current?.cursor.setThinking(false)
+        setCaption(caption)
+        CATransaction.commit()
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let ring = rect.width > 420 || rect.height > 120 ? CGRect(x: center.x - 18, y: center.y - 14, width: 36, height: 28) : rect
+        let once = ReachOnce()
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            once.resume = { c.resume() }
+            fly(to: center, ringRect: ring) { [weak self] in
+                if click, let self, let w = self.current {
+                    w.cursor.click()
+                    if let l = self.local(of: ring, in: w) { w.flashTarget(l) }
+                }
+                once.fire()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { MainActor.assumeIsolated { once.fire() } }
+        }
+    }
 
     // MARK: events
 
@@ -169,7 +198,10 @@ public final class OverlayController {
                 stopPanel.hide()
                 scheduleHide(after: 1.3)
             }
-        case .stepStarted(_, _, let caption, let target):
+        case .connection(let slow):
+            onConnection?(slow)
+        case .stepStarted(let index, let total, let caption, let target):
+            onStep?(index, total, caption)
             show()
             current?.cursor.setThinking(false)
             setCaption(caption)
@@ -413,6 +445,11 @@ public final class OverlayController {
         flipUp = up
         current?.cursor.setCaption(lastCaption, flipLeft: left, flipUp: up, scale: current?.backingScaleFactor)
     }
+}
+
+@MainActor private final class ReachOnce {
+    var resume: (() -> Void)?
+    func fire() { let r = resume; resume = nil; r?() }
 }
 
 /// Engine → overlay. Returns immediately; the work happens on the main queue in arrival order.

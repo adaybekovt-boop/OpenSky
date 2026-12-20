@@ -34,8 +34,8 @@ public struct CursorFlight: Sendable {
         self.to = to
         let dx = to.x - from.x, dy = to.y - from.y
         let distance = (dx * dx + dy * dy).squareRoot()
-        // Short hops are quick, long ones take a little longer, never more than ~0.75 s.
-        let base = min(0.62, 0.20 + distance / 2600)
+        // Quick, like a hand that knows where it goes: short hops ~0.15 s, across the screen at most 0.4 s.
+        let base = min(0.40, 0.14 + distance / 3800)
         let allowed = min(0.03, max(0.004, 8 / max(distance, 1)))
         let l = log(allowed)
         self.damping = -l / (Double.pi * Double.pi + l * l).squareRoot()

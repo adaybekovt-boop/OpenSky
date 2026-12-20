@@ -208,9 +208,20 @@ public final class ModelAgent: @unchecked Sendable {
             var stop: ModelStop = .other
             var usage = ModelUsage()
             var spoken = ""
+            // No first byte after 3.5 s: the island says the connection is slow, and clears it on the first event.
+            let slowWatch = Task { [events] in
+                try await Task.sleep(for: .seconds(3.5))
+                events?.emit(.connection(slow: true))
+            }
+            defer { slowWatch.cancel() }
             do {
                 for try await ev in provider.stream(request) {
-                    if !sawFirst { sawFirst = true; session.mark(.modelFirstEvent, detail: "turn \(turn)") }
+                    if !sawFirst {
+                        sawFirst = true
+                        session.mark(.modelFirstEvent, detail: "turn \(turn)")
+                        slowWatch.cancel()
+                        events?.emit(.connection(slow: false))
+                    }
                     switch ev {
                     case .textDelta(let t): spoken += t
                     case .opaque(let v): assistant.append(.opaque(v))
@@ -236,9 +247,11 @@ public final class ModelAgent: @unchecked Sendable {
                     }
                 }
             } catch is CancellationError {
+                slowWatch.cancel(); events?.emit(.connection(slow: false))
                 failure = CancellationError()
                 break turns
             } catch {
+                slowWatch.cancel(); events?.emit(.connection(slow: false))
                 failure = error
                 break turns
             }

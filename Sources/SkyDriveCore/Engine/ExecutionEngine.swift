@@ -116,6 +116,14 @@ public actor ExecutionEngine {
     public private(set) var stepLog: StepLog?
     public private(set) var lastPlan: ExecutionPlan?
     public var onModelSpeedChanged: (@Sendable (ModelSpeed) -> Void)?
+    /// Set by the app only: the agent pointer flies to each step before it runs («Показывать действия»).
+    public private(set) var presenter: StepPresenter?
+    public func setPresenter(_ p: StepPresenter?) { presenter = p }
+    /// Visible steps need a real screen: never in tests (interceptor), never in a dry run.
+    private var visibleActions: StepPresenter? {
+        guard let presenter, ShowActions.stored, !runOptions.dryRun, urlHand.interceptor == nil else { return nil }
+        return presenter
+    }
 
     private var activeTask: Task<ExecutionOutcome, Never>?
     private var activeSession: TraceSession?
@@ -612,6 +620,12 @@ public actor ExecutionEngine {
     }
 
     /// Where the cursor should fly for this step, when it is known before the step runs.
+    /// Steps that move the pointer themselves (the Dock or Spotlight path of «открой …»).
+    private static func selfPresenting(_ step: PlanStep) -> Bool {
+        if case .openApp = step.action { return true }
+        return false
+    }
+
     private func targetPoint(of step: PlanStep) -> CGPoint? {
         switch step.action {
         case .clickElementRef(let ref):
@@ -626,6 +640,11 @@ public actor ExecutionEngine {
         try await pauseWhileUserActive(session: session)
         session.mark(.stepStarted, detail: "\(index + 1)/\(total) \(step.description)")
         events?.emit(.stepStarted(index: index, total: total, caption: step.description, target: targetPoint(of: step)))
+        if let show = visibleActions, !Self.selfPresenting(step),
+           let (rect, click) = VisibleOpener.target(for: step, axFrame: { [axHand] in axHand.elementFrame(ref: $0) }) {
+            await show(rect, step.description, click)
+            try checkStop()
+        }
         let began = ContinuousClock.now
         func elapsedMs() -> Double {
             let d = began.duration(to: .now)
@@ -633,6 +652,11 @@ public actor ExecutionEngine {
         }
         do {
             let result = try await perform(step, planConfirmed: planConfirmed, session: session)
+            // More steps follow a page that is still loading: the next one would act on a blank tab.
+            if case .openURL = step.action, index + 1 < total, urlHand.interceptor == nil, !runOptions.dryRun {
+                await PageLoad.waitIfBrowser(script: scriptHand)
+                try checkStop()
+            }
             // The hand calls onFirstAction at dispatch. Completion is not a substitute.
             // A step reporting success alone does not imply a visible change.
             if let evidence = result.visualEvidence {
@@ -662,6 +686,10 @@ public actor ExecutionEngine {
 
         switch step.action {
         case .openApp(let app):
+            // Dock or Spotlight first, checked; anything that did not work falls back to a direct launch.
+            if let show = visibleActions,
+               let r = try await VisibleOpener.openApp(app, presenter: show, markFirst: { markFirst?() }) { return r }
+            try checkStop()
             return try await urlHand.openApp(app, activates: true, onFirstAction: markFirst)
 
         case .hideApp(let app):

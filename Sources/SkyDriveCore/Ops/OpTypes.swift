@@ -89,6 +89,8 @@ public enum AgentEvent: Sendable, Equatable {
     case overlaySuspended(Bool)
     /// A step cannot go on without a macOS permission: the card says which one and where to switch it on.
     case permissionNeeded(title: String, reason: String)
+    /// The model has not answered for a while (true) or has started answering again (false).
+    case connection(slow: Bool)
 }
 
 /// Per-run switches. Tests use them to confine browser operations to a test window / backend.

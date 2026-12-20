@@ -53,6 +53,17 @@ public final class SkyDriveViewModel: ObservableObject {
     @Published public private(set) var isStartingVoice = false
     /// Hands-free mode: on from the hotkey or the mic button until the user turns it off.
     @Published public private(set) var voiceSessionActive = false
+    /// What the agent is doing right now, for the island: «Открываю Safari», step 2 of 4.
+    @Published public var stepCaption: String?
+    @Published public var stepIndex = 0
+    @Published public var stepTotal = 0
+    /// The model has not answered for a few seconds.
+    @Published public var connectionSlow = false
+
+    public func showStep(index: Int, total: Int, caption: String) {
+        stepIndex = index; stepTotal = total; stepCaption = caption
+    }
+    public func clearStep() { stepCaption = nil; stepIndex = 0; stepTotal = 0; connectionSlow = false }
     private let makeRuntime: (@MainActor () async -> SkyDriveRuntime)?
     private var previousFrontApp: NSRunningApplication?
 

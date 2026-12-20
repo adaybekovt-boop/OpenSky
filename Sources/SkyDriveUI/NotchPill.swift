@@ -488,8 +488,8 @@ struct PillView: View {
 
     private var phaseLabel: String {
         if viewModel.agentPhase == .awaitingConfirmation { return "Нужно подтверждение" }
-        if viewModel.agentPhase == .thinking { return "Думаю" }
-        if viewModel.agentPhase == .acting || viewModel.uiState == .running { return "Выполняю" }
+        if viewModel.agentPhase == .thinking { return viewModel.connectionSlow ? "Слабое соединение" : "Думаю" }
+        if viewModel.agentPhase == .acting || viewModel.uiState == .running { return viewModel.stepCaption ?? "Выполняю" }
         if viewModel.isStartingVoice { return "Подготовка микрофона" }
         if viewModel.isListening { return "Слушаю" }
         if viewModel.uiState == .error { return "Не выполнено" }
@@ -499,7 +499,7 @@ struct PillView: View {
 
     private var stateGlyph: String {
         if viewModel.agentPhase == .awaitingConfirmation { return "hand.raised" }
-        if viewModel.agentPhase == .thinking { return "ellipsis" }
+        if viewModel.agentPhase == .thinking { return viewModel.connectionSlow ? "wifi.exclamationmark" : "ellipsis" }
         if busy { return "cursorarrow.motionlines" }
         if viewModel.isStartingVoice { return "circle.dotted" }
         if viewModel.isListening { return "waveform" }
@@ -512,7 +512,8 @@ struct PillView: View {
         HStack(spacing: 4) {
             Image(systemName: stateGlyph)
                 .font(.system(size: 19, weight: .medium))
-                .foregroundStyle(viewModel.uiState == .error ? Color(nsColor: .systemRed) : Color.accentColor)
+                .foregroundStyle(viewModel.uiState == .error ? Color(nsColor: .systemRed)
+                                 : (viewModel.connectionSlow && viewModel.agentPhase == .thinking ? Color(nsColor: .systemOrange) : Color.accentColor))
                 .symbolEffect(.variableColor.iterative.reversing, isActive: viewModel.isListening && !reducedMotion && !busy)
                 .frame(width: 40, height: 40)
                 .accessibilityLabel(phaseLabel)
@@ -532,6 +533,12 @@ struct PillView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
+            if busy && viewModel.stepTotal > 1 && viewModel.agentPhase == .acting {
+                Text("\(min(viewModel.stepIndex + 1, viewModel.stepTotal))/\(viewModel.stepTotal)")
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Шаг \(viewModel.stepIndex + 1) из \(viewModel.stepTotal)")
+            }
             if busy {
                 // Status only. The separate «Стоп» control remains visible throughout a run.
                 if reducedMotion || viewModel.agentPhase == .awaitingConfirmation {
