@@ -126,6 +126,13 @@ public actor SQLiteStore {
         try exec("DELETE FROM command_history; DELETE FROM plan_cache;")
         try? exec("PRAGMA wal_checkpoint(TRUNCATE);")
         try? exec("VACUUM;")
+        // The copies made before a migration hold the whole history as it was (unmasked): they go too.
+        guard path != ":memory:" else { return }
+        let dir = URL(fileURLWithPath: path).deletingLastPathComponent()
+        let base = URL(fileURLWithPath: path).lastPathComponent + ".bak-v"
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] where name.hasPrefix(base) {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
+        }
     }
 
     deinit {
