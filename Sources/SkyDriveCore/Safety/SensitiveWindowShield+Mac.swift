@@ -12,16 +12,17 @@ extension SensitiveWindowShield {
 
     /// Why the window in front must not be read or typed into, or nil. Cheap: one AX title read and the window list.
     public static func frontRefusal(_ front: FrontApp? = systemFrontApp()) -> String? {
-        var title: String?
-        if let pid = front?.pid, AXIsProcessTrusted() {
-            let app = AXUIElementCreateApplication(pid)
-            if let w = AXQuick.element(AXQuick.attr(app, kAXFocusedWindowAttribute as String)) {
-                title = AXQuick.string(w, kAXTitleAttribute as String)
-            }
-        }
-        if let r = reason(bundleID: front?.bundleID, appName: front?.name, windowTitle: title,
-                          extraBundles: storedBundles, extraTitles: storedTitles) { return r }
-        return systemDialog(in: onScreenOwners())
+        // The cheap checks first: the app itself and the window list. No IPC to the app for those.
+        if let r = reason(bundleID: front?.bundleID, appName: front?.name, extraBundles: storedBundles, extraTitles: storedTitles) { return r }
+        if let r = systemDialog(in: onScreenOwners()) { return r }
+        // The window title needs the app to answer: a busy or hung app gets a quarter of a second, never the
+        // system's default of several seconds (this runs on a shared thread, before every guarded step).
+        guard let pid = front?.pid, AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard let w = AXQuick.element(AXQuick.attr(app, kAXFocusedWindowAttribute as String)),
+              let title = AXQuick.string(w, kAXTitleAttribute as String) else { return nil }
+        return reason(bundleID: nil, appName: nil, windowTitle: title, extraTitles: storedTitles)
     }
 
     /// Names of the processes that own a window on screen now. Owner names need no Screen Recording permission.

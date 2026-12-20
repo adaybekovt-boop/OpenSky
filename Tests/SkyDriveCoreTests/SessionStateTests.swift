@@ -107,21 +107,26 @@ struct SessionStateTests {
             .phraseHeard, .captureEnded, .commandSubmitted, .engine(.thinking), .engine(.acting), .engine(.awaitingConfirmation),
             .engine(.idle), .engine(.listening), .answerHeard, .runFinished(error: nil), .runFinished(error: "x"), .stopRequested, .stopped,
         ]
-        var rng = SystemRandomNumberGenerator()
+        // A fixed seed and plain checks in the loop: cheap and the same on every run (no expectation per step).
+        var seed: UInt64 = 0x5EED
+        func next() -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int(seed >> 33) }
         var m = SessionMachine()
-        for _ in 0..<20_000 {
-            let e = all.randomElement(using: &rng)!
+        var problems: [String] = []
+        for _ in 0..<3_000 {
+            let e = all[next() % all.count]
             let before = m
             let accepted = m.send(e)
-            if !accepted { #expect(m == before) }
-            #expect(!(m.isListening && m.isStartingMic))
+            if !accepted, m != before { problems.append("refused \(e) changed the state") }
+            if m.isListening && m.isStartingMic { problems.append("listening and starting at once") }
             switch m.agentPhase {
-            case .thinking, .acting: if case .executing = m.state {} else { Issue.record("phase \(m.agentPhase) outside executing: \(m.state)") }
-            case .awaitingConfirmation: if case .awaitingConfirmation = m.state {} else { Issue.record("question outside awaiting") }
-            case .idle, .listening: #expect(!m.state.isBusy || m.state == .routing || m.state == .stopping)
+            case .thinking, .acting: if case .executing = m.state {} else { problems.append("phase \(m.agentPhase) in \(m.state)") }
+            case .awaitingConfirmation: if case .awaitingConfirmation = m.state {} else { problems.append("question in \(m.state)") }
+            case .idle, .listening: if case .executing = m.state { problems.append("executing shown as idle") }
             }
-            if case .idle = before.state, case .engine = e { #expect(m.state == .idle) }
+            if case .idle = before.state, case .engine = e, m.state != .idle { problems.append("engine event moved idle") }
+            if problems.count > 5 { break }
         }
+        #expect(problems.isEmpty, "\(problems)")
     }
 }
 

@@ -210,7 +210,7 @@ public enum SensitiveWindowShield {
     /// Window titles that mean a password prompt, whatever app shows it.
     public static let titleMarkers: [String] = [
         "введите пароль", "enter your password", "enter password", "пароль администратора", "administrator password",
-        "touch id", "разблокировать связку", "unlock keychain", "master password", "мастер-пароль",
+        "разблокировать связку", "unlock keychain", "master password", "мастер-пароль",
     ]
 
     /// Why this window is off limits, or nil.
