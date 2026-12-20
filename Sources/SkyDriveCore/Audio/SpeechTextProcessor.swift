@@ -35,6 +35,8 @@ public enum SpeechTextProcessor {
         "новое", "open", "launch", "hide", "click",
     ]
 
+    private static let conditionalWords: Set<String> = ["если", "когда", "пока", "потому", "боюсь", "вдруг", "чтобы", "ли", "если бы", "хотя"]
+
     /// Regex matching self-correction pivot phrases mid-utterance.
     /// Captures: (1) before pivot, (2) pivot marker, (3) after pivot.
     private static let correctionRegex: NSRegularExpression = {
@@ -65,6 +67,13 @@ public enum SpeechTextProcessor {
                 let marker = ns.substring(with: match.range(at: 2)).lowercased()
                 let after = ns.substring(with: match.range(at: 3)).trimmingCharacters(in: CharacterSet(charactersIn: " ,.…!?-"))
                 guard !before.isEmpty, !after.isEmpty else { break }
+                // «если интернета нет, перезагрузи мак» — «нет» here is part of a condition, not a correction.
+                let beforeWords = Set(FuzzyMatcher.normalize(before).split(separator: " ").map(String.init))
+                if !beforeWords.isDisjoint(with: conditionalWords) { break }
+                // «ой», «стой», «подожди» are corrections only when the speaker paused: a comma or a dash before them
+                // («включи песню ой мороз мороз» is a song).
+                let gap = ns.substring(with: NSRange(location: match.range(at: 1).upperBound, length: match.range(at: 2).location - match.range(at: 1).upperBound))
+                if ["ой", "стой", "стоп", "подожди"].contains(marker), !gap.contains(where: { ",.-…!?".contains($0) }) { break }
 
                 let normAfter = FuzzyMatcher.normalize(after)
                 if abortKeywords.contains(normAfter) || abortKeywords.contains(where: { normAfter.hasPrefix($0 + " ") }) {

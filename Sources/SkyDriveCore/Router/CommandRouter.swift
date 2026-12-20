@@ -50,14 +50,19 @@ public struct CommandRouter: Sendable {
         // 0b. The command library (data): known commands become a plan without any model call.
         if let lib = library {
             let whole = lib.match(trimmed, catalog: catalog)
-            // Two commands in one phrase: when the whole phrase is not a near-exact single command, try its parts.
-            if whole == nil || whole!.score < 0.97, let parts = lib.matchSequence(trimmed, catalog: catalog) {
-                let swallowed = whole.map { w in parts.contains { $0.command.id == w.command.id } && !parts.allSatisfy { $0.command.id == w.command.id } } ?? false
-                if whole == nil || whole!.score < CommandLibrary.confidentScore || swallowed {
-                    return lib.plan(forSequence: parts, inputText: rawInput, catalog: catalog)
+            // Two commands in one phrase: try its parts, and take them when the whole phrase is not a clean single command:
+            // nothing matched, or it swallowed the second command into its own free text.
+            if let parts = lib.matchSequence(trimmed, catalog: catalog), parts.allSatisfy({ !vetoed($0, normalized: normalized) }) {
+                var preferParts = whole == nil || whole!.score < CommandLibrary.confidentScore
+                if let w = whole, !preferParts {
+                    let sameAsWhole = parts.contains { $0.command.id == w.command.id }
+                    let allSame = parts.allSatisfy { $0.command.id == parts[0].command.id }
+                    preferParts = (sameAsWhole && !allSame && (w.score < 0.97 || CommandLibrary.eatsClause(w))) || (!sameAsWhole && CommandLibrary.eatsClause(w))
                 }
+                if preferParts { return lib.plan(forSequence: parts, inputText: rawInput, catalog: catalog) }
             }
             if let m = whole, m.score >= CommandLibrary.confidentScore {
+                if vetoed(m, normalized: normalized) { return nil }   // not sure enough: leave it to the model
                 return lib.plan(for: m, inputText: rawInput, catalog: catalog)
             }
         }
@@ -122,6 +127,59 @@ public struct CommandRouter: Sendable {
         return nil
     }
 
+    // MARK: - When a confident match is still not safe to run
+
+    private static let messengers = ["телеграм", "telegram", "слак", "slack", "вотсап", "whatsapp", "вацап", "дискорд", "discord", "вайбер", "viber", "сигнал", "signal", "инстаграм", "instagram", "фейсбук", "facebook"]
+    private static let hedges: Set<String> = [
+        "если", "только", "пока", "когда", "чтобы", "кроме", "сначала", "вместо", "лучше", "возможно", "или", "не", "нет", "ни", "без",
+        "никогда", "оставь", "боюсь", "вдруг", "наверное", "может",
+    ]
+    private static let notAMessage: Set<String> = [
+        "только", "если", "когда", "пока", "чтобы", "лучше", "сначала",
+    ]
+    private static let riskyIDs: Set<String> = [
+        "msg.send", "mail.to", "app.quit", "app.force_quit", "fs.trash_named", "fs.trash_selected", "ui.click_name", "keys.type",
+        "win.close", "win.close_all", "wifi.off", "br.tab.close", "br.tabs.close_all", "br.tabs.close_others", "br.tabs.close_word", "br.tabs.close_site",
+    ]
+
+    private static let namedTargetIDs: Set<String> = ["ui.click_name", "fs.trash_named", "br.tabs.close_word", "br.tabs.close_site"]
+
+    /// The literal words of a pattern source: «(закрой|оставь) [все ]вкладки (кроме|только) {text}» → закрой, оставь, все, …
+    static func patternWords(_ source: String) -> Set<String> {
+        Set(source.split(whereSeparator: { "()[]|{} ".contains($0) }).map { RuMorph.normalizeWord(String($0)) })
+    }
+
+    /// A confident match that must not run as understood: another channel, a condition, a schedule, a browser the op cannot drive.
+    /// These go to the model instead, which can ask.
+    private func vetoed(_ m: LibraryMatch, normalized: String) -> Bool {
+        let id = m.command.id
+        let isSend = id == "msg.send" || id == "mail.to"
+        // «напиши диме в телеграм…»: the command sends iMessage / mail, not Slack or Telegram.
+        if isSend, Self.messengers.contains(where: { normalized.contains($0) }) { return true }
+        // «отправь письмо клиенту только завтра утром»: the text slot holds a schedule or a condition, not the message.
+        if isSend, let text = m.bindings["text"]?.raw, let first = RuMorph.tokenize(text).first, Self.notAMessage.contains(first.norm) { return true }
+        // Conditions and doubts around a command that cannot be undone («если…», «только…», «я боюсь что… нет»).
+        let risky = Self.riskyIDs.contains(id) || id.hasPrefix("power.") || m.command.risk == "confirm"
+        if risky {
+            var outside = RuMorph.tokenize(normalized).map(\.norm)
+            for b in m.bindings.values {
+                for t in RuMorph.tokenize(b.raw).map(\.norm) { if let i = outside.firstIndex(of: t) { outside.remove(at: i) } }
+            }
+            // «закрой все вкладки кроме этой»: «кроме» is part of the command's own wording, not a doubt.
+            let own = Self.patternWords(m.pattern)
+            if outside.contains(where: { Self.hedges.contains($0) && !own.contains($0) }) { return true }
+        }
+        // The thing named in a name slot is a name, not a condition: «нажми оплатить заказ только если сумма меньше…».
+        if Self.namedTargetIDs.contains(id) {
+            let own = Self.patternWords(m.pattern)
+            for b in m.bindings.values where RuMorph.tokenize(b.raw).contains(where: { Self.hedges.contains($0.norm) && !own.contains($0.norm) }) { return true }
+        }
+        // Tab commands drive Chromium browsers only.
+        if m.command.steps.contains(where: { $0.op.hasPrefix("br.") }),
+           ["safari", "firefox", "файрфокс", "фаерфокс"].contains(where: { normalized.contains($0) }) { return true }
+        return false
+    }
+
     // MARK: - Safety intents
 
     private func matchSafetyIntent(raw: String, normalized: String, phase: SafetyPhase) -> ExecutionPlan? {
@@ -129,7 +187,11 @@ public struct CommandRouter: Sendable {
             "безвозвратно удал", "очисти корзин", "удали навсегда", "введи парол",
             "введи номер карт", "rm -rf", "форматируй диск",
         ]
-        if phase == .forbidden, forbiddenMarkers.contains(where: { normalized.contains($0) }) {
+        // Typing or sending a secret: «впиши номер карты», «напечатай мой пароль», «отправь пароль маме».
+        let secretIntent = normalized.range(
+            of: #"(напечата|впиш|впис|введи|ввест|вставь|набери|вбей|отправ|пошли|напиш).{0,50}(парол|пин ?код|cvv|cvc|номер[а-я]* карт|данн[а-я]* карт|реквизит)"#,
+            options: .regularExpression) != nil
+        if phase == .forbidden, secretIntent || forbiddenMarkers.contains(where: { normalized.contains($0) }) {
             return ExecutionPlan(
                 inputText: raw,
                 routeName: "safety.forbidden",

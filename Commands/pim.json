@@ -196,10 +196,11 @@
       "priority": -1,
       "slots": {
         "to": {
-          "type": "word"
+          "type": "person"
         },
         "text": {
-          "type": "text"
+          "type": "text",
+          "noDeictic": true
         }
       },
       "phrases": [
@@ -263,10 +264,11 @@
       "priority": -1,
       "slots": {
         "to": {
-          "type": "word"
+          "type": "person"
         },
         "text": {
-          "type": "text"
+          "type": "text",
+          "noDeictic": true
         }
       },
       "phrases": [

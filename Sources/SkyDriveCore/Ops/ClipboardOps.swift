@@ -31,11 +31,24 @@ struct ClipboardOps: OperationHandler {
             let r = try await ctx.hands.url.openURL(url, inApp: nil, activates: true, onFirstAction: nil)
             return HandActionResult(tier: .urlAndWorkspace, summary: "Открыто: \(url.absoluteString)", visibleConfirmed: r.visibleConfirmed)
         case "clip.search":
+            // «переведи его на русский»: copy what is selected first, wait until the pasteboard really changed.
+            if op.args["copy_selection"] == "1" {
+                let before = pb.changeCount
+                let src = CGEventSource(stateID: .combinedSessionState)
+                for down in [true, false] {
+                    guard let e = CGEvent(keyboardEventSource: src, virtualKey: 8, keyDown: down) else { continue }
+                    e.flags = .maskCommand
+                    SyntheticEvent.tag(e)
+                    e.post(tap: .cghidEventTap)
+                }
+                for _ in 0..<14 where pb.changeCount == before { try await Task.sleep(for: .milliseconds(50)) }
+                guard pb.changeCount != before else { throw HandError.actionFailed("Ничего не выделено") }
+            }
             let text = (pb.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { throw HandError.actionFailed("Буфер пуст") }
             let tpl = op.args["template"].flatMap { $0.isEmpty ? nil : $0 } ?? "https://www.google.com/search?q={q}"
             let q = CommandLibrary.percentEncode(String(text.prefix(300)))
-            guard let url = URL(string: tpl.replacingOccurrences(of: "{q}", with: q)) else { throw HandError.invalidURL(tpl) }
+            guard let url = URL(string: tpl.replacingOccurrences(of: "{q}", with: q).replacingOccurrences(of: "@Q@", with: q)) else { throw HandError.invalidURL(tpl) }
             let r = try await ctx.hands.url.openURL(url, inApp: nil, activates: true, onFirstAction: nil)
             return HandActionResult(tier: .urlAndWorkspace, summary: "Поиск: \(text.prefix(40))", visibleConfirmed: r.visibleConfirmed)
         default:

@@ -135,7 +135,15 @@ enum TypedTextGuard {
             return "Агент не вводит номера банковских карт"
         }
         if focusedElementIsSecure() { return "Агент не вводит текст в поле пароля" }
+        if mentionsSecret(text) { return "Агент не вводит пароли и данные карт" }
         return nil
+    }
+
+    /// «мой пароль от вайфая», «номер карты», «cvv»: the text is about a secret, so it is not typed.
+    static func mentionsSecret(_ text: String) -> Bool {
+        let l = text.lowercased()
+        return ["парол", "password", "passcode", "пин-код", "пин код", "пинкод", "cvv", "cvc", "номер карты", "номер карту", "номера карты", "card number", "секретный ключ", "api key", "api-ключ"]
+            .contains { l.contains($0) }
     }
 
     static func luhn(_ digits: String) -> Bool {

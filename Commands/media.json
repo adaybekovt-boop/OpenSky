@@ -55,7 +55,8 @@
         "(pause|stop|halt|turn off|switch off|shut off) [the|my|this] (music|song|track|playback|player|playing|tunes|audio)",
         "(pause|stop) (playing|playback|the playback|this song|this track)",
         "pause (it|this|that)",
-        "(can you|could you|would you|i want to|i wanna|lets|let's) (pause|stop|halt) [the|my|this] [music|song|track|playback|player]"
+        "(can you|could you|would you|i want to|i wanna|lets|let's) (pause|stop|halt) [the|my|this] [music|song|track|playback|player]",
+        "(останови|остановить|поставь на паузу|выключи) (видос|видео|музыку|плеер|песню|трек) [или музыку|или видос|или видео]"
       ],
       "steps": [
         {

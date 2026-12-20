@@ -75,13 +75,20 @@ public struct SlotResolver: Sendable {
             return appCandidates(spec: spec, toks: toks, start: start)
         case "browser":
             return browserCandidates(toks: toks, start: start)
+        case "webbrowser":
+            return browserCandidates(toks: toks, start: start, kind: "webbrowser")
+        case "person":
+            let t = toks[start]
+            guard Self.looksLikeRecipient(t) else { return [] }
+            return [SlotCandidate(length: 1, binding: SlotBinding(value: t.raw, display: t.raw, confidence: 0.9))]
         case "apps":
-            return appsCandidates(spec: spec, toks: toks, start: start)
+            return appsCandidates(spec: spec, utterance: utterance, toks: toks, start: start)
         case "site":
             return siteCandidates(spec: spec, toks: toks, start: start)
         case "url":
             return urlCandidates(toks: toks, start: start)
         case "query", "text":
+            if spec.noDeictic == true, Self.deicticStarts.contains(toks[start].norm) { return [] }
             // Greedy tail first; shorter spans let literals after the slot match.
             var out: [SlotCandidate] = []
             for len in stride(from: remaining, through: 1, by: -1) {
@@ -159,6 +166,32 @@ public struct SlotResolver: Sendable {
 
     // MARK: apps
 
+    /// Words that point at something instead of being the thing: «скопируй это», «запиши туда», «выделенный текст».
+    static let deicticStarts: Set<String> = [
+        "это", "этот", "эта", "эти", "эту", "этого", "его", "её", "ее", "ему", "им", "их", "туда", "сюда", "там", "тут",
+        "выделенный", "выделенное", "выделенную", "выделенного", "выбранный", "выбранное", "текущий", "текущее", "текущую",
+    ]
+
+    /// Not a person: things people write, send or make («напиши скрипт», «отправь отчёт», «пошли запрос»).
+    static let nonRecipients: Set<String> = [
+        "скрипт", "код", "текст", "статью", "песню", "книгу", "историю", "программу", "функцию", "идею", "заметку", "заметки", "письмо",
+        "сообщение", "смс", "файл", "отчёт", "отчет", "документ", "черновик", "запрос", "тестовый", "тестовое", "новое", "новый",
+        "короткое", "длинное", "быстро", "сейчас", "потом", "завтра", "сегодня", "вчера", "пожалуйста", "стих", "рассказ", "сказку",
+        "задачу", "команду", "ответ", "список", "резюме", "отзыв", "комментарий", "пост", "твит", "поздравление", "приглашение",
+        "скриншот", "скрин", "фото", "картинку", "ссылку", "привет", "всем", "никому", "тест", "message", "text", "code", "script",
+        "email", "mail", "file", "report", "document", "draft", "request", "this", "that", "it", "him", "her", "them", "everyone",
+    ]
+
+    /// A word that can be the addressee of a message: a name in the dative («Диме», «Марии», «Алексею», «клиенту»), or a Latin name.
+    static func looksLikeRecipient(_ t: Token) -> Bool {
+        let n = t.norm
+        guard n.count >= 2, !nonRecipients.contains(n), !emptyWords.contains(n) else { return false }
+        func cyr(_ c: Character) -> Bool { c.unicodeScalars.allSatisfy { (0x0400...0x04FF).contains($0.value) } }
+        if n.allSatisfy({ $0.isASCII }) { return n.allSatisfy(\.isLetter) }
+        guard n.allSatisfy(cyr) else { return false }
+        return ["у", "ю", "е", "и", "ам", "ям", "ой", "ей", "ому", "ему"].contains { n.hasSuffix($0) }
+    }
+
     static let emptyWords: Set<String> = ["мне", "меня", "мной", "его", "её", "ее", "их", "это", "этот", "эту", "этого", "там", "тут", "здесь", "себе", "нам", "обмена", "буфер", "буфера", "clipboard", "us", "me", "it", "this", "that", "there", "here"]
 
     private func appCandidates(spec: SlotSpec, toks: [Token], start: Int) -> [SlotCandidate] {
@@ -175,6 +208,7 @@ public struct SlotResolver: Sendable {
             }
             guard let m = found else { continue }
             if spec.kind == "chromium", !m.app.isChromium { continue }
+            if spec.kind == "webbrowser", !m.app.isWebBrowser { continue }
             out.append(SlotCandidate(length: len, binding: SlotBinding(
                 value: m.app.bundleID, display: m.app.displayName, confidence: m.score,
                 extras: ["name": m.app.englishName, "path": m.app.appURL.path]
@@ -183,8 +217,8 @@ public struct SlotResolver: Sendable {
         return out
     }
 
-    private func browserCandidates(toks: [Token], start: Int) -> [SlotCandidate] {
-        var out = appCandidates(spec: SlotSpec(type: "app", kind: "chromium"), toks: toks, start: start)
+    private func browserCandidates(toks: [Token], start: Int, kind: String = "chromium") -> [SlotCandidate] {
+        var out = appCandidates(spec: SlotSpec(type: "app", kind: kind), toks: toks, start: start)
         let word = toks[start].norm
         if ["браузер", "браузере", "браузера", "браузеру", "browser", "броузер", "броузере"].contains(word) {
             out.append(SlotCandidate(length: 1, binding: SlotBinding(value: "auto", display: "браузер", confidence: 0.9)))
@@ -192,7 +226,13 @@ public struct SlotResolver: Sendable {
         return out
     }
 
-    private func appsCandidates(spec: SlotSpec, toks: [Token], start: Int) -> [SlotCandidate] {
+    private func appsCandidates(spec: SlotSpec, utterance: Utterance, toks: [Token], start: Int) -> [SlotCandidate] {
+        let ns = utterance.text as NSString
+        func commaBefore(_ i: Int) -> Bool {
+            guard i > 0, i < utterance.words.count else { return false }
+            let a = utterance.words[i - 1].end, b = utterance.words[i].start
+            return b > a && ns.substring(with: NSRange(location: a, length: b - a)).contains(",")
+        }
         var ids: [String] = []
         var names: [String] = []
         var pos = start
@@ -209,7 +249,9 @@ public struct SlotResolver: Sendable {
             results.append(SlotCandidate(length: pos - start, binding: SlotBinding(
                 value: ids.joined(separator: ","), display: names.joined(separator: ", "), confidence: minConf
             )))
-            if pos < toks.count, separators.contains(toks[pos].norm) { pos += 1 } else { break }
+            if pos < toks.count, separators.contains(toks[pos].norm) { pos += 1 }
+            else if pos < toks.count, commaBefore(pos) { continue }     // «сафари, календарь, заметки»
+            else { break }
         }
         return results.reversed()
     }

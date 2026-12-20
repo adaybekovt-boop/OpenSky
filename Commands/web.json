@@ -45,7 +45,7 @@
           "type": "site"
         },
         "browser": {
-          "type": "browser"
+          "type": "webbrowser"
         }
       },
       "phrases": [
@@ -119,7 +119,7 @@
           "type": "url"
         },
         "browser": {
-          "type": "browser"
+          "type": "webbrowser"
         }
       },
       "phrases": [
@@ -198,7 +198,7 @@
           "type": "query"
         },
         "browser": {
-          "type": "browser"
+          "type": "webbrowser"
         }
       },
       "phrases": [
@@ -455,7 +455,8 @@
       "title": "Перевести текст",
       "slots": {
         "text": {
-          "type": "text"
+          "type": "text",
+          "noDeictic": true
         },
         "lang": {
           "type": "lang"

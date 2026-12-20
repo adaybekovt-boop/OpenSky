@@ -359,6 +359,42 @@
           "caption": "Предыдущее приложение"
         }
       ]
+    },
+    {
+      "id": "app.restart",
+      "category": "apps",
+      "title": "Перезапустить приложение",
+      "slots": {
+        "app": {
+          "type": "app"
+        }
+      },
+      "phrases": [
+        "(перезапусти|перезапустить|перезагрузи|перезагрузить|рестартни|relaunch|restart) [приложение |программу |прогу ]{app}",
+        "(перезапусти|перезапустить|рестартни) {app}"
+      ],
+      "steps": [
+        {
+          "id": "q",
+          "op": "app.quit",
+          "args": {
+            "app": "{app}"
+          },
+          "caption": "Закрыть {app.display}"
+        },
+        {
+          "id": "o",
+          "op": "app.open",
+          "args": {
+            "app": "{app}"
+          },
+          "after": [
+            "q"
+          ],
+          "caption": "Открыть {app.display}"
+        }
+      ],
+      "origin": "curated"
     }
   ]
 }

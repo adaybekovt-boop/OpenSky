@@ -8,6 +8,16 @@ extension CommandLibrary {
     static let leadingJoiners: Set<String> = ["и", "а", "потом", "затем", "then", "and", "ещё", "еще", "дальше", "далее", "also"]
     static let partScore = 0.9
 
+    /// True when the open free-text slot of a command swallowed a joiner («найди файл договор и открой заметки»).
+    static func eatsClause(_ m: LibraryMatch) -> Bool {
+        for (name, b) in m.bindings {
+            guard let t = m.command.slots?[name]?.type, t == "text" || t == "query" else { continue }
+            let words = RuMorph.tokenize(b.raw).map(\.norm)
+            if words.contains(where: { clauseJoiners.contains($0) }) || b.raw.contains(",") { return true }
+        }
+        return false
+    }
+
     /// Parts of a compound phrase, in order, or nil when the phrase is not one (or a part is not understood).
     public func matchSequence(_ text: String, catalog: AppCatalog, depth: Int = 0) -> [LibraryMatch]? {
         let u = Utterance(text)
@@ -32,15 +42,15 @@ extension CommandLibrary {
         guard !cuts.isEmpty else { return nil }
 
         var best: (parts: [LibraryMatch], floor: Double, total: Double)?
-        for cut in cuts.prefix(4) {
+        for cut in cuts.prefix(10) {
             guard cut.right < words.count else { continue }
             let leftText = u.rawSpan(0, cut.left)
             let rightText = u.rawSpan(cut.right, words.count)
-            guard let left = match(leftText, catalog: catalog), left.score >= Self.partScore else { continue }
+            guard let left = match(leftText, catalog: catalog), left.score >= Self.partScore, !Self.eatsClause(left) else { continue }
             var rightParts: [LibraryMatch]?
-            if let r = match(rightText, catalog: catalog), r.score >= Self.partScore { rightParts = [r] }
+            if let r = match(rightText, catalog: catalog), r.score >= Self.partScore, !Self.eatsClause(r) { rightParts = [r] }
             else if let more = matchSequence(rightText, catalog: catalog, depth: depth + 1) { rightParts = more }
-            else if let r = match(u.rawSpan(0, 1) + " " + rightText, catalog: catalog), r.score >= Self.partScore {
+            else if let r = match(u.rawSpan(0, 1) + " " + rightText, catalog: catalog), r.score >= Self.partScore, !Self.eatsClause(r) {
                 // «сделай звук потише и экран потемнее»: the second part borrows the first one's verb.
                 rightParts = [r]
             }

@@ -43,6 +43,13 @@ public struct AppEntry: Codable, Sendable, Equatable, Identifiable {
             || lower.contains("operasoftware")
     }
 
+    /// Any browser that opens a link: Chromium family, Safari, Firefox, DuckDuckGo, Orion.
+    public var isWebBrowser: Bool {
+        if isChromium { return true }
+        let lower = bundleID.lowercased()
+        return lower.contains("apple.safari") || lower.contains("org.mozilla.firefox") || lower.contains("duckduckgo") || lower.contains("kagi.orion")
+    }
+
     public var isElectron: Bool {
         let lower = bundleID.lowercased()
         if lower.contains("vscode") || lower.contains("discord") || lower.contains("slack")

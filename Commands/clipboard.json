@@ -36,7 +36,8 @@
       "priority": -1,
       "slots": {
         "text": {
-          "type": "text"
+          "type": "text",
+          "noDeictic": true
         }
       },
       "phrases": [
@@ -90,6 +91,59 @@
           "caption": "Очистить буфер"
         }
       ]
+    },
+    {
+      "id": "clip.translate",
+      "category": "clipboard",
+      "title": "Перевести то, что в буфере",
+      "slots": {
+        "lang": {
+          "type": "lang"
+        }
+      },
+      "phrases": [
+        "(переведи|перевести|переводи) [текст |то что |содержимое ](из|с) буфера [обмена] на {lang}",
+        "(переведи|перевести) (скопированное|скопированный текст|то что я скопировал|буфер|буфер обмена|содержимое буфера) на {lang}",
+        "(переведи|перевести) на {lang} [текст ](из буфера|из буфера обмена|скопированное)",
+        "translate [the ](clipboard|copied text|what i copied) (to|into) {lang}"
+      ],
+      "steps": [
+        {
+          "op": "clip.search",
+          "args": {
+            "template": "https://translate.google.com/?sl=auto&tl={lang}&text=@Q@&op=translate"
+          },
+          "caption": "Перевод буфера"
+        }
+      ],
+      "origin": "curated"
+    },
+    {
+      "id": "sel.translate",
+      "category": "clipboard",
+      "title": "Перевести выделенное",
+      "slots": {
+        "lang": {
+          "type": "lang"
+        }
+      },
+      "phrases": [
+        "(переведи|перевести|переводи) (его|её|ее|это|этот текст|выделенное|выделенный текст|выделенное слово|выделенную фразу) на {lang}",
+        "(переведи|перевести) на {lang} (выделенное|выделенный текст|это|его)",
+        "(скопируй|скопировать) (выделенный текст|выделенное|это) и (переведи|перевести) (его|её|ее|это) на {lang}",
+        "translate (the |this )?(selection|selected text|this) (to|into) {lang}"
+      ],
+      "steps": [
+        {
+          "op": "clip.search",
+          "args": {
+            "copy_selection": "1",
+            "template": "https://translate.google.com/?sl=auto&tl={lang}&text=@Q@&op=translate"
+          },
+          "caption": "Перевод выделенного"
+        }
+      ],
+      "origin": "curated"
     }
   ]
 }

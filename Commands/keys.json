@@ -905,6 +905,26 @@
           "caption": "Инструмент скриншотов"
         }
       ]
+    },
+    {
+      "id": "keys.switch_input",
+      "category": "keys",
+      "title": "Сменить раскладку",
+      "phrases": [
+        "(переключи|смени|поменяй|сменить|переключить|переключись на другую) (язык|раскладку) [ввода|клавиатуры]",
+        "(другая|следующая) раскладка",
+        "switch (keyboard )?(layout|language|input)"
+      ],
+      "steps": [
+        {
+          "op": "keys.press",
+          "args": {
+            "combo": "ctrl+space"
+          },
+          "caption": "Сменить раскладку"
+        }
+      ],
+      "origin": "curated"
     }
   ]
 }

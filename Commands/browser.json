@@ -536,7 +536,8 @@
         "(отмени|отменить|откати|откатить|undo) закрытие [последней |этой |только что ](вкладки|страницы|таба)",
         "(reopen|restore|bring back|open) [the |that ][last |just ]closed (tab|page)",
         "(reopen|restore|bring back|recover) [the ](last|previous|closed) tab",
-        "undo [the ](close|closing) [of ][the |that |last ]tab"
+        "undo [the ](close|closing) [of ][the |that |last ]tab",
+        "(верни|вернуть|восстанови|открой) (её|ее|вкладку|закрытую вкладку|закрытую) [обратно|назад]"
       ],
       "steps": [
         {

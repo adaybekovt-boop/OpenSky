@@ -97,6 +97,7 @@ struct UIOps: OperationHandler {
     func tier(of op: OpCall) -> HandTier { .accessibility }
 
     func preflight(_ op: OpCall, context ctx: ExecContext) async throws -> OpPreflight {
+        if op.name == "menu.click", let item = op.args["item"], let req = RiskTable.clickRequest(label: item) { return .confirm(req) }
         if op.name == "win.close_all" {
             return .confirm(ConfirmationRequest(action: "Закрыть все окна приложения", recipient: Self.targetApp(op, ctx)?.localizedName))
         }

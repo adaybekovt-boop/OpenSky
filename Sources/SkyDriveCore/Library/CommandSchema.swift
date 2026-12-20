@@ -13,14 +13,17 @@ public struct SlotSpec: Codable, Sendable, Equatable {
     public var `default`: String?
     /// For `app`: restrict to a kind ("chromium", "any").
     public var kind: String?
+    /// For `text`: refuse a value that starts with «это / его / туда / выделенное…» (a pointer to something, not the text itself).
+    public var noDeictic: Bool?
 
-    public init(type: String, min: Int? = nil, max: Int? = nil, values: [String: [String]]? = nil, default: String? = nil, kind: String? = nil) {
+    public init(type: String, min: Int? = nil, max: Int? = nil, values: [String: [String]]? = nil, default: String? = nil, kind: String? = nil, noDeictic: Bool? = nil) {
         self.type = type
         self.min = min
         self.max = max
         self.values = values
         self.default = `default`
         self.kind = kind
+        self.noDeictic = noDeictic
     }
 }
 

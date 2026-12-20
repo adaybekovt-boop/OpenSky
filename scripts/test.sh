@@ -3,4 +3,4 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PLUGINS="/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing"
-exec swift test -Xswiftc -plugin-path -Xswiftc "$PLUGINS" "$@"
+exec swift test --no-parallel -Xswiftc -plugin-path -Xswiftc "$PLUGINS" "$@"

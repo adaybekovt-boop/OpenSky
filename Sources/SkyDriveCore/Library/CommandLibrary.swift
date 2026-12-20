@@ -176,7 +176,7 @@ public final class CommandLibrary: Sendable {
         if typos {
             func near(_ keys: Dictionary<String, [Int]>.Keys, _ w: String, into out: inout Set<Int>, _ dict: [String: [Int]]) {
                 guard w.count >= 5 else { return }
-                for key in keys where key.count >= 5 && abs(key.count - w.count) <= 1 && key.first == w.first {
+                for key in keys where key.count >= 5 && abs(key.count - w.count) <= 1 && RuMorph.sameInitial(key.first, w.first) {
                     if FuzzyMatcher.damerauLevenshtein(Array(key), Array(w)) <= 1, let l = dict[key] { out.formUnion(l) }
                 }
             }
@@ -292,7 +292,24 @@ public final class CommandLibrary: Sendable {
 
     private static let politeWords: Set<String> = ["пожалуйста", "плиз", "please", "пжлст", "пожалуйсто"]
 
+    /// Words that carry no command and only pad speech: «выруби вообще весь звук», «ну короче включи там тёмную тему».
+    private static let chatter: Set<String> = ["вообще", "ваще", "просто", "типа", "типо", "короче", "блин", "прям", "ну", "вот", "значит", "кстати", "там", "тогда"]
+
     public func match(_ text: String, catalog: AppCatalog) -> LibraryMatch? {
+        let first = matchOnce(text, catalog: catalog)
+        if let f = first, f.score >= Self.confidentScore { return first }
+        // Second chance: the same phrase without the padding words.
+        let parts = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let kept = parts.enumerated().filter { i, w in i == 0 || !Self.chatter.contains(RuMorph.normalizeWord(w.trimmingCharacters(in: CharacterSet(charactersIn: ",.!?…")))) }.map(\.element)
+        if kept.count != parts.count, kept.count >= 2, let second = matchOnce(kept.joined(separator: " "), catalog: catalog),
+           second.score > (first?.score ?? 0) {
+            return LibraryMatch(command: second.command, bindings: second.bindings, score: second.score - 0.01, literalCount: second.literalCount,
+                                pattern: second.pattern, runnerUps: second.runnerUps)
+        }
+        return first
+    }
+
+    private func matchOnce(_ text: String, catalog: AppCatalog) -> LibraryMatch? {
         var u = Utterance(text)
         // «закрой, пожалуйста, вкладку»: a polite word in the middle is dropped too.
         if u.words.count > 2, u.words[1..<(u.words.count - 1)].contains(where: { Self.politeWords.contains($0.token.norm) }) {
@@ -330,6 +347,17 @@ public final class CommandLibrary: Sendable {
     private static let unsafeToDrop: Set<String> = [
         "не", "нет", "ни", "нельзя", "никогда", "без", "кроме", "not", "no", "never", "dont", "don't", "without", "cant", "can't", "stop",
         "как", "почему", "зачем", "why", "how", "если", "if", "когда", "when", "ли",
+        // another target or a condition: «на айфоне выключи вайфай», «вкладку с отчётом оставь», «только завтра»
+        "оставь", "оставить", "трогай", "только", "пока", "сначала", "айфоне", "айфон", "iphone", "айпаде", "ipad", "телефоне", "часах",
+        "телевизоре", "колонке", "наушниках", "удалённо", "удаленно",
+        // where something goes matters: «терминал открой справа»
+        "справа", "слева", "сверху", "снизу",
+    ]
+
+    /// A kept span must not end on a word that needs its continuation: «закрой рекламный баннер, а» + «вкладку…».
+    private static let danglingEnd: Set<String> = [
+        "и", "а", "но", "или", "да", "с", "со", "в", "во", "на", "по", "к", "ко", "у", "о", "об", "от", "до", "из", "за", "для", "про",
+        "без", "под", "над", "при", "чтобы", "что", "потом", "затем", "then", "and",
     ]
 
     /// When the whole phrase matches nothing: look for the command inside it. Clauses first («закрой заметки, я закончил»),
@@ -337,10 +365,31 @@ public final class CommandLibrary: Sendable {
     /// Every dropped word costs a little confidence, and nothing that could flip the meaning is ever dropped.
     /// True when the words thrown away hide a second command: «открой календарь и создай событие» must not run as just «открой календарь».
     private func droppedSecondCommand(_ words: [Utterance.Located], from: Int, to: Int, checkLeading: Bool) -> Bool {
-        func isVerb(_ w: Utterance.Located) -> Bool { w.token.norm.count >= 5 && firstIndex[w.token.norm] != nil }
-        if checkLeading, from > 0, words[0..<from].contains(where: isVerb) { return true }
+        // A word that opens a command and looks like a command: «закрой», «покажи», «open»; not «громко», «потише», «пауза».
+        func isVerb(_ w: Utterance.Located) -> Bool {
+            let n = w.token.norm
+            guard n.count >= 5, firstIndex[n] != nil else { return false }
+            if n.unicodeScalars.allSatisfy({ $0.isASCII }) { return true }
+            return n.hasSuffix("йте") || n.hasSuffix("ите") || "йиь".contains(n.last!)
+        }
+        // An imperative the library does not know («распакуй», «перемести», «раздай»): thrown away, it would run a different command.
+        let notCommands: Set<String> = ["смотри", "слушай", "извини", "прости", "давайте", "послушай", "подожди", "знаешь", "представь", "учти", "пойми", "поверь"]
+        func unknownImperative(_ w: Utterance.Located) -> Bool {
+            let n = w.token.norm
+            guard n.count >= 6, !notCommands.contains(n), !Self.leadingFillers.contains(n), !Self.politeWords.contains(n),
+                  n.unicodeScalars.allSatisfy({ (0x0400...0x04FF).contains($0.value) }) else { return false }
+            return n.hasSuffix("йте") || n.hasSuffix("ите") || n.hasSuffix("й")
+        }
+        if checkLeading, from > 0, words[0..<from].contains(where: { isVerb($0) || unknownImperative($0) }) { return true }
         guard to < words.count else { return false }
         let tail = Array(words[to...])
+        // A command word within the first few words of what was thrown away: «закрой заметки сохрани документ»,
+        // «окно влево, а терминал открой справа». «мне надо посмотреть видео» is only an intention, not a second command.
+        let intentions: Set<String> = ["надо", "нужно", "хочу", "хочется", "чтобы", "можно", "могу", "хотел", "хотела", "буду", "будем", "пока", "пытаюсь", "собираюсь", "ли"]
+        for (j, w) in tail.prefix(4).enumerated() where isVerb(w) || unknownImperative(w) {
+            if tail[0..<j].contains(where: { intentions.contains($0.token.norm) }) { continue }
+            return true
+        }
         for k in 0..<(tail.count - 1) where Self.leadingJoiners.contains(tail[k].token.norm) && isVerb(tail[k + 1]) { return true }
         return false
     }
@@ -348,7 +397,7 @@ public final class CommandLibrary: Sendable {
     private func coreMatch(text: String, words: [Utterance.Located], resolver: SlotResolver) -> LibraryMatch? {
         guard words.count >= 2, words.count <= 24 else { return nil }
         let ns = text as NSString
-        func attempt(_ from: Int, _ to: Int, checkLeading: Bool = false) -> LibraryMatch? {
+        func attempt(_ from: Int, _ to: Int, checkLeading: Bool = false, maxPenalty: Double = .infinity) -> LibraryMatch? {
             let kept = to - from
             guard kept >= 1 else { return nil }
             let dropped = words.count - kept
@@ -357,13 +406,14 @@ public final class CommandLibrary: Sendable {
                 if Self.unsafeToDrop.contains(words[i].token.norm) { return nil }
             }
             if droppedSecondCommand(words, from: from, to: to, checkLeading: checkLeading) { return nil }
+            if to < words.count, Self.danglingEnd.contains(words[to - 1].token.norm) { return nil }
             let sub = ns.substring(with: NSRange(location: words[from].start, length: words[to - 1].end - words[from].start))
             let u = Utterance(sub)
             guard !u.tokens.isEmpty else { return nil }
             guard var m = tryPatterns(candidateSet(u.tokens, typos: false), u: u, resolver: resolver) else { return nil }
             // A one-word core only counts for commands whose pattern is that single word (no slots to guess).
             if kept == 1 && !m.bindings.isEmpty { return nil }
-            let penalty = 0.03 * Double(dropped)
+            let penalty = min(0.03 * Double(dropped), maxPenalty)
             m = LibraryMatch(command: m.command, bindings: m.bindings, score: m.score - penalty, literalCount: m.literalCount,
                              pattern: m.pattern, runnerUps: m.runnerUps)
             return m.score >= Self.confidentScore ? m : nil
@@ -379,7 +429,7 @@ public final class CommandLibrary: Sendable {
         }
         boundaries.append(words.count)
         if boundaries.count > 2 {
-            for k in 0..<(boundaries.count - 1) { consider(attempt(boundaries[k], boundaries[k + 1])) }
+            for k in 0..<(boundaries.count - 1) { consider(attempt(boundaries[k], boundaries[k + 1], checkLeading: true)) }
         }
         if best != nil { return best }
 
@@ -395,6 +445,20 @@ public final class CommandLibrary: Sendable {
             if let m = attempt(from, to, checkLeading: true) {
                 consider(m)
                 bestDropped = min(bestDropped, a + b)
+            }
+        }
+        if best != nil { return best }
+
+        // 3) a long run-up: «глаза устали от белого фона, переключи на тёмное оформление». Start at a word that opens a command
+        // (leftmost first); a command word before it, or anything that could flip the meaning, still stops the extraction.
+        if words.count > 5 {
+            for i in 4..<min(words.count, 12) where firstIndex[words[i].token.norm] != nil || firstIndex[words[i].token.stem] != nil {
+                for b in 0...3 {
+                    let to = words.count - b
+                    guard to - i >= 2 else { continue }
+                    consider(attempt(i, to, checkLeading: true, maxPenalty: 0.12))
+                }
+                if best != nil { break }
             }
         }
         return best
@@ -673,7 +737,7 @@ public final class CommandLibrary: Sendable {
         case "apps": return .finite(catalog.entries.count * catalog.entries.count)
         case "site": return .finite(spec.kind == "search" ? tables.sites.filter { $0.search != nil }.count : tables.sites.count)
         case "url": return .open
-        case "query", "text", "expr", "word": return .open
+        case "query", "text", "expr", "word", "person": return .open
         case "number": return .finite((spec.max ?? 1000) - (spec.min ?? 0) + 1)
         case "percent": return .finite((spec.max ?? 100) - (spec.min ?? 0) + 1)
         case "duration": return .finite(60 * 24)

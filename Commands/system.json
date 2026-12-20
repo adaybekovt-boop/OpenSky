@@ -252,7 +252,9 @@
         "mute [the] [sound|audio|volume|speakers|mac|computer|macbook|laptop|system|it]",
         "(turn off|switch off|kill|shut off|disable) [the] (sound|volume|audio|speakers)",
         "(sound|audio|volume|speakers) (off|muted|mute)",
-        "(silence|silent mode|quiet mode|no sound|mute mode)"
+        "(silence|silent mode|quiet mode|no sound|mute mode)",
+        "(выруби|вырубай|вырубить|заглуши) весь звук [на маке|на компе|на ноуте]",
+        "(выруби|вырубай|вырубить) звук"
       ],
       "steps": [
         {
@@ -823,7 +825,8 @@
         "(заблокируй|залочь|заблокируй экран|заблокируй мак|заблокируй компьютер) (я отойду|я ухожу|ухожу|отойду|пока меня нет|пока я отойду|пока я ухожу)",
         "(lock|secure|lock up) [the|my] (screen|mac|computer|macbook|laptop|system|session|display|it)",
         "(lock|screen lock|display lock|lock screen|lock it)",
-        "(i'm stepping away|i am stepping away|stepping away|be right back|i'll be right back)"
+        "(i'm stepping away|i am stepping away|stepping away|be right back|i'll be right back)",
+        "(залочь|залочить|запри|заблочь) [мак|комп|компьютер|ноут|ноутбук|его|экран]"
       ],
       "steps": [
         {
@@ -855,7 +858,9 @@
         "(put|send|set|switch|move|bring|lay) [the|my] (mac|computer|macbook|laptop|system|it) (to sleep|into sleep|to sleep mode|into sleep mode|in sleep mode)",
         "(sleep|suspend|hibernate) [the|my] (mac|computer|macbook|laptop|system)",
         "(go to|enter|activate|switch to|start) sleep [mode]",
-        "(sleep|sleep mode|sleep now|go to sleep|nap)"
+        "(sleep|sleep mode|sleep now|go to sleep|nap)",
+        "(закинь|переведи|отправь|поставь) (комп|мак|компьютер|ноут|ноутбук|макбук) в (спящий режим|сон)",
+        "(усыпи|усыпить) (комп|мак|компьютер|ноут|ноутбук|макбук)"
       ],
       "steps": [
         {
@@ -1255,7 +1260,9 @@
         "(what's|what is|whats|what s) [my|the] (battery|battery level|battery percentage|battery status|battery life|charge|charge level|charge status)",
         "(check|show|tell me|give me|get) [the|my] (battery|battery level|battery status|battery percentage|charge)",
         "(is|how is) (my|the) (battery|mac|macbook|laptop) (charging|charged|low|dead|full)",
-        "how (charged|full|low) is (my|the) (battery|mac|macbook|laptop)"
+        "how (charged|full|low) is (my|the) (battery|mac|macbook|laptop)",
+        "(глянь|покажи|скажи|узнай|посмотри) сколько [там ][у меня ]процентов [зарядки|заряда|батареи|батарейки] [осталось]",
+        "сколько процентов (зарядки|заряда|батареи|батарейки) [осталось]"
       ],
       "steps": [
         {
@@ -1556,6 +1563,72 @@
           "caption": "Системные настройки"
         }
       ]
+    },
+    {
+      "id": "screenshot.area_clipboard",
+      "category": "system",
+      "title": "Скриншот области в буфер",
+      "priority": 2,
+      "phrases": [
+        "(сделай|сними|сфоткай|сфотографируй|заскринь) (скриншот|скрин|снимок) (области|части экрана|выбранной области|выделенной области|выбранной части|выделенной части) (в буфер|в буфер обмена|в клипборд)",
+        "(сфоткай|сфотографируй|заскринь|сними) (выбранную|выделенную|нужную) (область|часть) [экрана] (в буфер|в буфер обмена|в клипборд)",
+        "(скопируй|скопировать) (область|часть) экрана [в буфер|в буфер обмена]",
+        "(скриншот|скрин) (области|части экрана) в буфер [обмена]",
+        "(screenshot|capture|snip) [an |the ](area|selection|region) to [the ]clipboard"
+      ],
+      "steps": [
+        {
+          "op": "screenshot.take",
+          "args": {
+            "mode": "area_clipboard"
+          },
+          "caption": "Область в буфер"
+        }
+      ],
+      "origin": "curated"
+    },
+    {
+      "id": "info.activity_monitor",
+      "category": "system",
+      "title": "Что грузит компьютер",
+      "phrases": [
+        "(какой|какие|что) (процесс|процессы|приложение|приложения|программа|программы) [сейчас ][так ][сильно ](грузит|грузят|греет|греют|жрёт|жрет|жрут|тормозит|тормозят) [процессор|макбук|комп|компьютер|мак|систему|память]",
+        "(покажи|открой) (какие|что) (приложения|процессы|программы) (грузят|жрут|тормозят) (процессор|компьютер|мак|систему|память)",
+        "(что|кто) (грузит|жрёт|жрет|греет) (процессор|комп|компьютер|мак|макбук|систему|память)",
+        "(мониторинг системы|монитор системы|диспетчер задач)"
+      ],
+      "steps": [
+        {
+          "op": "app.open",
+          "args": {
+            "app": "com.apple.ActivityMonitor"
+          },
+          "caption": "Мониторинг системы"
+        }
+      ],
+      "origin": "curated"
+    },
+    {
+      "id": "web.speedtest",
+      "category": "web",
+      "title": "Скорость интернета",
+      "phrases": [
+        "(проверь|измерь|замерь|узнай) скорость (интернета|сети|инета|соединения)",
+        "(какая|сколько) скорость (интернета|сети|инета)",
+        "speed test",
+        "(тест|замер) скорости (интернета|сети)"
+      ],
+      "steps": [
+        {
+          "op": "url.open",
+          "args": {
+            "url": "https://fast.com",
+            "app": ""
+          },
+          "caption": "Скорость интернета"
+        }
+      ],
+      "origin": "curated"
     }
   ]
 }

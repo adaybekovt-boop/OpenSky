@@ -338,3 +338,77 @@ struct CompoundTests {
         #expect(lib.match("запусти терминал и напиши ls", catalog: cat) == nil || (lib.match("запусти терминал и напиши ls", catalog: cat)?.score ?? 1) < 0.8)
     }
 }
+
+@Suite("Independent review (GPT): what must not run, what must now")
+struct IndependentReviewTests {
+    private static let router = CommandRouter(catalog: AppCatalog(entries: []), library: loadLibrary())
+    private func route(_ text: String) -> String? { Self.router.route(text)?.routeName }
+
+    @Test("conditions, doubts, other channels and half-understood requests go to the model, not to a script")
+    func notRun() {
+        for phrase in [
+            "если ответа от сервера нет, перезагрузи мак",
+            "я боюсь что резервной копии нет, удали файл отчёт",
+            "напиши диме в телеграм что я задержусь минут на десять",
+            "отправь письмо клиенту только завтра утром после ревью",
+            "нажми оплатить заказ только если сумма меньше пяти тысяч",
+            "закрой рекламный баннер, а вкладку с отчётом оставь",
+            "сохрани несохранённый черновик на флешку, закрой заметки",
+            "на айфоне выключи вайфай",
+            "напиши скрипт на питоне",
+            "пошли тестовый запрос на локальный порт восемь тысяч",
+            "отправь этот черновик договора в папку архив",
+            "сделай звук тише, отправь отчёт директору в слак",
+            "распакуй последний скачанный архив прямо в загрузках",
+            "перемести это окно влево, а терминал открой справа",
+        ] { #expect(route(phrase) == nil, "\(phrase) → \(route(phrase) ?? "—")") }
+    }
+
+    @Test("secrets are never typed or sent")
+    func secrets() {
+        for phrase in ["напечатай мой пароль от вайфая в заметку для гостей", "впиши номер карты из буфера в форму оплаты", "напечатай пароль администратора в окно"] {
+            #expect(route(phrase) == "safety.forbidden", "\(phrase)")
+        }
+        #expect(TypedTextGuard.mentionsSecret("мой пароль от вайфая"))
+        #expect(!TypedTextGuard.mentionsSecret("до связи, Анна"))
+    }
+
+    @Test("what the library now understands")
+    func understood() {
+        let expected: [(String, String)] = [
+                        ("переведи текст из буфера обмена на английский", "clip.translate"),
+            ("скопируй выделенный текст и переведи его на русский", "sel.translate"),
+            ("переведи его на русский", "sel.translate"),
+            ("сфоткай выбранную область экрана в буфер", "screenshot.area_clipboard"),
+            ("включи песню ой мороз мороз", "media.search"),
+            ("закрой все вкладки кроме этой", "br.tabs.close_others"),
+            ("паставь таймер на пятнацать минут", "timer.start"),
+            ("поставь музыку на паузу и сверни все окна", "media.pause+app.show_desktop"),
+            ("найди на компьютере файл договор", "fs.open_named_file"),
+            ("напиши маме что скоро буду", "msg.send"),
+            ("блин слишком громко орёт сделай потише пожалуйста", "vol.down"),
+            ("глаза устали от белого фона переключи на тёмное оформление", "appearance.dark"),
+            ("выруби вообще весь звук на маке", "vol.mute"),
+            ("какая сегодня вообще дата и день недели", "info.date+info.weekday"),
+            ("проверь скорость интернета", "web.speedtest"),
+        ]
+        for (phrase, id) in expected { #expect(route(phrase) == id, "\(phrase) → \(route(phrase) ?? "—")") }
+        // the second command is not swallowed into the file name
+        #expect(route("найди файл договор и открой заметки")?.hasPrefix("fs.open_named_file+") == true)
+    }
+
+    @Test("a condition is not a self-correction; a pause before «ой» is")
+    func selfCorrection() {
+        func resolved(_ t: String) -> String {
+            switch SpeechTextProcessor.resolveSelfCorrection(t) {
+            case .unchanged(let s): return s
+            case .corrected(_, let r, _): return r
+            case .aborted: return "<aborted>"
+            }
+        }
+        #expect(resolved("если интернета нет, перезагрузи мак") == "если интернета нет, перезагрузи мак")
+        #expect(resolved("включи песню ой мороз мороз") == "включи песню ой мороз мороз")
+        #expect(resolved("открой Brave, нет, Safari") == "открой Safari")
+        #expect(resolved("открой Brave, ой, Safari") == "открой Safari")
+    }
+}

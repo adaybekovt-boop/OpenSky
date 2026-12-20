@@ -77,11 +77,19 @@ public enum RuMorph {
         let ic = input.norm.count
         if pc >= 5, ic >= 5, pattern.stem == input.stem, pattern.stem.count >= 4 { return 0.97 }
         if pc >= 6, ic >= 6, abs(pc - ic) <= 1,
-           pattern.norm.first == input.norm.first,
+           sameInitial(pattern.norm.first, input.norm.first),
            FuzzyMatcher.damerauLevenshtein(Array(pattern.norm), Array(input.norm)) <= 1 {
             return 0.9
         }
         return nil
+    }
+
+    /// Same first letter, or the pair that unstressed speech mixes up («аткрой» for «открой», «ипочта» for «епочта»).
+    public static func sameInitial(_ a: Character?, _ b: Character?) -> Bool {
+        guard let a, let b else { return false }
+        if a == b { return true }
+        let pair = String([a, b].sorted())
+        return pair == "ао" || pair == "еи"
     }
 }
 
@@ -120,6 +128,16 @@ public enum NumberWords {
         return out
     }()
 
+    /// «пятнацать» → «пятнадцать»: a long number word with one slip is still that number word.
+    private static func canonicalNumberWord(_ w: String) -> String {
+        if units[w] != nil || tens[w] != nil || hundreds[w] != nil || thousands.contains(w) { return w }
+        guard w.count >= 6, w.unicodeScalars.allSatisfy({ (0x0400...0x04FF).contains($0.value) }) else { return w }
+        for key in Array(units.keys) + Array(tens.keys) + Array(hundreds.keys) where key.count >= 6 && abs(key.count - w.count) <= 1 && key.first == w.first {
+            if FuzzyMatcher.damerauLevenshtein(Array(key), Array(w)) <= 1 { return key }
+        }
+        return w
+    }
+
     /// Parses digits ("50", "50%", "1000") or number words at the start of `tokens`.
     public static func parse(_ tokens: ArraySlice<Token>) -> (value: Int, used: Int)? {
         guard let first = tokens.first else { return nil }
@@ -134,7 +152,7 @@ public enum NumberWords {
         var sawAny = false
         var index = tokens.startIndex
         while index < tokens.endIndex {
-            let w = tokens[index].norm
+            let w = canonicalNumberWord(tokens[index].norm)
             if let v = hundreds[w] { chunk += v }
             else if let v = tens[w] { chunk += v }
             else if let v = units[w] { chunk += v }
