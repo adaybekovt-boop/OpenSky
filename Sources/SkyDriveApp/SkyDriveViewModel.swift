@@ -198,6 +198,8 @@ public final class SkyDriveViewModel: ObservableObject {
 
     public func execute(command: String) {
         guard let runtime else { return }
+        // A typed «да» / «нет» answers the open question; it is not a command.
+        if runtime.broker.pending != nil, runtime.broker.handleSpoken(command) { inputText = ""; return }
         currentRunTask?.cancel()
         setState(.running)
         statusMessage = "Выполняю: «\(command)»…"

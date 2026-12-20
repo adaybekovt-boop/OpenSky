@@ -48,6 +48,8 @@ public struct VoiceCommandOutcome: Sendable {
     public let asrDurationMs: Double
     public let triggeredEarly: Bool
     public let execution: ExecutionOutcome?
+    /// The phrase was «да» / «нет» to an open question, not a command.
+    public var answeredConfirmation = false
 }
 
 /// Orchestrates WarmMicrophone -> SileroVADDetector -> ParakeetASR (interim + final) -> CommandRouter -> ExecutionEngine.
@@ -284,6 +286,18 @@ public actor VoiceSessionController {
             // «Стоп» pressed while the phrase was being recognised: the phrase is dropped, not run.
             if await runtime.engine.stopEpoch != epochAtStart {
                 onStatusCallback?("Остановлено")
+                return
+            }
+            // A question is waiting for «да» / «нет»: this phrase is the answer and is not a command.
+            if runtime.broker.pending != nil, runtime.broker.handleSpoken(transcription.normalizedText) {
+                onStatusCallback?("Ответ: «\(transcription.normalizedText)»")
+                var answered = VoiceCommandOutcome(
+                    rawTranscript: transcription.rawText, finalTranscript: transcription.normalizedText,
+                    selfCorrection: .unchanged(transcription.normalizedText), interimUpdates: interimHistory,
+                    vadPauseMs: vadPauseMs, vadComputeMs: vadComputeMs, asrDurationMs: transcription.durationMs,
+                    triggeredEarly: false, execution: nil)
+                answered.answeredConfirmation = true
+                onFinalCallback?(answered)
                 return
             }
             let correction = SpeechTextProcessor.resolveSelfCorrection(transcription.normalizedText)

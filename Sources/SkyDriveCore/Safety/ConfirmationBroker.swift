@@ -1,0 +1,128 @@
+import Foundation
+
+/// «да» / «нет» said aloud. Careful on purpose: a stray «да» inside a long sentence is not an answer.
+public enum YesNo {
+    static let yes: Set<String> = [
+        "да", "ага", "угу", "давай", "ок", "окей", "хорошо", "подтверждаю", "подтверди", "подтвердить", "отправляй", "отправь", "отправить",
+        "делай", "конечно", "верно", "валяй", "yes", "yeah", "yep", "ok", "okay", "confirm", "sure", "go",
+    ]
+    static let no: Set<String> = [
+        "нет", "не", "отмена", "отмени", "отменить", "стоп", "отбой", "отставить", "никогда", "ни", "no", "cancel", "stop", "nope",
+    ]
+
+    /// true = yes, false = no, nil = not an answer.
+    public static func parse(_ text: String) -> Bool? {
+        let tokens = RuMorph.tokenize(text).map(\.norm)
+        guard !tokens.isEmpty, tokens.count <= 4 else { return nil }
+        if tokens.contains(where: { no.contains($0) }) { return false }
+        if tokens.contains(where: { yes.contains($0) }) { return true }
+        return nil
+    }
+}
+
+/// Where «да» comes from: the voice, Enter or the button. One question at a time; no answer in `timeout` seconds means «нет».
+public final class ConfirmationBroker: ConfirmationProvider, @unchecked Sendable {
+    public enum Answer: Sendable, Equatable { case yes, no, timeout, cancelled }
+
+    private struct Waiter {
+        let id: Int
+        let request: ConfirmationRequest
+        let cont: CheckedContinuation<Answer, Never>
+    }
+
+    private let lock = NSLock()
+    private var current: Waiter?
+    private var queue: [CheckedContinuation<Void, Never>] = []
+    private var held = false
+    private var nextID = 0
+    public let timeout: TimeInterval
+
+    /// A question is on screen: the app shows the card and, when the command was spoken, turns the microphone on for the answer.
+    public var onWaiting: (@Sendable (ConfirmationRequest) -> Void)?
+    /// The question is over (answered, timed out, cancelled): the card goes away.
+    public var onResolved: (@Sendable (Answer) -> Void)?
+    /// Last answer, for tests and the log.
+    public private(set) var lastAnswer: Answer?
+
+    public init(timeout: TimeInterval = 60) { self.timeout = timeout }
+
+    public var pending: ConfirmationRequest? { lock.withLock { current?.request } }
+
+    // MARK: ConfirmationProvider
+
+    public func confirm(_ request: ConfirmationRequest) async -> Bool {
+        await acquire()
+        defer { release() }
+        let answer = await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Answer, Never>) in
+                let id: Int = lock.withLock { nextID += 1; return nextID }
+                lock.withLock { current = Waiter(id: id, request: request, cont: cont) }
+                onWaiting?(request)
+                Task { [weak self, timeout] in
+                    try? await Task.sleep(for: .seconds(timeout))
+                    self?.resolve(id: id, .timeout)
+                }
+            }
+        } onCancel: { [weak self] in self?.resolveCurrent(.cancelled) }
+        lock.withLock { lastAnswer = answer }
+        onResolved?(answer)
+        return answer == .yes
+    }
+
+    // MARK: answers
+
+    /// Enter / the «Да» button / Esc / the «Нет» button.
+    @discardableResult
+    public func answer(yes: Bool) -> Bool { resolveCurrent(yes ? .yes : .no) }
+
+    /// A spoken phrase while a question is open. Returns true when the phrase was the answer and is used up.
+    /// Any other phrase closes the question with «нет» (it is a new command) and is left for the router.
+    public func handleSpoken(_ text: String) -> Bool {
+        guard pending != nil else { return false }
+        if let yes = YesNo.parse(text) { resolveCurrent(yes ? .yes : .no); return true }
+        resolveCurrent(.no)
+        return false
+    }
+
+    /// «Стоп», a new run, the app closing.
+    public func cancel() { resolveCurrent(.cancelled) }
+
+    // MARK: internals
+
+    @discardableResult
+    private func resolveCurrent(_ a: Answer) -> Bool {
+        let w: Waiter? = lock.withLock { let w = current; current = nil; return w }
+        guard let w else { return false }
+        w.cont.resume(returning: a)
+        return true
+    }
+
+    private func resolve(id: Int, _ a: Answer) {
+        let w: Waiter? = lock.withLock {
+            guard let w = current, w.id == id else { return nil }
+            current = nil
+            return w
+        }
+        w?.cont.resume(returning: a)
+    }
+
+    /// One question at a time: the gate is taken before the question is asked and handed to the next in line afterwards.
+    private func acquire() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let mustWait: Bool = lock.withLock {
+                if held { queue.append(c); return true }
+                held = true
+                return false
+            }
+            if !mustWait { c.resume() }
+        }
+    }
+
+    private func release() {
+        let next: CheckedContinuation<Void, Never>? = lock.withLock {
+            if queue.isEmpty { held = false; return nil }
+            return queue.removeFirst()      // the gate stays taken and moves on
+        }
+        next?.resume()
+    }
+}

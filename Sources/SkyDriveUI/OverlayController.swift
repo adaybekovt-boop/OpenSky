@@ -90,6 +90,17 @@ public final class OverlayController {
     public private(set) var phase: AgentPhase = .idle
     /// For the menu bar icon and for starting / ending the input monitor.
     public var onPhase: (@MainActor (AgentPhase) -> Void)?
+    /// «Да» / «Нет» pressed on the card (Return / Esc included).
+    public var onAnswer: (@MainActor (Bool) -> Void)? {
+        didSet { card.onAnswer = onAnswer }
+    }
+    /// «Открыть» on a permission card: the app opens the matching pane of System Settings.
+    public var onOpenPermission: (@MainActor (String) -> Void)? {
+        didSet { card.onOpenPermission = onOpenPermission }
+    }
+    /// The question was answered by voice: the card goes away.
+    public func dismissQuestion() { card.dismiss() }
+    public var isAskingQuestion: Bool { card.isShowingQuestion }
 
     private var windows: [CGDirectDisplayID: OverlayWindow] = [:]
     private var current: OverlayWindow?
@@ -97,6 +108,7 @@ public final class OverlayController {
     private var suspended = false
     private var hideWork: DispatchWorkItem?
     private let stopPanel = StopPanel()
+    private let card = CardPanel()
     private var screenObserver: NSObjectProtocol?
     /// Bumped whenever pending completions must not fire any more: a new flight, a stop, a hide.
     private var flightToken = 0
@@ -154,8 +166,14 @@ public final class OverlayController {
             }
         case .caption(let text):
             setCaption(text)
-        case .reply, .confirmation, .planPreview:
-            break
+        case .confirmation(let request):
+            card.showQuestion(request)
+        case .planPreview(let lines):
+            card.showNote(lines, seconds: 7)
+        case .reply(let text):
+            card.showNote([text], seconds: max(3.5, min(9, Double(text.count) / 18)))
+        case .permissionNeeded(let title, let reason):
+            card.showPermission(title: title, reason: reason)
         case .stopped:
             // Whatever was about to happen on screen does not happen any more: no late click, no late flash.
             flightToken += 1

@@ -20,6 +20,8 @@ enum AnthropicWire {
             var o: [String: JSONValue] = ["type": .string("tool_result"), "tool_use_id": .string(id), "content": .string(content)]
             if isError { o["is_error"] = .bool(true) }
             return .object(o)
+        case .image(let mediaType, let base64):
+            return .object(["type": .string("image"), "source": .object(["type": .string("base64"), "media_type": .string(mediaType), "data": .string(base64)])])
         case .opaque(let v): return v
         }
     }

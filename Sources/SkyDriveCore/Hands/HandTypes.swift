@@ -57,6 +57,8 @@ public struct HandActionResult: Sendable {
     public let reply: String?
     /// Screen rect (global, top-left origin) of what was acted on, for the overlay highlight.
     public let target: CGRect?
+    /// A reduced screenshot for the model (tier 5 only).
+    public let image: ScreenImage?
 
     public init(
         tier: HandTier,
@@ -65,8 +67,10 @@ public struct HandActionResult: Sendable {
         detail: String? = nil,
         snapshot: WindowSnapshot? = nil,
         reply: String? = nil,
-        target: CGRect? = nil
+        target: CGRect? = nil,
+        image: ScreenImage? = nil
     ) {
+        self.image = image
         self.reply = reply
         self.target = target
         self.tier = tier

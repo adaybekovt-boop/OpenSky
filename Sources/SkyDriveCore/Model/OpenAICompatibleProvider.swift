@@ -7,15 +7,22 @@ enum OpenAIWire {
             switch m.role {
             case .user:
                 var text = ""
+                var images: [JSONValue] = []
                 for b in m.blocks {
                     switch b {
                     case .text(let t): text += (text.isEmpty ? "" : "\n") + t
                     case .toolResult(let id, let content, _):
                         msgs.append(.object(["role": .string("tool"), "tool_call_id": .string(id), "content": .string(content)]))
+                    case .image(let mediaType, let base64):
+                        images.append(.object(["type": .string("image_url"), "image_url": .object(["url": .string("data:\(mediaType);base64,\(base64)")])]))
                     default: break
                     }
                 }
-                if !text.isEmpty { msgs.append(.object(["role": .string("user"), "content": .string(text)])) }
+                // A tool message cannot carry a picture in this API: it follows as a user message.
+                if !images.isEmpty {
+                    let lead: JSONValue = .object(["type": .string("text"), "text": .string(text.isEmpty ? "Screenshot:" : text)])
+                    msgs.append(.object(["role": .string("user"), "content": .array([lead] + images)]))
+                } else if !text.isEmpty { msgs.append(.object(["role": .string("user"), "content": .string(text)])) }
             case .assistant:
                 var text = ""
                 var calls: [JSONValue] = []

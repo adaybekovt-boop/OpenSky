@@ -71,6 +71,8 @@ public enum AgentEvent: Sendable, Equatable {
     case stopped
     /// The overlay steps aside (true) and comes back (false): a screenshot must not contain the agent's own cursor.
     case overlaySuspended(Bool)
+    /// A step cannot go on without a macOS permission: the card says which one and where to switch it on.
+    case permissionNeeded(title: String, reason: String)
 }
 
 /// Per-run switches. Tests use them to confine browser operations to a test window / backend.
@@ -154,7 +156,7 @@ public final class OpRegistry: Sendable {
     ]
 
     public static let standard = OpRegistry(handlers: [
-        AppOps(), AppMakeOps(), SystemOps(), LocalOps(), ClipboardOps(), FileOps(), ChromiumOps(), UIOps(), KeyOps(), MediaOps(), PIMOps(),
+        AppOps(), AppMakeOps(), SystemOps(), LocalOps(), ClipboardOps(), FileOps(), ChromiumOps(), UIOps(), KeyOps(), MediaOps(), PIMOps(), ScreenOps(),
     ])
 
     public static var allKnownOps: Set<String> { standard.names.union(engineOps).union(["app.open", "app.hide", "url.open"]) }

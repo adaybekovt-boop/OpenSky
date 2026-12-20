@@ -10,6 +10,12 @@ public final class SkyDriveRuntime: @unchecked Sendable {
     public let axHand: AccessibilityHand
     public let scriptHand: ScriptHand
     public let library: CommandLibrary?
+    /// Where «да» comes from: voice, Enter, the card's button.
+    public let broker = ConfirmationBroker()
+    public let memory: PlanMemory?
+    public let stepLog: StepLog?
+    /// The latest command was spoken: the app turns the microphone on for the answer to a question.
+    public private(set) var lastRunWasVoice = false
     public private(set) var modelAgent: ModelAgent?
     private var eventSink: (any AgentEventSink)?
 
@@ -18,8 +24,12 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         store: SQLiteStore?,
         traceRecorder: TraceRecorder,
         snapshotEngine: any WindowSnapshotEngine = SwiftAXSnapshotEngine(),
-        library: CommandLibrary? = CommandLibrary.load(knownOps: OpRegistry.allKnownOps)
+        library: CommandLibrary? = CommandLibrary.load(knownOps: OpRegistry.allKnownOps),
+        stepLogURL: URL? = nil,
+        registry: OpRegistry = .standard
     ) {
+        self.memory = store.map { PlanMemory(store: $0) }
+        self.stepLog = stepLogURL.map { StepLog(url: $0) }
         self.catalog = catalog
         self.store = store
         self.traceRecorder = traceRecorder
@@ -35,7 +45,10 @@ public final class SkyDriveRuntime: @unchecked Sendable {
             traceRecorder: traceRecorder,
             store: store,
             catalog: catalog,
-            tables: library?.tables ?? .empty
+            tables: library?.tables ?? .empty,
+            registry: registry,
+            confirmation: broker,
+            stepLog: stepLog
         )
     }
 
@@ -58,7 +71,8 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         }
 
         let recorder = TraceRecorder(logFileURL: traceLogURL)
-        let runtime = SkyDriveRuntime(catalog: catalog, store: store, traceRecorder: recorder)
+        let runtime = SkyDriveRuntime(catalog: catalog, store: store, traceRecorder: recorder, stepLogURL: StepLog.defaultURL())
+        if UserDefaults.standard.bool(forKey: "skydrive.dryRun") { await runtime.setDryRun(true) }
 
         // Pre-compile common Finder/system scripts so Tier 2 execution stays in single-digit milliseconds.
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -113,9 +127,20 @@ public final class SkyDriveRuntime: @unchecked Sendable {
 
     /// Instant stop: the engine stops starting steps and the model request is dropped.
     public func stop() async {
+        broker.cancel()                 // a question that is open is answered «нет»
         modelAgent?.cancel()
         await engine.stop()
     }
+
+    /// Dry run: the plan is shown and nothing is done.
+    public func setDryRun(_ on: Bool, persist: Bool = true) async {
+        var o = await engine.runOptions
+        o.dryRun = on
+        await engine.setOptions(o)
+        if persist { UserDefaults.standard.set(on, forKey: "skydrive.dryRun") }
+    }
+
+    public func isDryRun() async -> Bool { await engine.runOptions.dryRun }
 
     // MARK: running a command
 
@@ -136,10 +161,19 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         if let v = voice { session = TraceSession(voiceInputText: command, vadPauseMs: v.vadPauseMs, asrMs: v.asrMs, interimCount: v.interimCount) }
         else { session = TraceSession(inputText: command) }
 
+        lastRunWasVoice = voice != nil
         if let plan = router.route(command) {
             session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
             session.mark(.planSelected, detail: "\(plan.routeName) (conf=\(String(format: "%.2f", plan.confidence)), steps=\(plan.steps.count))")
             return await engine.execute(plan: plan, session: session)
+        }
+        // A plan the model made earlier for this very phrase and that worked: no model call.
+        if let memory, let plan = await memory.recall(command, catalog: catalog) {
+            session.setRoute(name: "memory", handTier: plan.primaryTier)
+            session.mark(.planSelected, detail: "memory (steps=\(plan.steps.count))")
+            let outcome = await engine.execute(plan: plan, session: session)
+            if outcome.trace.status == .failed { await memory.forget(command) }
+            return outcome
         }
         guard let agent = modelAgent else {
             if let v = voice {
@@ -148,6 +182,8 @@ public final class SkyDriveRuntime: @unchecked Sendable {
             return await engine.execute(text: command, using: router)
         }
         let snapshot = agent.screenSnapshotIfRelevant(for: command, axHand: axHand)
-        return await agent.run(text: command, snapshot: snapshot, session: session, events: eventSink)
+        let outcome = await agent.run(text: command, snapshot: snapshot, session: session, events: eventSink)
+        if let memory, !(await engine.runOptions.dryRun) { await memory.remember(command, plan: outcome.plan, outcome: outcome) }
+        return outcome
     }
 }

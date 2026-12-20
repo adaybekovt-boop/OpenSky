@@ -70,13 +70,23 @@ struct KeyOps: OperationHandler {
             let combo = try OpArgs.string(op, "combo")
             guard let (code, flags) = Self.parse(combo) else { throw HandError.actionFailed("Не знаю такую комбинацию: \(combo)") }
             ctx.markFirst()
-            for down in [true, false] {
-                guard let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down) else { continue }
-                e.flags = flags
-                SyntheticEvent.tag(e)
-                e.post(tap: .cghidEventTap)
+            let post: @Sendable () -> Void = {
+                let source = CGEventSource(stateID: .privateState)
+                for down in [true, false] {
+                    guard let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { continue }
+                    e.flags = flags
+                    SyntheticEvent.tag(e)
+                    e.post(tap: .cghidEventTap)
+                }
             }
-            return HandActionResult(tier: .keyEvents, summary: "Нажато: \(SlotResolver.prettyCombo(combo))")
+            // Tier 4 sends keys blind; the app's accessibility notifications say whether it reacted.
+            let effect = await AXEffectProbe.observe(pid: AXEffectProbe.targetPID(op), during: post)
+            let pretty = SlotResolver.prettyCombo(combo)
+            switch effect {
+            case .confirmed: return HandActionResult(tier: .keyEvents, summary: "Нажато: \(pretty)", visibleConfirmed: true)
+            case .noEffect: return HandActionResult(tier: .keyEvents, summary: "Нажато: \(pretty) · приложение не ответило", visibleConfirmed: false)
+            case .unverifiable: return HandActionResult(tier: .keyEvents, summary: "Нажато: \(pretty)", visibleConfirmed: false)
+            }
         case "keys.type":
             let text = try OpArgs.string(op, "text")
             if let why = TypedTextGuard.refusal(for: text) { throw HandError.actionFailed(why) }

@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        PermissionCenter.promptsEnabled = true
         setupStatusItem()
         setupPanel()
         setupHotKey()
@@ -33,13 +34,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopMonitor.onDoubleEsc = { [weak self] in self?.viewModel.stopExecution() }
         overlay.onPhase = { [weak self] phase in self?.phaseChanged(phase) }
 
+        // «Да» / «Нет»: the card, Return / Esc and the voice all answer the same question.
+        overlay.onAnswer = { [weak self] yes in
+            _ = self?.viewModel.runtime?.broker.answer(yes: yes)
+        }
+        overlay.onOpenPermission = { title in
+            if let kind = PermissionKind.kind(forTitle: title) { PermissionCenter.shared.openSettings(kind) }
+        }
+
         Task {
             await viewModel.bootstrap()
             if let rt = viewModel.runtime {
                 await rt.setEvents(overlay.sink)
                 await rt.engine.configure(activityGate: .some(stopMonitor.gate))
+                rt.broker.onWaiting = { [weak self] _ in
+                    DispatchQueue.main.async { MainActor.assumeIsolated { self?.questionAsked() } }
+                }
+                rt.broker.onResolved = { [weak self] _ in
+                    DispatchQueue.main.async { MainActor.assumeIsolated { self?.questionResolved() } }
+                }
             }
         }
+    }
+
+    /// A spoken command that needs «да»: the microphone opens by itself for the answer.
+    private func questionAsked() {
+        guard viewModel.runtime?.lastRunWasVoice == true, viewModel.isVoiceReady, !viewModel.isListening else { return }
+        viewModel.toggleVoiceListening()
+    }
+
+    private func questionResolved() {
+        overlay.dismissQuestion()
+        viewModel.stopListeningIfActive()
     }
 
     /// The input monitor (Esc Esc, pause on the user's own mouse and keys) lives only while the agent works.

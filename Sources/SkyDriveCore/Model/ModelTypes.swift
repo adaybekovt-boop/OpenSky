@@ -96,6 +96,8 @@ public enum ModelBlock: Sendable, Equatable {
     case text(String)
     case toolUse(ToolCall)
     case toolResult(id: String, content: String, isError: Bool)
+    /// A reduced screenshot (tier 5). Never cached or stored; it only travels with the request that needs it.
+    case image(mediaType: String, base64: String)
     /// Provider-specific block that must be sent back unchanged (Anthropic thinking blocks with their signature).
     case opaque(JSONValue)
 }

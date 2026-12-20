@@ -46,6 +46,8 @@ public final class TraceSession: @unchecked Sendable {
     }
 
     public var id: UUID { trace.id }
+    public var inputText: String { lock.lock(); defer { lock.unlock() }; return trace.inputText }
+    public var routeName: String { lock.lock(); defer { lock.unlock() }; return trace.routeName ?? "" }
 
     public func mark(_ stage: TraceStage, detail: String? = nil) {
         let elapsed = elapsedMs()

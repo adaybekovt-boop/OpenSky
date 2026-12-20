@@ -271,6 +271,80 @@ public actor SQLiteStore {
         return rows
     }
 
+    // MARK: remembered plans
+
+    public struct RememberedPlan: Sendable, Equatable {
+        public let phrase: String
+        public let payload: String
+        public let hits: Int
+        public let updatedAt: Date
+    }
+
+    public func rememberPlan(phrase: String, route: String, payload: String) throws {
+        guard let db else { return }
+        let sql = "INSERT OR REPLACE INTO plan_cache (normalized_phrase, route_name, payload_json, hit_count, updated_at) VALUES (?, ?, ?, COALESCE((SELECT hit_count FROM plan_cache WHERE normalized_phrase = ?), 0) + 1, ?);"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { throw StoreError.executionFailed(String(cString: sqlite3_errmsg(db))) }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, index: 1, value: phrase)
+        bindText(stmt, index: 2, value: route)
+        bindText(stmt, index: 3, value: payload)
+        bindText(stmt, index: 4, value: phrase)
+        sqlite3_bind_double(stmt, 5, Date().timeIntervalSince1970)
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw StoreError.executionFailed(String(cString: sqlite3_errmsg(db))) }
+    }
+
+    /// The stored plan for a phrase; every recall counts as a hit.
+    public func recallPlan(phrase: String) throws -> RememberedPlan? {
+        guard let db else { return nil }
+        var stmt: OpaquePointer?
+        let sql = "SELECT payload_json, hit_count, updated_at FROM plan_cache WHERE normalized_phrase = ?;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { throw StoreError.executionFailed(String(cString: sqlite3_errmsg(db))) }
+        bindText(stmt, index: 1, value: phrase)
+        var found: RememberedPlan?
+        if sqlite3_step(stmt) == SQLITE_ROW, let payload = columnText(stmt, 0) {
+            found = RememberedPlan(phrase: phrase, payload: payload, hits: Int(sqlite3_column_int(stmt, 1)) + 1, updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2)))
+        }
+        sqlite3_finalize(stmt)
+        if found != nil {
+            try exec("UPDATE plan_cache SET hit_count = hit_count + 1, updated_at = \(Date().timeIntervalSince1970) WHERE normalized_phrase = '\(phrase.replacingOccurrences(of: "'", with: "''"))';")
+        }
+        return found
+    }
+
+    public func forgetPlan(phrase: String) throws {
+        try exec("DELETE FROM plan_cache WHERE normalized_phrase = '\(phrase.replacingOccurrences(of: "'", with: "''"))';")
+    }
+
+    public func clearPlans() throws { try exec("DELETE FROM plan_cache;") }
+
+    public func planCount() throws -> Int {
+        guard let db else { return 0 }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM plan_cache;", -1, &stmt, nil) == SQLITE_OK, let stmt else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int(stmt, 0)) : 0
+    }
+
+    /// The oldest, least used plans go first when the memory is over its size.
+    public func trimPlans(keep: Int) throws {
+        try exec("DELETE FROM plan_cache WHERE normalized_phrase IN (SELECT normalized_phrase FROM plan_cache ORDER BY hit_count ASC, updated_at ASC LIMIT max(0, (SELECT COUNT(*) FROM plan_cache) - \(keep)));")
+    }
+
+    public func listPlans(limit: Int = 100) throws -> [RememberedPlan] {
+        guard let db else { return [] }
+        var stmt: OpaquePointer?
+        let sql = "SELECT normalized_phrase, payload_json, hit_count, updated_at FROM plan_cache ORDER BY updated_at DESC LIMIT ?;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int(stmt, 1, Int32(limit))
+        var rows: [RememberedPlan] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            rows.append(RememberedPlan(phrase: columnText(stmt, 0) ?? "", payload: columnText(stmt, 1) ?? "", hits: Int(sqlite3_column_int(stmt, 2)), updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3))))
+        }
+        return rows
+    }
+
     private func exec(_ sql: String) throws {
         guard let db else { return }
         var errMsg: UnsafeMutablePointer<CChar>?

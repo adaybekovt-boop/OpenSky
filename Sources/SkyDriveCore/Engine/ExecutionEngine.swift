@@ -113,6 +113,7 @@ public actor ExecutionEngine {
     public private(set) var events: (any AgentEventSink)?
     public private(set) var runOptions: RunOptions
     public private(set) var activityGate: UserActivityGate?
+    public private(set) var stepLog: StepLog?
     public private(set) var lastPlan: ExecutionPlan?
 
     private var activeTask: Task<ExecutionOutcome, Never>?
@@ -146,8 +147,12 @@ public actor ExecutionEngine {
         store: SQLiteStore? = nil,
         catalog: AppCatalog = AppCatalog(entries: []),
         tables: LibraryTables = .empty,
-        registry: OpRegistry = .standard
+        registry: OpRegistry = .standard,
+        confirmation: (any ConfirmationProvider)? = nil,
+        stepLog: StepLog? = nil
     ) {
+        self.confirmation = confirmation
+        self.stepLog = stepLog
         self.urlHand = urlHand
         self.scriptHand = scriptHand
         self.axHand = axHand
@@ -168,8 +173,10 @@ public actor ExecutionEngine {
         confirmation: (any ConfirmationProvider)?? = nil,
         events: (any AgentEventSink)?? = nil,
         options: RunOptions? = nil,
-        activityGate: UserActivityGate?? = nil
+        activityGate: UserActivityGate?? = nil,
+        stepLog: StepLog?? = nil
     ) {
+        if let stepLog { self.stepLog = stepLog }
         if let activityGate { self.activityGate = activityGate }
         if let catalog { self.catalog = catalog }
         if let tables { self.tables = tables }
@@ -301,17 +308,21 @@ public actor ExecutionEngine {
                 return "\(i + 1). \(st.description)" + (r == .requiresConfirmation ? " (нужно «да»)" : "")
             }
             events?.emit(.planPreview(lines))
+            for st in plan.steps { await logStep(st, session: traceSession, result: "dry_run", summary: st.description, ms: 0, dryRun: true) }
             return await finish(traceSession, plan: plan, status: .succeeded, summary: "Пробный запуск: " + lines.joined(separator: "; "))
         }
 
         events?.emit(.phase(.acting))
         var planConfirmed = false
         if needsConfirmation {
+            let gated = plan.steps.last(where: { riskPolicy.classify($0.action) == .requiresConfirmation }) ?? plan.steps.last
             guard confirmation != nil else {
+                if let gated { await logStep(gated, session: traceSession, result: "needs_yes", summary: gated.description, ms: 0) }
                 return await finish(traceSession, plan: plan, status: .requiresConfirmation, summary: plan.steps.last?.description ?? plan.routeName)
             }
-            let request = ConfirmationRequest(action: plan.steps.last(where: { riskPolicy.classify($0.action) == .requiresConfirmation })?.description ?? plan.steps.last?.description ?? plan.routeName)
+            let request = ConfirmationRequest(action: gated?.description ?? plan.routeName)
             if !(await askConfirmation(request, session: traceSession)) {
+                if let gated { await logStep(gated, session: traceSession, result: "declined", summary: gated.description, ms: 0) }
                 return await finish(traceSession, plan: plan, status: .cancelled, summary: EngineError.declined(request.oneLine).localizedDescription)
             }
             planConfirmed = true
@@ -477,6 +488,46 @@ public actor ExecutionEngine {
         return await finish(session, plan: plan, status: .succeeded, summary: summary, results: results, snapshot: results.compactMap(\.snapshot).last)
     }
 
+    // MARK: step log and permissions
+
+    private func logStep(_ step: PlanStep, session: TraceSession, result: String, summary: String, ms: Double, dryRun: Bool = false) async {
+        guard let stepLog else { return }
+        let (op, args) = Self.describe(step.action)
+        await stepLog.record(StepRecord(
+            session: session.id.uuidString, phrase: session.inputText, route: session.routeName,
+            tier: step.action.tier.rawValue, step: step.description, op: op, args: StepRecord.sanitized(args),
+            risk: riskPolicy.classify(step.action).rawValue, result: result, summary: String(Secrets.redact(summary).prefix(200)), ms: ms, dryRun: dryRun))
+    }
+
+    static func describe(_ a: StepAction) -> (String, [String: String]) {
+        switch a {
+        case .op(let c): return (c.name, c.args)
+        case .openApp(let app): return ("app.open", ["app": app.bundleID])
+        case .hideApp(let app): return ("app.hide", ["app": app.bundleID])
+        case .openURL(let u, let app): return ("url.open", ["url": u.absoluteString, "app": app?.bundleID ?? ""])
+        case .runScript: return ("script.run", [:])
+        case .captureWindowSnapshot: return ("ax.snapshot", [:])
+        case .clickElementRef(let r): return ("ax.click_ref", ["ref": "\(r)"])
+        case .clickElementByName(let n, let role): return ("ax.click_name", ["name": n, "role": role ?? ""])
+        case .blockedAction(let why): return ("blocked", ["reason": why])
+        case .confirmableAction(let s): return ("confirmable", ["summary": s])
+        }
+    }
+
+    /// A step stopped because macOS has not been asked yet: ask now, one permission at a time, once. The step still fails honestly.
+    private func askForPermissionIfNeeded(_ error: Error, step: PlanStep) async {
+        guard let he = error as? HandError else { return }
+        switch he {
+        case .accessibilityPermissionDenied:
+            await PermissionCenter.shared.ensure(.accessibility, reason: step.description, events: events)
+        case .permissionRequired(let what):
+            let l = what.lowercased()
+            if l.contains("запись экрана") { await PermissionCenter.shared.ensure(.screenRecording, reason: step.description, events: events) }
+            else if l.contains("универсальный") { await PermissionCenter.shared.ensure(.accessibility, reason: step.description, events: events) }
+        default: break
+        }
+    }
+
     private func checkStop() throws {
         if stopRequested || Task.isCancelled { throw CancellationError() }
     }
@@ -488,6 +539,9 @@ public actor ExecutionEngine {
         events?.emit(.confirmation(request))
         let ok = await provider.confirm(request)
         session.mark(.confirmationResult, detail: ok ? "yes" : "no")
+        await stepLog?.record(StepRecord(session: session.id.uuidString, phrase: session.inputText, route: session.routeName, tier: 0,
+                                         step: request.oneLine, op: "confirm", args: [:], risk: "requires_confirmation",
+                                         result: ok ? "yes" : "no", summary: request.oneLine, ms: 0))
         events?.emit(.phase(.acting))
         return ok && !stopRequested
     }
@@ -555,15 +609,28 @@ public actor ExecutionEngine {
         try await pauseWhileUserActive(session: session)
         session.mark(.stepStarted, detail: "\(index + 1)/\(total) \(step.description)")
         events?.emit(.stepStarted(index: index, total: total, caption: step.description, target: targetPoint(of: step)))
+        let began = ContinuousClock.now
+        func elapsedMs() -> Double {
+            let d = began.duration(to: .now)
+            return Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
+        }
         do {
             let result = try await perform(step, planConfirmed: planConfirmed, session: session)
             session.mark(.firstAction, detail: "tier=\(step.action.tier.rawValue) \(step.description)")
             session.mark(.stepFinished, detail: "\(index + 1)/\(total) ok \(result.summary)")
             events?.emit(.stepFinished(index: index, ok: true, target: result.target))
+            await logStep(step, session: session, result: "ok", summary: result.summary, ms: elapsedMs())
             return result
         } catch {
             session.mark(.stepFinished, detail: "\(index + 1)/\(total) failed \(error.localizedDescription)")
             events?.emit(.stepFinished(index: index, ok: false, target: nil))
+            let outcome: String
+            if error is CancellationError { outcome = "cancelled" }
+            else if case EngineError.declined = error { outcome = "declined" }
+            else if case EngineError.requiresConfirmation = error { outcome = "needs_yes" }
+            else { outcome = "failed" }
+            await logStep(step, session: session, result: outcome, summary: error.localizedDescription, ms: elapsedMs())
+            await askForPermissionIfNeeded(error, step: step)
             throw error
         }
     }
@@ -601,7 +668,14 @@ public actor ExecutionEngine {
 
         case .clickElementByName(let query, let preferredRole):
             try await confirmRiskyClick(label: query, planConfirmed: planConfirmed, session: session)
-            return try axHand.clickByName(query, preferredRole: preferredRole, onFirstAction: markFirst)
+            do {
+                return try axHand.clickByName(query, preferredRole: preferredRole, onFirstAction: markFirst)
+            } catch HandError.elementNotFound(let what) {
+                // Tier 3 found no such button: many buttons have a shortcut, and tier 4 presses it (the risk table still looks at it).
+                guard let combo = FallbackTable.shortcut(forLabel: query) else { throw HandError.elementNotFound(what) }
+                session.mark(.stepStarted, detail: "fallback tier 4: \(combo) вместо «\(query)»")
+                return try await performOp(OpCall("keys.press", ["combo": combo]), step: step, ctx: ctx, planConfirmed: planConfirmed, session: session)
+            }
 
         case .blockedAction(let reason):
             throw EngineError.forbidden(reason)
