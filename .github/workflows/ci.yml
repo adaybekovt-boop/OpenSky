@@ -1,9 +1,13 @@
 name: Tests
 
+# macOS minutes are expensive: no run per branch push. A run starts for main, for a pull request, or by hand
+# (Actions → Tests → Run workflow), and never for changes that touch only text and docs.
 on:
   push:
-    branches: [main, "claude/**"]
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 
 # Several tests measure timing and a shared runner stalls them when two runs overlap: a newer push on a branch stops the older run.
