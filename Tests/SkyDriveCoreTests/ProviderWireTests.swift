@@ -139,7 +139,10 @@ struct ProviderWireReplayTests {
         ScriptedHTTP.reset([.init(status: 401, body: #"{"error":{"message":"Incorrect API key provided: xai-abcdefghijklmnopqrstuvwxyz0123"}}"#)])
         let p = OpenAICompatibleProvider(apiKey: "xai-abcdefghijklmnopqrstuvwxyz0123", model: "m", baseURL: "https://api.x.ai/v1", session: session())
         do { _ = try await ask(p); Issue.record("no error") }
-        catch { #expect(!((error as? LocalizedError)?.errorDescription ?? "\(error)").contains("abcdefghijklmnop")) }
+        catch {
+            let text = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+            #expect(text.contains("401") && !text.contains("abcdefghijklmnop"))
+        }
     }
 
     @Test("warm-up is a GET on /models, and not repeated within minutes")

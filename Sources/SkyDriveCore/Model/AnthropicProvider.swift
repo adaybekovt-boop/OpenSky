@@ -145,13 +145,22 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
     public let modelID: String
     private let apiKey: String
     private let endpoint: URL
+    private let addressProblem: String?
     private let session: URLSession
+    private let ownsSession: Bool
 
+    /// A plain-http address outside this Mac is never contacted: the key would travel in the open.
     public init(apiKey: String, model: String = "claude-haiku-5-5", baseURL: String = "https://api.anthropic.com", session: URLSession? = nil) {
         self.apiKey = apiKey
         self.modelID = model
-        self.endpoint = (URL(string: baseURL) ?? URL(string: "https://api.anthropic.com")!).appendingPathComponent("v1/messages")
-        if let session { self.session = session } else {
+        let official = URL(string: "https://api.anthropic.com") ?? URL(fileURLWithPath: "/")
+        switch ProviderCatalog.validate(baseURL: baseURL) {
+        case .ok(let url): self.endpoint = url.appendingPathComponent("v1/messages"); self.addressProblem = nil
+        case .insecure: self.endpoint = official.appendingPathComponent("v1/messages"); self.addressProblem = "адрес без https: ключ ушёл бы открытым текстом. Допустим http только для этого Mac"
+        case .invalid: self.endpoint = official.appendingPathComponent("v1/messages"); self.addressProblem = nil
+        }
+        if let session { self.session = session; ownsSession = false } else {
+            ownsSession = true
             let c = URLSessionConfiguration.ephemeral
             c.httpMaximumConnectionsPerHost = 4
             c.timeoutIntervalForRequest = 60
@@ -160,6 +169,8 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
             self.session = URLSession(configuration: c)
         }
     }
+
+    deinit { if ownsSession { session.invalidateAndCancel() } }
 
     private func makeRequest(body: JSONValue, stream: Bool) throws -> URLRequest {
         var req = URLRequest(url: endpoint)
@@ -177,6 +188,7 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
+                    if let problem = self.addressProblem { throw ModelError.transport(problem) }
                     let req = try self.makeRequest(body: AnthropicWire.body(request, model: self.modelID, stream: true), stream: true)
                     let (bytes, response) = try await self.session.bytes(for: req)
                     guard let http = response as? HTTPURLResponse else { throw ModelError.transport("нет HTTP-ответа") }
@@ -215,6 +227,7 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
 
     /// `max_tokens: 0` writes the cache for this exact prefix and bills no output; it also opens the TLS connection.
     public func warmUp(system: String, tools: [ToolSpec], speed: ModelSpeed) async {
+        guard addressProblem == nil else { return }
         let r = ModelRequest(system: system, tools: tools, messages: [.user(".")], speed: speed, maxTokens: 0)
         guard let req = try? makeRequest(body: AnthropicWire.body(r, model: modelID, stream: false, warm: true), stream: false) else { return }
         _ = try? await session.data(for: req)
