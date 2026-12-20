@@ -70,9 +70,33 @@ public enum RuMorph {
         return word
     }
 
+    /// Words that are each other's opposite and sit one or two letters apart («включи» / «выключи», «открой» / «закрой»).
+    /// A typo tolerance must never turn one into the other. Longest prefix first.
+    private static let poles: [(prefix: String, group: Int, positive: Bool)] = [
+        ("выключ", 1, false), ("включ", 1, true), ("отключ", 1, false), ("подключ", 1, true),
+        ("выруб", 1, false), ("вруб", 1, true), ("выкл", 1, false), ("вкл", 1, true),
+        ("закр", 2, false), ("откр", 2, true),
+        ("убав", 3, false), ("добав", 3, true), ("убер", 3, false), ("увелич", 4, true), ("уменьш", 4, false),
+        ("заблок", 5, false), ("разблок", 5, true), ("запрет", 6, false), ("запрещ", 6, false), ("разреш", 6, true),
+        ("останов", 7, false), ("запуст", 7, true), ("сверн", 8, false), ("разверн", 8, true),
+        ("скро", 9, false), ("покаж", 9, true), ("опуст", 10, false), ("подним", 10, true),
+        ("громч", 11, true), ("тише", 11, false), ("темн", 12, false), ("тёмн", 12, false), ("светл", 12, true),
+    ]
+
+    /// (group, positive) of a word that has an opposite; nil for all other words.
+    public static func pole(of norm: String) -> (group: Int, positive: Bool)? {
+        var best: (prefix: String, group: Int, positive: Bool)?
+        for p in poles where norm.hasPrefix(p.prefix) {
+            if best == nil || p.prefix.count > best!.prefix.count { best = p }
+        }
+        return best.map { ($0.group, $0.positive) }
+    }
+
     /// Quality (0...1) of matching a literal pattern word against an input token; nil when different.
     public static func literalQuality(pattern: Token, input: Token) -> Double? {
         if pattern.norm == input.norm { return 1.0 }
+        // Opposites are never «a typo of» each other.
+        if let a = pole(of: pattern.norm), let b = pole(of: input.norm), a.group == b.group, a.positive != b.positive { return nil }
         let pc = pattern.norm.count
         let ic = input.norm.count
         if pc >= 5, ic >= 5, pattern.stem == input.stem, pattern.stem.count >= 4 { return 0.97 }

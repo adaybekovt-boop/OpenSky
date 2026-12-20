@@ -364,6 +364,20 @@ struct IndependentReviewTests {
         ] { #expect(route(phrase) == nil, "\(phrase) → \(route(phrase) ?? "—")") }
     }
 
+    @Test("a typo tolerance never turns one word into its opposite")
+    func opposites() {
+        func q(_ a: String, _ b: String) -> Double? { RuMorph.literalQuality(pattern: Token(raw: a), input: Token(raw: b)) }
+        for (a, b) in [("включи", "выключи"), ("выключи", "включи"), ("открой", "закрой"), ("закрой", "открой"),
+                       ("убавь", "добавь"), ("разблокируй", "заблокируй"), ("сверни", "разверни"), ("покажи", "скрой")] {
+            #expect(q(a, b) == nil, "\(a) ≠ \(b)")
+        }
+        // ordinary typos still pass
+        #expect(q("открой", "аткрой") != nil)
+        #expect(q("включи", "включе") != nil)
+        #expect(route("выключи ночной режим") == "appearance.light")
+        #expect(route("включи ночной режим") == "appearance.dark")
+    }
+
     @Test("secrets are never typed or sent")
     func secrets() {
         for phrase in ["напечатай мой пароль от вайфая в заметку для гостей", "впиши номер карты из буфера в форму оплаты", "напечатай пароль администратора в окно"] {
