@@ -346,6 +346,10 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
         let ordered = preferredActions.filter { available.contains($0) }
         let candidates = ordered.isEmpty ? [kAXPressAction as String] : ordered
 
+        // A press answers only when the app's action handler returns (a sheet, a slow save, a modal panel): it keeps
+        // the system's usual wait, not the 1.5 s read limit (AXResponsiveness) — that one turned a press that worked
+        // into a failure, and the next candidate action or a retry pressed a second time.
+        AXUIElementSetMessagingTimeout(element, 6)
         var lastError: AXError = .failure
         for action in candidates {
             let err = AXUIElementPerformAction(element, action as CFString)
