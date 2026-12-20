@@ -84,6 +84,8 @@ public actor VoiceSessionController {
     /// The engine's stop count when this phrase began: any stop during the phrase ends its speculation for good.
     private var speculationEpoch = 0
     private var lastInterimSampleCount = 0
+    /// The end-of-phrase pause chosen from the latest interim text (EndpointPolicy).
+    private var endpointKind: EndpointPolicy.Kind = .normal
 
     private var onInterimCallback: (@Sendable (InterimUpdate) -> Void)?
     private var onFinalCallback: (@Sendable (VoiceCommandOutcome) -> Void)?
@@ -159,6 +161,9 @@ public actor VoiceSessionController {
         resetSpeculation()
         speculationEpoch = epoch
         reuseContext = BatchWindowReuseContext()
+        endpointKind = .normal
+        await vad.updateSettings(config.vadSettings)
+        guard id == captureID else { throw CancellationError() }
         recordingStartInstant = ContinuousClock().now
         lastSpeechInstant = nil
         captureTimeline.reset()
@@ -255,13 +260,28 @@ public actor VoiceSessionController {
             while !Task.isCancelled {
                 // The pace follows heat, battery and Low Power Mode; «минимум» ⇒ no live text, only the final read.
                 let governed = LoadGovernor.now().interimIntervalMs
-                let base = await self?.config.interimIntervalMs ?? 300
+                let base = await self?.interimBaseMs() ?? 300
                 let intervalMs = Int(max(base, governed ?? 1000))
                 try? await Task.sleep(for: .milliseconds(intervalMs))
                 guard !Task.isCancelled, let self else { break }
                 if governed != nil { await self.runInterimPass() }
             }
         }
+    }
+
+    /// Configured interval, slowed down as the phrase grows (see EndpointPolicy).
+    private func interimBaseMs() -> Double {
+        EndpointPolicy.interimIntervalMs(bufferSeconds: Double(activeRecordingBuffer.count) / 16_000, base: config.interimIntervalMs)
+    }
+
+    /// The pause that ends the phrase follows what was heard so far.
+    private func adaptEndpoint(text: String, plan: ExecutionPlan?) async {
+        let kind = EndpointPolicy.kind(text: text, plan: plan)
+        guard kind != endpointKind else { return }
+        endpointKind = kind
+        var settings = config.vadSettings
+        settings.silenceThresholdMs = EndpointPolicy.silenceMs(kind, base: config.vadSettings.silenceThresholdMs)
+        await vad.updateSettings(settings)
     }
 
     private func runInterimPass() async {
@@ -284,6 +304,8 @@ public actor VoiceSessionController {
         // transcript is always routed afresh, so the memo never decides what the command does.
         let plan = previewMemo.preview(transcription.normalizedText, using: runtime.router.route)
         let update = interimUpdate(transcription, plan: plan)
+        await adaptEndpoint(text: transcription.normalizedText, plan: plan)
+        guard id == captureID, isListening else { return }
         interimHistory.append(update)
         onInterimCallback?(update)
         if config.allowEarlyStart {
