@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
 echo "Building SkyDriveApp (release)..."
-swift build -c release --product SkyDriveApp
+swift build -c release -j "${JOBS:-2}" --product SkyDriveApp
 
 BIN_PATH="$ROOT_DIR/.build/release/SkyDriveApp"
 APP_DIR="$ROOT_DIR/build/SkyDrive.app"
@@ -38,9 +38,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.2.0</string>
+    <string>0.3.0</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -55,5 +55,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
 </plist>
 EOF
 
+# Ad-hoc signature (no developer identity on this Mac). macOS ties each granted permission to the signature,
+# so after a rebuild the permissions have to be switched on again.
 codesign --force --deep --sign - "$APP_DIR"
+codesign --verify --deep --strict "$APP_DIR" && echo "Signature OK (ad-hoc)"
 echo "Built app bundle: $APP_DIR"
