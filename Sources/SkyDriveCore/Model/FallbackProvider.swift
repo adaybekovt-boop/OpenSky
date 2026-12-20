@@ -15,7 +15,12 @@ public final class FallbackProvider: ModelProvider, @unchecked Sendable {
 
     public var name: String { primary.name }
     public var modelID: String { primary.modelID }
-    public var capabilities: ProviderCapabilities { primary.capabilities }
+    /// What the pair can do: it sees if either one does (a request with a picture goes to the one that sees).
+    public var capabilities: ProviderCapabilities {
+        var c = primary.capabilities
+        c.supportsVision = primary.capabilities.supportsVision || secondary.capabilities.supportsVision
+        return c
+    }
 
     static func carriesImage(_ r: ModelRequest) -> Bool {
         r.messages.contains { m in m.blocks.contains { if case .image = $0 { return true } else { return false } } }

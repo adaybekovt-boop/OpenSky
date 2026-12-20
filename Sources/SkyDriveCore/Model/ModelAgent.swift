@@ -340,7 +340,8 @@ public final class ModelAgent: @unchecked Sendable {
     private var runCounter = 0
     private var _speed: ModelSpeed
     private let systemPrompt: String
-    private let tools = ModelTools.all
+    /// A model that cannot see pictures is not offered `look_at_screen` (it would get a blank answer); `screen_ocr` reads the screen for it.
+    private let tools: [ToolSpec]
 
     public init(provider: any ModelProvider, engine: ExecutionEngine, catalog: AppCatalog, library: CommandLibrary, speed: ModelSpeed = .stored) {
         self.provider = provider
@@ -349,6 +350,8 @@ public final class ModelAgent: @unchecked Sendable {
         self.library = library
         self._speed = speed
         self.systemPrompt = ModelPrompt.system(catalog: catalog, library: library)
+        let sees = provider.capabilities.supportsVision
+        self.tools = ModelTools.all.filter { sees || $0.name != "look_at_screen" }
     }
 
     public var speed: ModelSpeed {

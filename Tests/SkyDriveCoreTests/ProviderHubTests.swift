@@ -285,6 +285,15 @@ struct FallbackTests {
         #expect(try await texts(f.stream(request())) == "слепой")
     }
 
+    @Test("the pair sees if either service does, so the screenshot tool stays offered")
+    func pairVision() {
+        let blind = FakeProvider(name: "Blind", sees: false, turns: StubProvider(turns: []))
+        let eyes = FakeProvider(name: "Eyes", sees: true, turns: StubProvider(turns: []))
+        #expect(FallbackProvider(primary: blind, secondary: eyes).capabilities.supportsVision)
+        #expect(FallbackProvider(primary: eyes, secondary: blind).capabilities.supportsVision)
+        #expect(!FallbackProvider(primary: blind, secondary: blind).capabilities.supportsVision)
+    }
+
     @Test("both services down: the second one's error reaches the person")
     func bothDown() async {
         let a = FakeProvider(name: "A", sees: true, turns: StubProvider(turns: [.init(events: [], failure: .http(status: 500, message: "a"))]))
