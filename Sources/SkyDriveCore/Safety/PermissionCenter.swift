@@ -86,7 +86,7 @@ public actor PermissionCenter {
         }
     }
 
-    static func automationStatus(_ bundleID: String, ask: Bool) -> PermissionStatus {
+    public static func automationStatus(_ bundleID: String, ask: Bool) -> PermissionStatus {
         guard NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first != nil else { return .notAsked }
         let target = NSAppleEventDescriptor(bundleIdentifier: bundleID)
         guard let desc = target.aeDesc else { return .notAsked }

@@ -128,3 +128,33 @@ struct RecheckTests {
         #expect(SpeechTextProcessor.normalizeASRPhonetics("открой сафари") == "открой Safari")
     }
 }
+
+@Suite("Updates")
+struct UpdateTests {
+    @Test("versions order like SemVer: alpha < alpha.2 < beta < release")
+    func ordering() throws {
+        let v = { (s: String) in try #require(AppVersion(s)) }
+        #expect(try v("0.0.1-alpha") < v("0.0.1-alpha.2"))
+        #expect(try v("0.0.1-alpha.2") < v("0.0.1-alpha.10"))
+        #expect(try v("0.0.1-alpha.10") < v("0.0.1-beta"))
+        #expect(try v("0.0.1-beta") < v("0.0.1"))
+        #expect(try v("v0.0.1") < v("0.0.2-alpha"))
+        #expect(try v("v0.0.1-alpha") == v("0.0.1-alpha"))
+        #expect(AppVersion("SkyDrive") == nil)
+    }
+
+    @Test("the newest non-draft release with a SkyDrive zip; pre-releases only for a pre-release app")
+    func picking() throws {
+        let json = """
+        [{"tag_name":"v0.0.3-alpha","draft":true,"prerelease":true,"body":"","assets":[{"name":"SkyDrive-0.0.3-alpha.zip","browser_download_url":"https://x/3.zip"}]},
+         {"tag_name":"v0.0.2-alpha","draft":false,"prerelease":true,"body":"новое","assets":[{"name":"notes.txt","browser_download_url":"https://x/n"},{"name":"SkyDrive-0.0.2-alpha.zip","browser_download_url":"https://x/2.zip"}]},
+         {"tag_name":"v0.0.1-alpha","draft":false,"prerelease":true,"body":"","assets":[{"name":"SkyDrive-0.0.1-alpha.zip","browser_download_url":"https://x/1.zip"}]},
+         {"tag_name":"v0.0.2-beta","draft":false,"prerelease":true,"body":"","assets":[]}]
+        """.data(using: .utf8)!
+        let r = try AppUpdater.pick(from: json, current: try #require(AppVersion("0.0.1-alpha")))
+        #expect(r?.version.description == "0.0.2-alpha")
+        #expect(r?.assetURL.absoluteString == "https://x/2.zip")
+        #expect(try AppUpdater.pick(from: json, current: try #require(AppVersion("0.0.2-alpha"))) == nil)
+        #expect(try AppUpdater.pick(from: json, current: try #require(AppVersion("0.0.1"))) == nil)   // a release app skips alphas
+    }
+}

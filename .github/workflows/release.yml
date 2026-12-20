@@ -1,0 +1,88 @@
+name: Release
+
+# Push a tag like v0.0.1-alpha (the same text as the VERSION file) and the Mac build appears in Releases.
+# The running app finds it there and updates itself.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          swift --version
+
+      - name: Version
+        id: version
+        run: |
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$TAG" != "v$VERSION" ]]; then
+            echo "::error::Tag $TAG does not match VERSION $VERSION"; exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+
+      # The same signing identity as the local builds: macOS keeps permissions across updates,
+      # and the app installs an update only if it is signed by it.
+      - name: Signing identity
+        env:
+          P12: ${{ secrets.SKYDRIVE_SIGNING_P12 }}
+          P12_PASSWORD: ${{ secrets.SKYDRIVE_SIGNING_P12_PASSWORD }}
+        run: |
+          if [[ -z "$P12" || -z "$P12_PASSWORD" ]]; then
+            echo "::error::Secrets SKYDRIVE_SIGNING_P12 and SKYDRIVE_SIGNING_P12_PASSWORD are not set. Run scripts/export_signing_for_ci.sh once."
+            exit 1
+          fi
+          KC="$RUNNER_TEMP/skydrive-signing.keychain-db"
+          PW_FILE="$RUNNER_TEMP/keychain-password"
+          openssl rand -hex 24 > "$PW_FILE"
+          security create-keychain -p "$(cat "$PW_FILE")" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$(cat "$PW_FILE")" "$KC"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$(cat "$PW_FILE")" "$KC" > /dev/null
+          rm -f "$RUNNER_TEMP/signing.p12"
+          echo "SKYDRIVE_SIGN_KEYCHAIN=$KC" >> "$GITHUB_ENV"
+          echo "SKYDRIVE_SIGN_PASSWORD_FILE=$PW_FILE" >> "$GITHUB_ENV"
+
+      - name: Build
+        env:
+          JOBS: "4"
+          SKYDRIVE_ZIP: "1"
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: bash scripts/build_app.sh
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          PRE=""
+          [[ "$VERSION" == *-* ]] && PRE="--prerelease"
+          NOTES="$RUNNER_TEMP/notes.md"
+          git log --pretty='- %s' "$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || git rev-list --max-parents=0 HEAD)..$TAG" > "$NOTES" 2>/dev/null || echo "SkyDrive $VERSION" > "$NOTES"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "build/SkyDrive-$VERSION.zip" --clobber
+          else
+            gh release create "$TAG" "build/SkyDrive-$VERSION.zip" $PRE --title "SkyDrive $VERSION" --notes-file "$NOTES"
+          fi
+
+      - name: Clean up
+        if: always()
+        run: |
+          [[ -n "${SKYDRIVE_SIGN_KEYCHAIN:-}" ]] && security delete-keychain "$SKYDRIVE_SIGN_KEYCHAIN" || true

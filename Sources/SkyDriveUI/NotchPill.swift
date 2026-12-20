@@ -497,38 +497,35 @@ struct PillView: View {
         return "Готов к команде"
     }
 
-    private var stateGlyph: String {
-        if viewModel.agentPhase == .awaitingConfirmation { return "hand.raised" }
-        if viewModel.agentPhase == .thinking { return viewModel.connectionSlow ? "wifi.exclamationmark" : "ellipsis" }
-        if busy { return "cursorarrow.motionlines" }
-        if viewModel.isStartingVoice { return "circle.dotted" }
-        if viewModel.isListening { return "waveform" }
-        if viewModel.uiState == .error { return "exclamationmark.circle" }
-        if state.completed && viewModel.traces.first?.status == .succeeded { return "checkmark" }
-        return "command"
+    private var orbMood: AgentOrb.Mood {
+        if viewModel.agentPhase == .awaitingConfirmation { return .waiting }
+        if viewModel.uiState == .error { return .error }
+        if busy { return viewModel.connectionSlow && viewModel.agentPhase == .thinking ? .slow : .working }
+        if viewModel.isStartingVoice || viewModel.isListening { return .listening }
+        if state.completed && viewModel.traces.first?.status == .succeeded { return .done }
+        return .idle
     }
 
     private var expandedBody: some View {
-        HStack(spacing: 4) {
-            Image(systemName: stateGlyph)
-                .font(.system(size: 19, weight: .medium))
-                .foregroundStyle(viewModel.uiState == .error ? Color(nsColor: .systemRed)
-                                 : (viewModel.connectionSlow && viewModel.agentPhase == .thinking ? Color(nsColor: .systemOrange) : Color.accentColor))
-                .symbolEffect(.variableColor.iterative.reversing, isActive: viewModel.isListening && !reducedMotion && !busy)
+        HStack(spacing: 6) {
+            AgentOrb(mood: orbMood, reducedMotion: reducedMotion)
                 .frame(width: 40, height: 40)
                 .accessibilityLabel(phaseLabel)
 
             if editable && !viewModel.isStartingVoice && !viewModel.isListening {
                 TextField("Введите команду", text: text)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 16))
+                    .font(.system(size: 15.5, weight: .regular))
                     .accessibilityLabel("Команда")
                     .focused($focused)
                     .onSubmit { guard canSubmit else { return }; viewModel.executeCurrentInput() }
                     .onExitCommand(perform: onClose)
             } else {
                 Text(viewModel.isListening && !viewModel.interimTranscript.isEmpty ? viewModel.interimTranscript : phaseLabel)
-                    .font(.system(size: 16))
+                    .font(.system(size: 15.5, weight: viewModel.isListening ? .regular : .medium))
+                    .foregroundStyle(viewModel.isListening && !viewModel.interimTranscript.isEmpty ? Color.primary : Color.secondary)
+                    .contentTransition(.opacity)
+                    .animation(.easeOut(duration: 0.18), value: phaseLabel)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -540,25 +537,26 @@ struct PillView: View {
                     .accessibilityLabel("Шаг \(viewModel.stepIndex + 1) из \(viewModel.stepTotal)")
             }
             if busy {
-                // Status only. The separate «Стоп» control remains visible throughout a run.
-                if reducedMotion || viewModel.agentPhase == .awaitingConfirmation {
-                    Image(systemName: viewModel.agentPhase == .awaitingConfirmation ? "pause.circle" : "ellipsis")
-                        .frame(width: 40, height: 40).accessibilityHidden(true)
-                } else {
-                    SpinningRing(color: .secondaryLabelColor).frame(width: 18, height: 18)
-                        .frame(width: 40, height: 40).accessibilityHidden(true)
-                }
+                // The orb already shows the work; the separate «Стоп» control stays visible throughout a run.
+                Color.clear.frame(width: 8, height: 40).accessibilityHidden(true)
             } else if canSubmit && !viewModel.isStartingVoice {
                 Button(action: { viewModel.executeCurrentInput() }) {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 26))
-                        .foregroundStyle(Color.accentColor).frame(width: 40, height: 40)
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(Color.accentColor))
+                        .frame(width: 40, height: 40)
                 }
                 .buttonStyle(.plain).accessibilityLabel("Выполнить команду")
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
             } else {
                 Button(action: onMic) {
                     Image(systemName: viewModel.isListening ? "mic.fill" : "mic")
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(viewModel.isListening ? Color.accentColor : Color.primary)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(viewModel.isListening ? Color.white : Color.primary.opacity(0.85))
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(viewModel.isListening ? Color.accentColor : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06)))
                         .frame(width: 40, height: 40).contentShape(Circle())
                 }
                 .disabled(viewModel.isStartingVoice).buttonStyle(.plain)
@@ -569,6 +567,55 @@ struct PillView: View {
         .onChange(of: editable) { _, now in if now && state.isExpanded { focused = true } }
         .onChange(of: state.focusTrigger) { _, _ in focused = true }
         .onAppear { if state.isExpanded { focused = true } }
+    }
+}
+
+/// The agent itself: a small glassy orb whose colour and motion say what it is doing.
+/// Idle it is still (no timers); listening it breathes; working a ring runs around it in the render server.
+struct AgentOrb: View {
+    enum Mood: Equatable { case idle, listening, working, slow, waiting, error, done }
+    let mood: Mood
+    let reducedMotion: Bool
+
+    private var colors: [Color] {
+        switch mood {
+        case .waiting, .slow: return [Color(red: 1.0, green: 0.72, blue: 0.25), Color(red: 1.0, green: 0.45, blue: 0.20)]
+        case .error: return [Color(red: 1.0, green: 0.45, blue: 0.42), Color(red: 0.86, green: 0.18, blue: 0.25)]
+        case .done: return [Color(red: 0.45, green: 0.92, blue: 0.62), Color(red: 0.13, green: 0.70, blue: 0.42)]
+        default: return [Color(red: 0.42, green: 0.80, blue: 1.0), Color(red: 0.36, green: 0.42, blue: 1.0), Color(red: 0.66, green: 0.38, blue: 1.0)]
+        }
+    }
+
+    private var core: some View {
+        ZStack {
+            Circle().fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+            // A soft highlight: reads as a sphere, not a flat dot.
+            Circle()
+                .fill(RadialGradient(colors: [.white.opacity(0.55), .white.opacity(0)], center: UnitPoint(x: 0.32, y: 0.28), startRadius: 0, endRadius: 9))
+            if mood == .done {
+                Image(systemName: "checkmark").font(.system(size: 9.5, weight: .heavy)).foregroundStyle(.white)
+            } else if mood == .error {
+                Image(systemName: "exclamationmark").font(.system(size: 9.5, weight: .heavy)).foregroundStyle(.white)
+            }
+        }
+        .frame(width: 20, height: 20)
+        .shadow(color: colors.last!.opacity(mood == .idle ? 0.35 : 0.6), radius: mood == .idle ? 4 : 7)
+    }
+
+    var body: some View {
+        ZStack {
+            if mood == .listening && !reducedMotion {
+                PhaseAnimator([1.0, 1.16]) { scale in
+                    core.scaleEffect(scale)
+                } animation: { _ in .easeInOut(duration: 0.65) }
+            } else {
+                core
+            }
+            if (mood == .working || mood == .slow) && !reducedMotion {
+                SpinningRing(color: NSColor(colors.first!)).frame(width: 30, height: 30)
+            }
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: mood)
     }
 }
 

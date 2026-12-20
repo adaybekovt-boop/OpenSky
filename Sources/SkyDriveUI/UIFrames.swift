@@ -54,10 +54,10 @@ public enum UIFrames {
             let settings = SettingsView(model: SettingsModel(viewModel: vm))
             out += try saveWindow(AnyView(settings), "settings_\(suffix)", dark: dark, size: CGSize(width: 560, height: 728), to: directory)
             vm.scanDone = 214; vm.scanTotal = 361
-            for step in FirstRunStep.allCases {
-                let model = FirstRunModel(viewModel: vm, startingAt: step, autoScan: false)
-                out += try saveWindow(AnyView(FirstRunView(model: model)), "firstrun_\(step.rawValue + 1)_\(suffix)", dark: dark, size: CGSize(width: 520, height: 420), to: directory)
-            }
+            let setup = SetupModel(viewModel: vm)
+            setup.preview([.microphone: .done, .accessibility: .missing, .voice: .working(0.42), .inputMonitoring: .done,
+                           .automation: .missing, .screenRecording: .missing, .key: .done])
+            out += try saveWindow(AnyView(SetupView(model: setup, version: "0.0.1-alpha", appeared: true)), "setup_\(suffix)", dark: dark, size: CGSize(width: 560, height: 680), to: directory)
         }
         return out
     }

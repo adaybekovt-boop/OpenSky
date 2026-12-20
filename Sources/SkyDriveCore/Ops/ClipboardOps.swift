@@ -21,7 +21,7 @@ struct ClipboardOps: OperationHandler {
             let t = try OpArgs.string(op, "text")
             pb.clearContents()
             pb.setString(t, forType: .string)
-            return HandActionResult(tier: .urlAndWorkspace, summary: "Скопировано: \(t.prefix(60))")
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Скопировано в буфер: \(t.count) симв.")
         case "clip.clear":
             pb.clearContents()
             return HandActionResult(tier: .urlAndWorkspace, summary: "Буфер очищен")

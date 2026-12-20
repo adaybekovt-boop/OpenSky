@@ -17,8 +17,14 @@ cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/SkyDrive"
 # The command library is data: it ships inside the bundle and is read from there at run time.
 mkdir -p "$APP_DIR/Contents/Resources/commands"
 cp "$ROOT_DIR"/Commands/*.json "$APP_DIR/Contents/Resources/commands/"
+cp "$ROOT_DIR/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 
-cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
+# One version for the app, the release tag and the updater: VERSION (e.g. 0.0.1-alpha).
+VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"
+SHORT_VERSION="${VERSION%%-*}"
+BUILD_NUMBER="${BUILD_NUMBER:-$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo 1)}"
+
+cat > "$APP_DIR/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -38,13 +44,17 @@ cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.0</string>
+    <string>$SHORT_VERSION</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>$BUILD_NUMBER</string>
+    <key>SKYNTVersion</key>
+    <string>$VERSION</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.productivity</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
-    <key>LSUIElement</key>
-    <true/>
     <key>NSAppleEventsUsageDescription</key>
     <string>SkyDrive использует AppleScript для быстрого управления Finder и системными приложениями без кликов.</string>
     <key>NSMicrophoneUsageDescription</key>
@@ -58,8 +68,9 @@ EOF
 # macOS ties each granted permission (Accessibility, Microphone, Automation) to the signature's designated
 # requirement. A permanent local identity keeps it the same across rebuilds, so permissions survive.
 # It lives in its own keychain (password generated locally, readable only by this user); without it, ad-hoc.
-SIGN_KC="$HOME/Library/Keychains/skydrive-signing.keychain-db"
-SIGN_PW="$HOME/Library/Application Support/SkyDrive/signing/keychain-password"
+# CI passes its own temporary keychain with the same identity (see .github/workflows/release.yml).
+SIGN_KC="${SKYDRIVE_SIGN_KEYCHAIN:-$HOME/Library/Keychains/skydrive-signing.keychain-db}"
+SIGN_PW="${SKYDRIVE_SIGN_PASSWORD_FILE:-$HOME/Library/Application Support/SkyDrive/signing/keychain-password}"
 SIGN_ID=""
 if [[ -f "$SIGN_KC" && -f "$SIGN_PW" ]] && security unlock-keychain -p "$(cat "$SIGN_PW")" "$SIGN_KC" 2>/dev/null; then
     SIGN_ID=$(security find-identity -p codesigning "$SIGN_KC" | awk '/"SkyDrive Local Signing"/ {print $2; exit}')
@@ -77,4 +88,12 @@ else
     echo "No SkyDrive Local Signing identity in $SIGN_KC. Restore it, or build ad-hoc on purpose with SKYDRIVE_ADHOC=1." >&2
     exit 1
 fi
-echo "Built app bundle: $APP_DIR"
+echo "Built app bundle: $APP_DIR ($VERSION, build $BUILD_NUMBER)"
+
+# A release archive for GitHub: SkyDrive-<version>.zip, the name the updater looks for.
+if [[ "${SKYDRIVE_ZIP:-0}" == "1" ]]; then
+    ZIP="$ROOT_DIR/build/SkyDrive-$VERSION.zip"
+    rm -f "$ZIP"
+    /usr/bin/ditto -c -k --keepParent "$APP_DIR" "$ZIP"
+    echo "Release archive: $ZIP"
+fi

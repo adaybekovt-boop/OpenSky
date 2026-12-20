@@ -19,8 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var pill: NotchPill?
     private var settingsWindow: NSWindow?
     private var settingsModel: SettingsModel?
-    private var firstRunModel: FirstRunModel?
-    private var firstRunWindow: NSWindow?
+    private var setupModel: SetupModel?
+    private var setupWindow: NSWindow?
+    private let updates = UpdateController()
     private var journalWindow: NSWindow?
     private var dryRunItem: NSMenuItem?
     private var recordingItem: NSMenuItem?
@@ -30,7 +31,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var activateObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        // A Dock icon: the app can always be found, opened and quit like any other.
+        NSApp.setActivationPolicy(.regular)
         PermissionCenter.promptsEnabled = true
         AppActivationTracker.shared.start()
         setupMainMenu()
@@ -76,7 +78,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
 
         Task { await viewModel.bootstrap() }
-        if !FirstRunModel.isDone { showFirstRun() } else { pill?.showIdleIfNeeded() }
+        // A new signature or a cleaned cache can take a requirement away: the setup screen comes back for it.
+        if !SetupModel.isDone || !SetupModel.requiredReady { showSetup() } else { pill?.showIdleIfNeeded() }
+        updates.canRestartNow = { [weak self] in
+            guard let self else { return false }
+            return self.viewModel.agentPhase == .idle && self.viewModel.uiState != .running && !self.viewModel.isListening
+                && self.setupWindow?.isVisible != true
+        }
+        updates.onNote = { [weak self] line in self?.overlay.showNote([line], seconds: 6) }
+        updates.start()
     }
 
     /// Everything that needs the runtime, as soon as it exists.
@@ -202,8 +212,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         journal.target = self
         let settings = NSMenuItem(title: "Настройки…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
+        let setup = NSMenuItem(title: "Настройка доступа…", action: #selector(showSetup), keyEquivalent: "")
+        setup.target = self
+        let update = NSMenuItem(title: "Проверить обновления", action: #selector(checkUpdates), keyEquivalent: "")
+        update.target = self
         let quit = NSMenuItem(title: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        [command, stop, .separator(), dry, rec, journal, settings, .separator(), quit].forEach { menu.addItem($0) }
+        [command, stop, .separator(), dry, rec, journal, setup, settings, update, .separator(), quit].forEach { menu.addItem($0) }
         item.menu = menu
         statusItem = item
     }
@@ -246,7 +260,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let appItem = NSMenuItem(); main.addItem(appItem)
         let app = NSMenu()
         app.addItem(withTitle: "Настройки…", action: #selector(showSettings), keyEquivalent: ",").target = self
-        app.addItem(withTitle: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.addItem(withTitle: "Настройка доступа…", action: #selector(showSetup), keyEquivalent: "").target = self
+        app.addItem(withTitle: "Проверить обновления", action: #selector(checkUpdates), keyEquivalent: "").target = self
+        app.addItem(.separator())
+        app.addItem(withTitle: "Скрыть SkyDrive", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Выйти из SkyDrive", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = app
         let editItem = NSMenuItem(); main.addItem(editItem)
         let edit = NSMenu(title: "Правка")
@@ -324,43 +342,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
-    private func showFirstRun() {
-        if let w = firstRunWindow {
+    @objc private func showSetup() {
+        if let w = setupWindow {
+            setupModel?.startWatching()
             NSApp.activate(ignoringOtherApps: true)
             w.makeKeyAndOrderFront(nil)
             return
         }
-        let model = FirstRunModel(viewModel: viewModel)
-        firstRunModel = model
-        let host = NSHostingController(rootView: FirstRunView(model: model))
+        let model = SetupModel(viewModel: viewModel)
+        setupModel = model
+        let host = NSHostingController(rootView: SetupView(model: model))
         let w = NSWindow(contentViewController: host)
         w.title = "SkyDrive"
         w.titleVisibility = .hidden
-        w.styleMask = [.titled, .closable, .fullSizeContentView]
+        w.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         w.titlebarAppearsTransparent = true
+        w.isMovableByWindowBackground = true
         w.isReleasedWhenClosed = false
         w.center()
         w.delegate = self
         model.onFinish = { [weak self, weak w] in
             w?.close()
-            self?.pill?.showIdleIfNeeded()
+            self?.viewModel.refreshPermissions()
+            self?.openPill(startVoice: false)
         }
-        model.onMicPromptReturned = { [weak self, weak w] in
-            guard let self, let w, self.firstRunWindow === w else { return }
-            self.viewModel.refreshPermissions()
-            self.showFirstRun()
-        }
-        firstRunWindow = w
+        setupWindow = w
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
     }
 
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
-        if window === firstRunWindow {
-            firstRunModel?.close()
-            firstRunModel = nil
-            firstRunWindow = nil
+        if window === setupWindow {
+            setupModel?.stopWatching()
             pill?.showIdleIfNeeded()
         } else if window === settingsWindow {
             settingsModel?.stopWatching()
@@ -368,10 +382,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !FirstRunModel.isDone { showFirstRun() }
-        else { openPill(startVoice: false) }
+        // The Dock icon opens the app's own window: what is set up, what is missing, «Начать».
+        showSetup()
         return true
     }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Команда", action: #selector(togglePill), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Настройка доступа…", action: #selector(showSetup), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Настройки…", action: #selector(showSettings), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Проверить обновления", action: #selector(checkUpdates), keyEquivalent: "").target = self
+        return menu
+    }
+
+    @objc private func checkUpdates() { updates.check(manual: true) }
 
     @objc private func showJournal() {
         if journalWindow == nil {

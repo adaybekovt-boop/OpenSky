@@ -86,6 +86,14 @@ struct ToolMapper {
                 args["submit"] = "1"
             }
             return one(call, .op(OpCall("text.paste", args)), args["submit"] == "1" ? "Вставляю и отправляю" : "Вставляю текст", .interactive)
+        case "copy_text":
+            var text = need("text")
+            if let ref = need("artifact") {
+                guard let a = memory?.artifact(ref) else { return fail("нет текста \(ref): он не сохранён или устарел") }
+                text = a.text
+            }
+            guard let text else { return fail("нечего копировать: дай artifact или text") }
+            return one(call, .op(OpCall("clip.set", ["text": text])), "Копирую в буфер", .interactive)
         case "reply":
             guard let t = need("text") else { return fail("нет текста") }
             var args = ["text": t]

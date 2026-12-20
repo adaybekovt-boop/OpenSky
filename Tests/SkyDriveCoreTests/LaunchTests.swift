@@ -23,13 +23,14 @@ struct LaunchTests {
         var attached = 0
         let vm = SkyDriveViewModel(makeRuntime: { loads += 1; await Task.yield(); return rt })
         vm.onRuntimeReady = { _ in await Task.yield(); attached += 1 }
-        let wizard = FirstRunModel(viewModel: vm, startingAt: .microphone)
+        let setup = SetupModel(viewModel: vm)
+        let before = setup.state(.microphone)
         vm.inputText = "открой Brave"
         vm.executeCurrentInput()
         #expect(vm.uiState == .running)
         await vm.bootstrap()
         await vm.waitForCurrentCommand()
-        #expect(wizard.step == .microphone)
+        #expect(setup.state(.microphone) == before)      // a command never touches the setup screen
         #expect(loads == 1 && attached == 1)
         #expect(vm.traces.count == 1)
         let trace = try #require(vm.traces.first)
@@ -83,14 +84,13 @@ struct LaunchTests {
         await vc.stopListening()
     }
 
-    @Test @MainActor func pregrantedMic() {
-        let wizard = FirstRunModel(viewModel: SkyDriveViewModel(), microphoneGranted: true)
-        wizard.next()
-        #expect(wizard.step == .accessibility || wizard.step == .apps)
-        wizard.close()
-        let step = wizard.step
-        wizard.next()
-        #expect(wizard.step == step)
+    @Test @MainActor func setupNeedsTheThreeRequired() {
+        let setup = SetupModel(viewModel: SkyDriveViewModel())
+        setup.preview([.microphone: .done, .accessibility: .done, .voice: .working(0.5)])
+        #expect(!setup.canStart)
+        setup.preview([.microphone: .done, .accessibility: .done, .voice: .done, .key: .missing, .screenRecording: .missing])
+        #expect(setup.canStart)                         // the optional ones never block «Начать»
+        #expect(SetupItem.allCases.filter(\.isRequired) == [.microphone, .accessibility, .voice])
     }
 
     @Test func riskyRepeatNeedsNewConsent() async {
