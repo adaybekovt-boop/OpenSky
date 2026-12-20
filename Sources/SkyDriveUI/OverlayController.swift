@@ -89,6 +89,7 @@ public final class OverlayController {
     }
     public private(set) var phase: AgentPhase = .idle
     /// For the menu bar icon and for starting / ending the input monitor.
+    public var onScreensChanged: (@MainActor () -> Void)?
     public var onPhase: (@MainActor (AgentPhase) -> Void)?
     /// «Да» / «Нет» pressed on the card (Return / Esc included).
     public var onAnswer: (@MainActor (Bool) -> Void)? {
@@ -206,6 +207,7 @@ public final class OverlayController {
         hideWork?.cancel(); hideWork = nil
         guard cursorEnabled else { return }
         if visible { return }
+        guard !NSScreen.screens.isEmpty else { return }
         visible = true
         hideEpoch += 1                      // a hide that is still fading out must not close what is shown now
         rebuildWindows()
@@ -227,6 +229,7 @@ public final class OverlayController {
     }
 
     private func hideNow() {
+        hideWork?.cancel()
         hideWork = nil
         flightToken += 1
         stopPanel.hide()
@@ -235,6 +238,8 @@ public final class OverlayController {
         hideEpoch += 1
         let epoch = hideEpoch
         for w in windows.values {
+            w.cursor.stopBreathing()
+            w.cursor.cancelFlight()
             w.cursor.setThinking(false)
             w.cursor.setCaption(nil, flipLeft: false)
             w.hideTarget()
@@ -268,14 +273,33 @@ public final class OverlayController {
     }
 
     private func screensChanged() {
-        guard visible else { windows.removeAll(); return }
+        flightToken += 1
+        current?.cursor.cancelFlight()
+        current?.hideTarget()
+        onScreensChanged?()
+        card.reposition()
+        stopPanel.reposition()
+        guard visible, !NSScreen.screens.isEmpty else {
+            for w in windows.values { w.cursor.removeAllAnimations(); w.orderOut(nil) }
+            current = nil
+            visible = false
+            windows.removeAll()
+            return
+        }
         let was = current
         rebuildWindows()
         let screen = screenContaining(NSEvent.mouseLocation)
         let now = windows[displayID(of: screen)]
         if let was, was !== now { was.cursor.stopBreathing(); was.cursor.setThinking(false); was.cursor.holder.opacity = 0 }
         current = now
-        if let now, now !== was { now.cursor.fadeIn(); now.cursor.startBreathing() }
+        if let now, now !== was {
+            let mouse = NSEvent.mouseLocation
+            now.cursor.holder.position = CGPoint(x: mouse.x - screen.frame.minX, y: mouse.y - screen.frame.minY)
+            now.cursor.fadeIn()
+            now.cursor.startBreathing()
+            now.cursor.setThinking(phase == .thinking)
+            now.cursor.setCaption(lastCaption, flipLeft: flipLeft)
+        }
     }
 
     private func displayID(of screen: NSScreen) -> CGDirectDisplayID {
@@ -310,6 +334,7 @@ public final class OverlayController {
         guard cursorEnabled, let (w, p) = resolve(globalPoint) else { done?(); return }
         if let old = current, old !== w {
             // Another display: the old cursor leaves, the new one appears at the target (no flight across the gap).
+            old.cursor.cancelFlight()
             old.cursor.stopBreathing()
             old.cursor.setThinking(false)
             old.cursor.setCaption(nil, flipLeft: false)
@@ -319,6 +344,7 @@ public final class OverlayController {
             w.cursor.holder.position = p
             w.cursor.fadeIn()
             w.cursor.startBreathing()
+            w.cursor.setCaption(lastCaption, flipLeft: flipLeft)
             if !suspended { w.orderFrontRegardless() }
         }
         if let local = local(of: ringRect, in: w) { w.showTarget(local) }

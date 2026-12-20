@@ -170,7 +170,7 @@ struct EngineOpsTests {
     func declinedDoesNotRun() async {
         let handler = CountingHandler(ops: ["msg.send"])
         let confirm = ScriptedConfirmation(answer: false)
-        let engine = ExecutionEngine(registry: OpRegistry(handlers: [handler]))
+        let engine = ExecutionEngine(traceRecorder: TraceRecorder(logFileURL: nil), registry: OpRegistry(handlers: [handler]))
         await engine.configure(confirmation: confirm)
         let plan = opPlan([("send", OpCall("msg.send", ["to": "Маша", "text": "привет"]))])
         let out = await engine.execute(plan: plan)
@@ -185,7 +185,7 @@ struct EngineOpsTests {
     func acceptedRuns() async {
         let handler = CountingHandler(ops: ["msg.send"])
         let confirm = ScriptedConfirmation(answer: true)
-        let engine = ExecutionEngine(registry: OpRegistry(handlers: [handler]))
+        let engine = ExecutionEngine(traceRecorder: TraceRecorder(logFileURL: nil), registry: OpRegistry(handlers: [handler]))
         await engine.configure(confirmation: confirm)
         let out = await engine.execute(plan: opPlan([("send", OpCall("msg.send", ["to": "Маша", "text": "привет"]))]))
         #expect(handler.count == 1)
@@ -198,7 +198,7 @@ struct EngineOpsTests {
     @Test("Without a confirmation provider a risky plan is reported, not executed")
     func noProvider() async {
         let handler = CountingHandler(ops: ["msg.send"])
-        let engine = ExecutionEngine(registry: OpRegistry(handlers: [handler]))
+        let engine = ExecutionEngine(traceRecorder: TraceRecorder(logFileURL: nil), registry: OpRegistry(handlers: [handler]))
         let out = await engine.execute(plan: opPlan([("send", OpCall("msg.send", ["to": "Маша", "text": "привет"]))]))
         #expect(handler.count == 0)
         #expect(out.trace.status == .requiresConfirmation)
@@ -207,7 +207,7 @@ struct EngineOpsTests {
     @Test("Data cannot lower the engine's risk table")
     func declaredRiskCannotLower() async {
         let handler = CountingHandler(ops: ["msg.send"])
-        let engine = ExecutionEngine(registry: OpRegistry(handlers: [handler]))
+        let engine = ExecutionEngine(traceRecorder: TraceRecorder(logFileURL: nil), registry: OpRegistry(handlers: [handler]))
         await engine.configure(confirmation: ScriptedConfirmation(answer: false))
         let out = await engine.execute(plan: opPlan([("send", OpCall("msg.send", ["to": "x", "text": "y"]))], declared: .reversible))
         #expect(handler.count == 0)
@@ -218,7 +218,7 @@ struct EngineOpsTests {
     func reversibleNoQuestion() async {
         let handler = CountingHandler(ops: ["vol.set"])
         let confirm = ScriptedConfirmation(answer: false)
-        let engine = ExecutionEngine(registry: OpRegistry(handlers: [handler]))
+        let engine = ExecutionEngine(traceRecorder: TraceRecorder(logFileURL: nil), registry: OpRegistry(handlers: [handler]))
         await engine.configure(confirmation: confirm)
         let out = await engine.execute(plan: opPlan([("v", OpCall("vol.set", ["value": "30"]))]))
         #expect(out.trace.status == .succeeded)
@@ -228,7 +228,7 @@ struct EngineOpsTests {
     @Test("Dry run shows the plan and executes nothing")
     func dryRun() async {
         let handler = CountingHandler(ops: ["vol.set", "msg.send"])
-        let engine = ExecutionEngine(registry: OpRegistry(handlers: [handler]))
+        let engine = ExecutionEngine(traceRecorder: TraceRecorder(logFileURL: nil), registry: OpRegistry(handlers: [handler]))
         var opts = RunOptions()
         opts.dryRun = true
         await engine.configure(options: opts)
@@ -241,7 +241,7 @@ struct EngineOpsTests {
     @Test("Stop: no step starts after the stop request (checked on the trace)")
     func stopCutsSeries() async throws {
         let handler = CountingHandler(ops: ["slow.step"], delayMs: 150)
-        let engine = ExecutionEngine(registry: OpRegistry(handlers: [handler]))
+        let engine = ExecutionEngine(traceRecorder: TraceRecorder(logFileURL: nil), registry: OpRegistry(handlers: [handler]))
         let steps = (1...5).map { ("s\($0)", OpCall("slow.step", ["n": "\($0)"])) }
         let plan = opPlan(steps, chain: true)
         let run = Task { await engine.execute(plan: plan) }
@@ -259,7 +259,7 @@ struct EngineOpsTests {
     @Test("Repeat runs the previous successful plan again")
     func repeatPlan() async {
         let handler = CountingHandler(ops: ["vol.set"])
-        let engine = ExecutionEngine(registry: OpRegistry(handlers: [handler]))
+        let engine = ExecutionEngine(traceRecorder: TraceRecorder(logFileURL: nil), registry: OpRegistry(handlers: [handler]))
         _ = await engine.execute(plan: opPlan([("v", OpCall("vol.set", ["value": "30"]))]))
         let rep = ExecutionPlan(inputText: "повтори", routeName: "agent.repeat", confidence: 1,
                                 steps: [PlanStep(id: "r", action: .op(OpCall("agent.repeat")), description: "Повторить")])

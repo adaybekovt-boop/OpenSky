@@ -64,7 +64,11 @@ public actor VoiceSessionController {
     private var recordingStartInstant: ContinuousClock.Instant?
     private var lastSpeechInstant: ContinuousClock.Instant?
     private var interimTask: Task<Void, Never>?
-    private var isListening: Bool = false
+    private var isListening = false
+    private var captureID = 0
+    private var chunks: AsyncStream<AudioChunk>.Continuation?
+    private var onFailure: (@Sendable (String) -> Void)?
+    private var beforeExecution: (@MainActor @Sendable () -> Void)?
     private var reuseContext: BatchWindowReuseContext?
     private var interimHistory: [InterimUpdate] = []
     private var lastInterimRouteKey: String?
@@ -98,11 +102,15 @@ public actor VoiceSessionController {
     public func setCallbacks(
         onInterim: (@Sendable (InterimUpdate) -> Void)? = nil,
         onFinal: (@Sendable (VoiceCommandOutcome) -> Void)? = nil,
-        onStatus: (@Sendable (String) -> Void)? = nil
+        onStatus: (@Sendable (String) -> Void)? = nil,
+        onFailure: (@Sendable (String) -> Void)? = nil,
+        beforeExecution: (@MainActor @Sendable () -> Void)? = nil
     ) {
         self.onInterimCallback = onInterim
         self.onFinalCallback = onFinal
         self.onStatusCallback = onStatus
+        self.onFailure = onFailure
+        self.beforeExecution = beforeExecution
     }
 
     /// Pre-loads Silero VAD + Parakeet v3 Core ML and warms up the microphone engine ahead of hotkey press.
@@ -122,8 +130,20 @@ public actor VoiceSessionController {
     /// Hotkey start: flips warm microphone capture ON without waiting for hardware startup.
     @discardableResult
     public func startListening() async throws -> Double {
+        let mic = microphone
+        return try await startListening(using: { try mic.startRecording(onChunk: $0) })
+    }
+
+    // The input boundary is injectable so tests never have to start the hardware.
+    typealias CaptureStart = @Sendable (@escaping @Sendable (AudioChunk) -> Void) throws -> Double
+    @discardableResult
+    func startListening(using start: CaptureStart) async throws -> Double {
         if isListening { return 0 }
+        captureID += 1
+        let id = captureID
         await vad.reset()
+        guard id == captureID else { throw CancellationError() }
+        try Task.checkCancellation()
         activeRecordingBuffer.removeAll(keepingCapacity: true)
         interimHistory.removeAll(keepingCapacity: true)
         lastInterimRouteKey = nil
@@ -132,15 +152,16 @@ public actor VoiceSessionController {
         reuseContext = BatchWindowReuseContext()
         recordingStartInstant = ContinuousClock().now
         lastSpeechInstant = nil
+        // A single consumer preserves tap order across VAD awaits, including the pre-roll.
+        let (stream, continuation) = AsyncStream<AudioChunk>.makeStream()
+        let toggleMs = try start { chunk in continuation.yield(chunk) }
+        chunks = continuation
         isListening = true
-
-        let toggleMs = try microphone.startRecording { [weak self] chunk in
-            guard let self else { return }
-            Task {
-                await self.ingestLiveChunk(chunk)
+        Task { [weak self] in
+            for await chunk in stream {
+                guard let self, await self.consume(chunk, id: id) else { break }
             }
         }
-
         startInterimLoop()
         onStatusCallback?("Слушаю… (старт записи \(String(format: "%.2f", toggleMs)) мс)")
         return toggleMs
@@ -148,6 +169,13 @@ public actor VoiceSessionController {
 
     /// Stops active capture while keeping the microphone warm.
     public func stopListening() {
+        captureID += 1
+        endCapture()
+    }
+
+    private func endCapture() {
+        chunks?.finish()
+        chunks = nil
         isListening = false
         microphone.stopRecording()
         interimTask?.cancel()
@@ -160,15 +188,15 @@ public actor VoiceSessionController {
 
     // MARK: - Live microphone ingestion
 
-    private func ingestLiveChunk(_ chunk: AudioChunk) async {
-        guard isListening else { return }
+    private func consume(_ chunk: AudioChunk, id: Int) async -> Bool {
+        guard isListening, id == captureID else { return false }
         activeRecordingBuffer.append(contentsOf: chunk.samples)
 
         do {
             let events = try await vad.process(samples: chunk.samples)
-            if await vad.isCurrentlySpeaking() {
-                lastSpeechInstant = chunk.capturedAt
-            }
+            let speaking = await vad.isCurrentlySpeaking()
+            guard isListening, id == captureID else { return false }
+            if speaking { lastSpeechInstant = chunk.capturedAt }
             for event in events {
                 switch event {
                 case .speechStarted:
@@ -177,19 +205,28 @@ public actor VoiceSessionController {
                     let audioSamples = activeRecordingBuffer
                     let vadPauseMs = Double(detectedAtSample - lastSpeechSample) / 16.0
                     let speechEndInstant = lastSpeechInstant ?? chunk.capturedAt
-                    stopListening()
+                    endCapture()
                     await finalizeUtterance(
-                        samples: audioSamples,
+                        id: id, samples: audioSamples,
                         vadPauseMs: vadPauseMs,
                         vadComputeMs: vadComputeMs,
                         speechEndInstant: speechEndInstant
                     )
-                    return
+                    return false
                 }
             }
+            return true
         } catch {
-            onStatusCallback?("Ошибка VAD: \(error.localizedDescription)")
+            guard id == captureID else { return false }
+            endCapture()
+            fail("Ошибка VAD: \(error.localizedDescription)")
+            return false
         }
+    }
+
+    private func fail(_ message: String) {
+        onStatusCallback?(message)
+        onFailure?(message)
     }
 
     private func startInterimLoop() {
@@ -210,7 +247,11 @@ public actor VoiceSessionController {
 
     private func runInterimPass() async {
         guard isListening, !earlyStarted else { return }
-        let minSamples = Int(max(config.minInterimAudioMs, LoadGovernor.now().minInterimAudioMs) * 16.0)
+        let id = captureID
+        let minimum = max(config.minInterimAudioMs, LoadGovernor.now().minInterimAudioMs)
+        // Power mode may change while the interim loop sleeps (minimal uses infinity).
+        guard minimum.isFinite else { return }
+        let minSamples = Int(minimum * 16.0)
         guard activeRecordingBuffer.count >= minSamples else { return }
         // Nothing said yet (leading silence) or nothing new since the last pass: reading it again would only burn power.
         guard lastSpeechInstant != nil, activeRecordingBuffer.count - lastInterimSampleCount >= 2400 else { return }
@@ -218,7 +259,7 @@ public actor VoiceSessionController {
         let snapshotSamples = activeRecordingBuffer
 
         guard let transcription = try? await asr.transcribe(snapshotSamples, reuse: reuseContext) else { return }
-        guard !transcription.normalizedText.isEmpty else { return }
+        guard id == captureID, isListening, !Task.isCancelled, !transcription.normalizedText.isEmpty else { return }
 
         let plan = runtime.router.route(transcription.normalizedText)
         let incomplete = SpeechTextProcessor.isLikelyIncomplete(transcription.normalizedText)
@@ -274,7 +315,7 @@ public actor VoiceSessionController {
     }
 
     private func finalizeUtterance(
-        samples: [Float],
+        id: Int, samples: [Float],
         vadPauseMs: Double,
         vadComputeMs: Double,
         speechEndInstant: ContinuousClock.Instant
@@ -284,6 +325,7 @@ public actor VoiceSessionController {
         do {
             let transcription = try await asr.transcribe(samples, reuse: reuseContext)
             // «Стоп» pressed while the phrase was being recognised: the phrase is dropped, not run.
+            guard id == captureID else { return }
             if await runtime.engine.stopEpoch != epochAtStart {
                 onStatusCallback?("Остановлено")
                 return
@@ -323,6 +365,9 @@ public actor VoiceSessionController {
             }
 
             // The same path as typed text: router → remembered plan → model. The voice timings stay in the Trace.
+            await beforeExecution?()
+            let epoch = await runtime.engine.stopEpoch
+            guard id == captureID, epoch == epochAtStart else { return }
             let execOutcome = await runtime.run(
                 command: resolvedText,
                 voice: .init(vadPauseMs: vadPauseMs, asrMs: transcription.durationMs, interimCount: interimHistory.count)
@@ -340,7 +385,8 @@ public actor VoiceSessionController {
             )
             onFinalCallback?(voiceOutcome)
         } catch {
-            onStatusCallback?("Ошибка Parakeet v3: \(error.localizedDescription)")
+            guard id == captureID else { return }
+            fail("Ошибка Parakeet v3: \(error.localizedDescription)")
         }
     }
 

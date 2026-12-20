@@ -42,6 +42,7 @@ public final class NotchPill {
     private var glassHolder: NSView?
     private var hideWork: DispatchWorkItem?
     private var hadWork = false
+    private var presentationID = 0
 
     private final class PillWindow: NSPanel {
         var onEscape: (() -> Void)?
@@ -56,7 +57,13 @@ public final class NotchPill {
 
     public func toggle() { isVisible ? hide() : show() }
 
+    public func reposition() {
+        guard isVisible else { return }
+        panel?.setFrameOrigin(NotchLayout.pillOrigin())
+    }
+
     public func show() {
+        presentationID += 1
         hideWork?.cancel(); hideWork = nil
         hadWork = false
         let p = panel ?? makePanel()
@@ -75,6 +82,8 @@ public final class NotchPill {
         hideWork?.cancel(); hideWork = nil
         guard isVisible, let p = panel else { return }
         isVisible = false
+        let id = presentationID
+        onClosed?()
         NotchLayout.pillVisible = false
         onLayoutChange?()
         NSAnimationContext.runAnimationGroup({ ctx in
@@ -82,10 +91,9 @@ public final class NotchPill {
             p.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, !self.isVisible else { return }
+                guard let self, !self.isVisible, self.presentationID == id else { return }
                 p.orderOut(nil)
                 self.viewModel.inputText = ""
-                self.onClosed?()
             }
         })
         if let layer = p.contentView?.layer {
@@ -105,8 +113,15 @@ public final class NotchPill {
         case .listening:
             hideWork?.cancel(); hideWork = nil
         case .idle:
-            guard hadWork, !viewModel.isListening else { return }
-            let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.hide() } }
+            guard hadWork else { return }
+            hideWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, !self.viewModel.isListening, !self.viewModel.isStartingVoice,
+                          self.viewModel.agentPhase == .idle, self.viewModel.uiState != .running else { return }
+                    self.hide()
+                }
+            }
             hideWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
         }
@@ -189,7 +204,7 @@ struct PillView: View {
     private var text: Binding<String> {
         Binding(
             get: { viewModel.isListening && !viewModel.interimTranscript.isEmpty ? viewModel.interimTranscript : viewModel.inputText },
-            set: { viewModel.inputText = $0 }
+            set: { viewModel.stopListeningIfActive(); viewModel.inputText = $0 }
         )
     }
 
@@ -235,7 +250,7 @@ struct PillView: View {
     }
 
     @ViewBuilder private var leading: some View {
-        if busy {
+        if busy || viewModel.isStartingVoice {
             ProgressView().controlSize(.small).frame(width: 20, height: 20)
         } else if viewModel.isListening {
             Image(systemName: "waveform")

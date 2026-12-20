@@ -4,6 +4,7 @@ import Foundation
 /// Global hotkey registration via Carbon `RegisterEventHotKey` (default: Option+Space).
 /// Does not require Input Monitoring permission.
 public final class GlobalHotKey: @unchecked Sendable {
+    public private(set) var isRegistered = false
     private var hotKeyRef: EventHotKeyRef?
     private var handlerRef: EventHandlerRef?
     private let onTrigger: @Sendable () -> Void
@@ -40,23 +41,23 @@ public final class GlobalHotKey: @unchecked Sendable {
             return noErr
         }
 
-        InstallEventHandler(
+        guard InstallEventHandler(
             GetApplicationEventTarget(),
             callback,
             1,
             &eventType,
             selfPtr,
             &handlerRef
-        )
+        ) == noErr else { return }
 
         let hotKeyID = EventHotKeyID(signature: OSType(0x534B4452), id: 1) // 'SKDR'
-        RegisterEventHotKey(
+        isRegistered = RegisterEventHotKey(
             keyCode,
             modifiers,
             hotKeyID,
             GetApplicationEventTarget(),
             0,
             &hotKeyRef
-        )
+        ) == noErr
     }
 }

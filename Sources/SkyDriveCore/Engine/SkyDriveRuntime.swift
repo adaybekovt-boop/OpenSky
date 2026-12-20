@@ -56,6 +56,8 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         databasePath: String = SQLiteStore.defaultDatabasePath(),
         traceLogURL: URL? = TraceRecorder.defaultLogURL(),
         rescanApps: Bool = true,
+        stepLogURL: URL? = StepLog.defaultURL(),
+        includeUserCommands: Bool = true,
         scanProgress: (@Sendable (_ done: Int, _ total: Int) -> Void)? = nil
     ) async -> SkyDriveRuntime {
         let store = try? SQLiteStore(path: databasePath)
@@ -72,8 +74,10 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         }
 
         let recorder = TraceRecorder(logFileURL: traceLogURL)
-        let runtime = SkyDriveRuntime(catalog: catalog, store: store, traceRecorder: recorder, stepLogURL: StepLog.defaultURL())
-        if UserDefaults.standard.bool(forKey: "skydrive.dryRun") { await runtime.setDryRun(true) }
+        let runtime = SkyDriveRuntime(catalog: catalog, store: store, traceRecorder: recorder,
+                                      library: .load(includeUser: includeUserCommands, knownOps: OpRegistry.allKnownOps),
+                                      stepLogURL: stepLogURL)
+        if UserDefaults.standard.bool(forKey: "skydrive.dryRun") { await runtime.setDryRun(true, persist: false) }
 
         // Pre-compile common Finder/system scripts so Tier 2 execution stays in single-digit milliseconds.
         let home = FileManager.default.homeDirectoryForCurrentUser.path

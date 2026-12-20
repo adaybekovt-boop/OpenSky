@@ -4,16 +4,22 @@ import SkyDriveUI
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem?
     private var hotKey: GlobalHotKey?
-    private let viewModel = SkyDriveViewModel()
+    private let viewModel: SkyDriveViewModel
+
+    init(viewModel: SkyDriveViewModel = SkyDriveViewModel()) {
+        self.viewModel = viewModel
+        super.init()
+    }
     private let overlay = OverlayController()
     private let stopMonitor = StopMonitor()
     private var monitorOffWork: DispatchWorkItem?
     private var pill: NotchPill!
     private var settingsWindow: NSWindow?
     private var settingsModel: SettingsModel?
+    private var firstRunModel: FirstRunModel?
     private var firstRunWindow: NSWindow?
     private var journalWindow: NSWindow?
     private var dryRunItem: NSMenuItem?
@@ -27,15 +33,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pill = NotchPill(viewModel: viewModel)
         pill.onLayoutChange = { [weak self] in self?.overlay.layoutChanged() }
         pill.onToggleMic = { [weak self] in self?.viewModel.toggleVoiceListening() }
-        pill.onClosed = { [weak self] in self?.viewModel.stopListeningIfActive() }
+        pill.onClosed = { [weak self] in self?.viewModel.inputClosed() }
+        overlay.onScreensChanged = { [weak self] in self?.pill.reposition() }
         applyHotkey()
 
         viewModel.onStateChanged = { [weak self] state in
             guard let self else { return }
             self.refreshStatusIcon()
+            if state == .listening { self.pill.phaseChanged(.listening) }
             if state == .error { self.overlay.showNote([String(self.viewModel.statusMessage.prefix(140))], seconds: 5) }
         }
-        viewModel.onRuntimeReady = { [weak self] rt in self?.attach(rt) }
+        connectRuntime()
 
         // Stop: the «Стоп» capsule, Esc Esc, and the menu all end the same run.
         overlay.onStop = { [weak self] in self?.viewModel.stopExecution() }
@@ -50,19 +58,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let kind = PermissionKind.kind(forTitle: title) { PermissionCenter.shared.openSettings(kind) }
         }
 
-        if FirstRunModel.isDone {
-            Task { await viewModel.bootstrap() }
-        } else {
-            showFirstRun()
-        }
+        Task { await viewModel.bootstrap() }
+        if !FirstRunModel.isDone { showFirstRun() }
     }
 
     /// Everything that needs the runtime, as soon as it exists.
-    private func attach(_ rt: SkyDriveRuntime) {
-        Task {
-            await rt.setEvents(overlay.sink)
-            await rt.engine.configure(activityGate: .some(stopMonitor.gate))
+    private func connectRuntime(headless: Bool = false) {
+        viewModel.onRuntimeReady = { [weak self] rt in
+            guard let self else { return }
+            if !headless { await rt.setEvents(self.overlay.sink) }
+            await rt.engine.configure(activityGate: .some(self.stopMonitor.gate))
+            self.connectBroker(rt)
         }
+    }
+
+    private func connectBroker(_ rt: SkyDriveRuntime) {
         rt.broker.onWaiting = { [weak self] _ in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.questionAsked() } }
         }
@@ -71,12 +81,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private final class OpenProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var calls: [String] = []
+        func intercept(_ event: HandIntercept) -> Bool {
+            lock.withLock {
+                if case .openApp(let app) = event { calls.append(app.bundleID) }
+                else { calls.append("unexpected") }
+            }
+            return true
+        }
+        func openedOnly(_ id: String) -> Bool { lock.withLock { calls == [id] } }
+    }
+
+    /// A fixed, non-interactive probe: no windows, capture, prompts, model, persistent history or app launch.
+    static func selftest(_ command: String) async -> Bool {
+        guard command == "открой Brave" else { return false }
+        let rt = await SkyDriveRuntime.bootstrap(databasePath: ":memory:", traceLogURL: nil,
+                                                 stepLogURL: nil, includeUserCommands: false)
+        await rt.setDryRun(false, persist: false)
+        let hand = await rt.engine.urlHand
+        let probe = OpenProbe()
+        hand.interceptor = { probe.intercept($0) }
+        // Fail closed even if the command library was changed to map this phrase to another operation.
+        guard let plan = rt.router.route(command), plan.routeName == "app.open", plan.steps.count == 1,
+              case .openApp(let app) = plan.steps[0].action, app.bundleID.lowercased() == "com.brave.browser"
+        else { print("FAIL: expected a single app.open for installed Brave"); return false }
+        let vm = SkyDriveViewModel(makeRuntime: { rt })
+        let delegate = AppDelegate(viewModel: vm)
+        defer { withExtendedLifetime(delegate) {} }
+        delegate.connectRuntime(headless: true)
+        vm.inputText = command
+        vm.executeCurrentInput() // deliberately submit before bootstrap finishes
+        await vm.waitForCurrentCommand()
+        guard let trace = vm.traces.first, vm.traces.count == 1, trace.status == .succeeded,
+              trace.routeName == "app.open", trace.textToFirstActionMs != nil,
+              probe.openedOnly(app.bundleID), trace.modelCalls == 0,
+              await rt.engine.activityGate != nil, !rt.hasModel
+        else { print("FAIL: no intercepted app.open"); return false }
+        print("PASS app.open \(app.bundleID) intercepted=1 model=off traces=1")
+        return true
+    }
+
     // MARK: voice answer and phases
 
     /// A spoken command that needs «да»: the microphone opens by itself for the answer.
     private func questionAsked() {
-        guard viewModel.runtime?.lastRunWasVoice == true, viewModel.isVoiceReady, !viewModel.isListening else { return }
-        viewModel.toggleVoiceListening()
+        guard let rt = viewModel.runtime, rt.broker.pending != nil, rt.lastRunWasVoice else { return }
+        viewModel.requestListening()
     }
 
     private func questionResolved() {
@@ -130,7 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        commandItem?.title = "Команда  \(HotKeyPreset.stored.title)"
+        commandItem?.title = hotKey?.isRegistered == true ? "Команда  \(HotKeyPreset.stored.title)" : "Команда"
         dryRunItem?.state = UserDefaults.standard.bool(forKey: "skydrive.dryRun") ? .on : .off
     }
 
@@ -189,7 +241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pill.show()
         viewModel.runtime?.warmUp()         // connection and prompt cache get ready while the user speaks
         // The hotkey flips warm recording on at once.
-        if viewModel.isVoiceReady && !viewModel.isListening { viewModel.toggleVoiceListening() }
+        viewModel.requestListening()
     }
 
     @objc private func stopAll() { viewModel.stopExecution() }
@@ -222,7 +274,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showFirstRun() {
+        if let w = firstRunWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            w.makeKeyAndOrderFront(nil)
+            return
+        }
         let model = FirstRunModel(viewModel: viewModel)
+        firstRunModel = model
         let host = NSHostingController(rootView: FirstRunView(model: model))
         let w = NSWindow(contentViewController: host)
         w.title = "SkyDrive"
@@ -230,22 +288,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         w.titlebarAppearsTransparent = true
         w.isReleasedWhenClosed = false
         w.center()
-        model.onFinish = { [weak self, weak w] in
-            w?.close()
-            self?.firstRunWindow = nil
-            // A window closed in the middle of the flow must not leave the app without a runtime.
-            if self?.viewModel.runtime == nil { Task { await self?.viewModel.bootstrap() } }
+        w.delegate = self
+        model.onFinish = { [weak w] in w?.close() }
+        model.onMicPromptReturned = { [weak self, weak w] in
+            guard let self, let w, self.firstRunWindow === w else { return }
+            self.viewModel.refreshPermissions()
+            self.showFirstRun()
         }
         firstRunWindow = w
-        // Closing the window half way must not leave the app without a runtime.
-        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.viewModel.runtime == nil else { return }
-                Task { await self.viewModel.bootstrap() }
-            }
-        }
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === firstRunWindow else { return }
+        firstRunModel?.close()
+        firstRunModel = nil
+        firstRunWindow = nil
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !FirstRunModel.isDone { showFirstRun() }
+        else { pill.show() }
+        return true
     }
 
     @objc private func showJournal() {
@@ -266,9 +331,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 @main
 struct SkyDriveAppEntry {
     static func main() {
+        if CommandLine.arguments.dropFirst().first == "--selftest" {
+            guard CommandLine.arguments.count == 3 else { exit(64) }
+            Task { @MainActor in
+                let ok = await AppDelegate.selftest(CommandLine.arguments[2])
+                exit(ok ? 0 : 1)
+            }
+            dispatchMain()
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
-        app.run()
+        withExtendedLifetime(delegate) { app.run() }
     }
 }

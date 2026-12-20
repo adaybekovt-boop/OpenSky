@@ -50,13 +50,15 @@ final class StopPanel {
         shown = true
         let p = panel ?? build()
         panel = p
-        let screen = NSScreen.screens.first ?? NSScreen.main
-        if let f = screen?.visibleFrame {
-            p.setFrameOrigin(NSPoint(x: f.midX - p.frame.width / 2, y: f.minY + 28))
-        }
+        reposition()
         p.alphaValue = 0
         p.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { $0.duration = 0.18; p.animator().alphaValue = 1 }
+    }
+
+    func reposition() {
+        guard shown, let p = panel, let f = (NSScreen.screens.first ?? NSScreen.main)?.visibleFrame else { return }
+        p.setFrameOrigin(NSPoint(x: f.midX - p.frame.width / 2, y: f.minY + 28))
     }
 
     /// Out of the way while a screenshot is taken.

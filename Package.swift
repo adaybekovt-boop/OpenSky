@@ -69,7 +69,7 @@ let package = Package(
         ),
         .testTarget(
             name: "SkyDriveCoreTests",
-            dependencies: ["SkyDriveCore"],
+            dependencies: ["SkyDriveCore", "SkyDriveUI"],
             path: "Tests/SkyDriveCoreTests"
         ),
     ]

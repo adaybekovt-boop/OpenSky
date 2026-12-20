@@ -10,6 +10,7 @@ public enum FirstRunStep: Int, CaseIterable {
 @MainActor
 public final class FirstRunModel: ObservableObject {
     public let viewModel: SkyDriveViewModel
+    public var onMicPromptReturned: (@MainActor () -> Void)?
     public var onFinish: (@MainActor () -> Void)?
 
     @Published public private(set) var step: FirstRunStep = .key
@@ -18,6 +19,8 @@ public final class FirstRunModel: ObservableObject {
     @Published public private(set) var accessibilityGranted = false
     @Published public private(set) var testResult: String?
     @Published public private(set) var testRunning = false
+    private var closed = false
+    private var askingMic = false
     private var poll: Timer?
     private var scanStarted = false
 
@@ -25,23 +28,32 @@ public final class FirstRunModel: ObservableObject {
     public static let doneKey = "skydrive.firstRunDone"
     public static var isDone: Bool { UserDefaults.standard.bool(forKey: doneKey) }
 
-    public init(viewModel: SkyDriveViewModel, startingAt step: FirstRunStep = .key, autoScan: Bool = true) {
+    public init(viewModel: SkyDriveViewModel, startingAt step: FirstRunStep = .key, autoScan: Bool = true, microphoneGranted: Bool? = nil) {
         self.viewModel = viewModel
         self.step = step
-        microphoneGranted = PermissionCenter.shared.status(.microphone) == .granted
+        self.microphoneGranted = microphoneGranted ?? (PermissionCenter.shared.status(.microphone) == .granted)
         accessibilityGranted = PermissionCenter.shared.status(.accessibility) == .granted
         if step == .apps, autoScan { beginScan() }
     }
 
     public func next() {
-        guard let n = FirstRunStep(rawValue: step.rawValue + 1) else { finish(); return }
+        guard !closed else { return }
+        guard var n = FirstRunStep(rawValue: step.rawValue + 1) else { finish(); return }
+        if n == .microphone, microphoneGranted { n = .accessibility }
+        if n == .accessibility, accessibilityGranted { n = .apps }
         step = n
         if n == .apps { beginScan() }
         if n == .accessibility { startPolling() } else { poll?.invalidate(); poll = nil }
     }
 
+    public func close() {
+        closed = true
+        poll?.invalidate()
+        poll = nil
+    }
+
     public func finish() {
-        poll?.invalidate(); poll = nil
+        close()
         UserDefaults.standard.set(true, forKey: Self.doneKey)
         onFinish?()
     }
@@ -58,9 +70,16 @@ public final class FirstRunModel: ObservableObject {
     }
 
     public func askMicrophone() {
+        guard !closed, step == .microphone, !askingMic else { return }
+        askingMic = true
         Task {
-            microphoneGranted = await WarmMicrophone.requestPermission()
-            if microphoneGranted { try? await Task.sleep(for: .milliseconds(500)); next() }
+            let granted = await WarmMicrophone.requestPermission()
+            askingMic = false
+            guard !closed, step == .microphone else { return }
+            microphoneGranted = granted
+            onMicPromptReturned?()
+            if granted { next() }
+            else { viewModel.microphoneDenied() }
         }
     }
 
@@ -75,9 +94,10 @@ public final class FirstRunModel: ObservableObject {
 
     private func startPolling() {
         poll?.invalidate()
-        poll = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        poll = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+            guard self != nil else { timer.invalidate(); return }
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self, !self.closed else { return }
                 self.accessibilityGranted = PermissionCenter.shared.status(.accessibility) == .granted
                 if self.accessibilityGranted, self.step == .accessibility { self.next() }
             }
@@ -88,7 +108,8 @@ public final class FirstRunModel: ObservableObject {
         guard !scanStarted else { return }
         scanStarted = true
         Task {
-            if viewModel.runtime == nil { await viewModel.bootstrap() }
+            guard !closed else { return }
+            await viewModel.bootstrap()
             // The progress bar reaches the end before the next step opens.
             try? await Task.sleep(for: .milliseconds(400))
             if step == .apps { next() }

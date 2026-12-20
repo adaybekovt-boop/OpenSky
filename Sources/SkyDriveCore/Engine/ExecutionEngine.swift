@@ -718,11 +718,25 @@ public actor ExecutionEngine {
         case "agent.repeat":
             ctx.markFirst()
             guard let prev = repeatablePlan else { throw HandError.actionFailed("Повторять нечего") }
+            // A prior approval belongs only to that run. A declared risk may exceed the individual steps.
+            if prev.declaredRisk == .requiresConfirmation {
+                let request = ConfirmationRequest(action: prev.steps.map(\.description).joined(separator: ", "))
+                guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
+                guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
+            }
             var results: [HandActionResult] = []
             for st in prev.steps {
                 try checkStop()
                 try await pauseWhileUserActive(session: session)
-                results.append(try await perform(st, planConfirmed: true, session: session))
+                let risk = riskPolicy.classify(st.action)
+                if risk == .forbidden { throw EngineError.forbidden(st.description) }
+                if risk == .requiresConfirmation, prev.declaredRisk != .requiresConfirmation {
+                    let request = ConfirmationRequest(action: st.description)
+                    guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
+                    guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
+                    try checkStop()
+                }
+                results.append(try await perform(st, planConfirmed: risk == .requiresConfirmation, session: session))
             }
             return HandActionResult(tier: .urlAndWorkspace, summary: "Повторено: " + prev.routeName, reply: results.last(where: { $0.reply != nil })?.reply)
         case "ax.snapshot":

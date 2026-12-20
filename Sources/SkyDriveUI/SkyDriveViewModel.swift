@@ -46,23 +46,43 @@ public final class SkyDriveViewModel: ObservableObject {
     public private(set) var runtime: SkyDriveRuntime?
     public private(set) var voiceController: VoiceSessionController?
     private var currentRunTask: Task<Void, Never>?
+    private var startup: Task<Void, Never>?
+    private var preparing: Task<Void, Never>?
+    private var starting: Task<Void, Never>?
+    private var stopping: Task<Void, Never>?
+    @Published public private(set) var isStartingVoice = false
+    private let makeRuntime: (@MainActor () async -> SkyDriveRuntime)?
     private var previousFrontApp: NSRunningApplication?
 
     public var onStateChanged: ((AgentUIState) -> Void)?
     /// The runtime exists (apps scanned, store open); voice is still loading after this.
-    public var onRuntimeReady: (@MainActor (SkyDriveRuntime) -> Void)?
+    public var onRuntimeReady: (@MainActor (SkyDriveRuntime) async -> Void)?
 
-    public init() {}
+    /// An injected runtime owns its configuration. Headless runs never touch Keychain or warm the microphone.
+    public init(makeRuntime: (@MainActor () async -> SkyDriveRuntime)? = nil) {
+        self.makeRuntime = makeRuntime
+    }
 
     public func bootstrap() async {
-        let rt = await SkyDriveRuntime.bootstrap(rescanApps: true, scanProgress: { [weak self] done, total in
-            // Not every app: the main thread gets a few dozen updates, not thousands.
-            guard done == total || done % 8 == 0 else { return }
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.scanDone = done; self?.scanTotal = total } }
-        })
-        self.runtime = rt
-        rt.configureModel()                 // the model path exists only when a key (or a local server) is set
-        onRuntimeReady?(rt)
+        if let startup { await startup.value; return }
+        guard runtime == nil else { return }
+        let task = Task { await self.loadRuntime() }
+        startup = task
+        await task.value
+        startup = nil
+    }
+
+    private func loadRuntime() async {
+        let rt: SkyDriveRuntime
+        if let makeRuntime { rt = await makeRuntime() }
+        else {
+            rt = await SkyDriveRuntime.bootstrap(rescanApps: true, scanProgress: { [weak self] done, total in
+                guard done == total || done % 8 == 0 else { return }
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.scanDone = done; self?.scanTotal = total } }
+            })
+            rt.configureModel()
+        }
+        await onRuntimeReady?(rt)
         self.apps = rt.catalog.entries
         self.isAccessibilityTrusted = rt.axHand.isTrusted()
         self.isMicAuthorized = WarmMicrophone.authorizationStatus() == .authorized
@@ -70,10 +90,10 @@ public final class SkyDriveViewModel: ObservableObject {
         self.statusMessage = "Словарь: \(apps.count) приложений · Готов"
 
         let vc = VoiceSessionController(runtime: rt)
-        self.voiceController = vc
         await vc.setCallbacks(
             onInterim: { [weak self] update in
                 Task { @MainActor [weak self] in
+                    guard self?.isListening == true else { return }
                     self?.interimTranscript = update.normalizedText
                     self?.interimRoutePreview = update.routeName ?? (update.isIncomplete ? "слушаю продолжение…" : "—")
                 }
@@ -84,75 +104,112 @@ public final class SkyDriveViewModel: ObservableObject {
                 }
             },
             onStatus: { [weak self] msg in
-                Task { @MainActor [weak self] in
-                    self?.voiceStatus = msg
-                }
+                Task { @MainActor in self?.voiceStatus = msg }
+            },
+            onFailure: { [weak self] message in
+                Task { @MainActor in self?.voiceFailed(message) }
+            },
+            beforeExecution: { [weak self] in
+                // The broker may immediately ask for a spoken answer. The first capture is already over.
+                self?.isListening = false
+                self?.setState(.running)
             }
         )
+        voiceController = vc
+        runtime = rt
+        if makeRuntime == nil { prepareVoice(vc) }
+    }
 
-        Task {
+    private func prepareVoice(_ vc: VoiceSessionController) {
+        guard preparing == nil, !isVoiceReady else { return }
+        preparing = Task {
+            defer { self.preparing = nil }
             do {
-                let stats = try await vc.prepareAll(warmMic: self.isMicAuthorized)
-                self.isVoiceReady = true
-                self.voiceStatus = String(
-                    format: "Голос готов (VAD %.0f мс · Parakeet v3 %.0f мс · тёплый микрофон %.0f мс)",
-                    stats.vadLoadMs, stats.asrLoadMs, stats.micWarmMs
-                )
+                let warm = isMicAuthorized && MicWarmPolicy.stored == .always
+                _ = try await vc.prepareAll(warmMic: warm)
+                isVoiceReady = true
             } catch {
-                self.voiceStatus = "Голос недоступен: \(error.localizedDescription)"
+                voiceStatus = "Голос недоступен: \(error.localizedDescription)"
             }
         }
     }
 
-    public func toggleVoiceListening() {
-        guard let voiceController else { return }
-        if isListening {
-            Task {
-                await voiceController.stopListening()
-                self.isListening = false
-                self.setState(.ready)
-                self.voiceStatus = "Запись остановлена (микрофон тёплый)"
-            }
-            return
-        }
+    private func voiceFailed(_ message: String) {
+        isListening = false
+        voiceStatus = message
+        statusMessage = message
+        interimTranscript = ""
+        interimRoutePreview = ""
+        setState(.error)
+    }
 
-        Task {
-            let granted = await WarmMicrophone.requestPermission()
-            self.isMicAuthorized = granted
-            guard granted else {
-                self.voiceStatus = MicrophoneError.permissionDenied.localizedDescription
-                self.setState(.error)
-                return
+    public func toggleVoiceListening() {
+        if isListening || isStartingVoice { stopListeningIfActive() }
+        else { requestListening() }
+    }
+
+    /// Capture the intent immediately. Closing the panel or submitting text cancels it, even during startup.
+    public func requestListening() {
+        guard !isListening, starting == nil else { return }
+        isStartingVoice = true
+        starting = Task {
+            defer {
+                if !Task.isCancelled { starting = nil; isStartingVoice = false }
             }
+            await stopping?.value
+            guard !Task.isCancelled else { return }
+            await bootstrap()
+            guard !Task.isCancelled, let vc = voiceController else { return }
+            let granted = await WarmMicrophone.requestPermission()
+            guard !Task.isCancelled else { return }
+            isMicAuthorized = granted
+            guard granted else { voiceFailed(MicrophoneError.permissionDenied.localizedDescription); return }
+            prepareVoice(vc)
+            await preparing?.value
+            guard !Task.isCancelled else { return }
+            guard isVoiceReady else { voiceFailed(voiceStatus); return }
+            interimTranscript = ""
+            interimRoutePreview = ""
             do {
-                if !self.isVoiceReady {
-                    _ = try await voiceController.prepareAll(warmMic: true)
-                    self.isVoiceReady = true
-                }
-                self.interimTranscript = ""
-                self.interimRoutePreview = ""
-                let toggleMs = try await voiceController.startListening()
-                self.isListening = true
-                self.setState(.listening)
-                self.statusMessage = String(format: "Слушаю… (тёплый старт %.2f мс)", toggleMs)
+                let ms = try await vc.startListening()
+                guard !Task.isCancelled else { return }
+                isListening = true
+                statusMessage = String(format: "Слушаю… (старт %.2f мс)", ms)
+                setState(.listening)
             } catch {
-                self.voiceStatus = "Ошибка голоса: \(error.localizedDescription)"
-                self.setState(.error)
+                if !Task.isCancelled { voiceFailed(error.localizedDescription) }
             }
         }
     }
 
     public func stopListeningIfActive() {
-        guard let voiceController, isListening else { return }
-        Task {
-            await voiceController.stopListening()
-            self.isListening = false
-            self.setState(.ready)
+        guard isListening || isStartingVoice else { return }
+        starting?.cancel()
+        starting = nil
+        isStartingVoice = false
+        isListening = false
+        interimTranscript = ""
+        interimRoutePreview = ""
+        if let vc = voiceController {
+            let previous = stopping
+            stopping = Task { await previous?.value; await vc.stopListening() }
         }
+        if uiState == .listening { setState(.ready) }
+    }
+
+    public func inputClosed() {
+        stopListeningIfActive()
+        if runtime == nil { currentRunTask?.cancel(); setState(.ready) }
     }
 
     private func handleVoiceOutcome(_ outcome: VoiceCommandOutcome) {
         self.isListening = false
+        if outcome.answeredConfirmation {
+            interimTranscript = ""
+            interimRoutePreview = ""
+            if uiState == .listening { setState(.running) }
+            return
+        }
         self.inputText = outcome.finalTranscript
         self.interimTranscript = ""
         self.interimRoutePreview = ""
@@ -178,7 +235,10 @@ public final class SkyDriveViewModel: ObservableObject {
         }
     }
 
+    public func microphoneDenied() { voiceFailed(MicrophoneError.permissionDenied.localizedDescription) }
+
     public func refreshPermissions() {
+        isMicAuthorized = WarmMicrophone.authorizationStatus() == .authorized
         isAccessibilityTrusted = runtime?.axHand.isTrusted() ?? SwiftAXSnapshotEngine().isAccessibilityTrusted()
     }
 
@@ -198,7 +258,14 @@ public final class SkyDriveViewModel: ObservableObject {
     }
 
     public func rescanApplications() {
+        guard startup == nil, preparing == nil, !isListening, !isStartingVoice,
+              uiState != .running, agentPhase == .idle else { return }
+        let old = voiceController
+        runtime = nil
+        voiceController = nil
+        isVoiceReady = false
         Task {
+            if let old { await old.stopListening(); let mic = await old.microphone; mic.stopEngine() }
             await bootstrap()
         }
     }
@@ -210,16 +277,20 @@ public final class SkyDriveViewModel: ObservableObject {
     }
 
     public func execute(command: String) {
-        guard let runtime else { return }
+        stopListeningIfActive()
         // A typed «да» / «нет» answers the open question; it is not a command.
-        if runtime.broker.pending != nil, runtime.broker.handleSpoken(command) { inputText = ""; return }
+        if let runtime, runtime.broker.pending != nil, runtime.broker.handleSpoken(command) { inputText = ""; return }
         currentRunTask?.cancel()
         setState(.running)
         statusMessage = "Выполняю: «\(command)»…"
 
         currentRunTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
+            await self.bootstrap()
+            await self.stopping?.value
+            guard !Task.isCancelled, let runtime = self.runtime else { return }
             let outcome = await runtime.run(command: command)
+            guard !Task.isCancelled else { return }
             self.traces.insert(outcome.trace, at: 0)
             if self.traces.count > 200 {
                 self.traces.removeLast(self.traces.count - 200)
@@ -248,6 +319,8 @@ public final class SkyDriveViewModel: ObservableObject {
             self.refreshPermissions()
         }
     }
+
+    public func waitForCurrentCommand() async { await currentRunTask?.value }
 
     public func captureSnapshotOfPreviousApp() {
         guard let runtime else { return }

@@ -15,6 +15,7 @@ final class CardPanel {
     private var armedAt = Date.distantFuture
     private var hideWork: DispatchWorkItem?
     private var permissionTitle = ""
+    private var presentationID = 0
     private(set) var isShowingQuestion = false
 
     private final class CardWindow: NSPanel {
@@ -38,7 +39,7 @@ final class CardPanel {
     }
 
     func showNote(_ lines: [String], seconds: TimeInterval) {
-        guard !isShowingQuestion else { return }          // a question is never covered by a reply
+        guard !isShowingQuestion, !(kind == .permission && hideWork != nil) else { return }          // a question is never covered by a reply
         present(kind: .note, lines: lines, primary: nil, secondary: nil, autoHide: seconds)
     }
 
@@ -47,8 +48,9 @@ final class CardPanel {
         hideWork?.cancel(); hideWork = nil
         isShowingQuestion = false
         guard let p = panel, p.isVisible else { return }
+        let id = presentationID
         NSAnimationContext.runAnimationGroup({ $0.duration = 0.16; p.animator().alphaValue = 0 }, completionHandler: {
-            MainActor.assumeIsolated { if !self.isShowingQuestion { p.orderOut(nil) } }
+            MainActor.assumeIsolated { if self.presentationID == id { p.orderOut(nil) } }
         })
     }
 
@@ -56,6 +58,7 @@ final class CardPanel {
 
     private func present(kind: Kind, lines: [String], primary: String?, secondary: String?, autoHide: TimeInterval?) {
         hideWork?.cancel(); hideWork = nil
+        presentationID += 1
         self.kind = kind
         isShowingQuestion = kind == .question
         armedAt = Date().addingTimeInterval(0.45)
