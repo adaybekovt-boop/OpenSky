@@ -5,7 +5,7 @@ struct ChromiumOps: OperationHandler {
     let ops = [
         "br.window", "br.window.close", "br.tab.new", "br.tab.close", "br.tabs.close", "br.tab.goto", "br.tab.step",
         "br.tab.pin", "br.tab.restore", "br.tab.nav", "br.tab.duplicate", "br.tab.copy_url", "br.tabs.list",
-        "br.tabs.reopen",
+        "br.tabs.reopen", "br.page.read", "br.tab.info",
     ]
 
     func tier(of op: OpCall) -> HandTier {
@@ -14,10 +14,17 @@ struct ChromiumOps: OperationHandler {
 
     // MARK: resolving
 
-    private func backend(_ ctx: ExecContext) -> any ChromiumBackend {
-        ctx.options.chromiumBackend ?? AppleScriptChromiumBackend(script: ctx.hands.script)
+    /// Safari speaks its own dictionary; every Chromium browser the same one. Tests bring their own backend.
+    private func backend(_ ctx: ExecContext, _ app: AppEntry) -> any ChromiumBackend {
+        if let be = ctx.options.chromiumBackend { return be }
+        if SafariBackend.handles(app.bundleID) { return SafariBackend(script: ctx.hands.script) }
+        return AppleScriptChromiumBackend(script: ctx.hands.script)
     }
 
+    /// A browser whose tabs SkyDrive can work with: any Chromium one, or Safari.
+    static func scriptable(_ a: AppEntry) -> Bool { a.isChromium || SafariBackend.handles(a.bundleID) }
+
+    /// The browser named, the one in front, then one that is running, then one that is installed.
     func resolveBrowser(_ op: OpCall, _ ctx: ExecContext) throws -> AppEntry {
         let arg = op.args["browser"] ?? "auto"
         if arg != "auto", !arg.isEmpty {
@@ -25,13 +32,14 @@ struct ChromiumOps: OperationHandler {
             if let m = ctx.catalog.bestMatch(for: arg, threshold: 0.8) { return m.app }
         }
         if let pref = ctx.options.browserScope.browser, let a = ctx.catalog.app(bundleID: pref) { return a }
-        if let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, let a = ctx.catalog.app(bundleID: front), a.isChromium { return a }
-        for r in NSWorkspace.shared.runningApplications {
-            if let id = r.bundleIdentifier, let a = ctx.catalog.app(bundleID: id), a.isChromium { return a }
+        if let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, let a = ctx.catalog.app(bundleID: front), Self.scriptable(a) { return a }
+        for r in NSWorkspace.shared.runningApplications where !r.isTerminated {
+            if let id = r.bundleIdentifier, let a = ctx.catalog.app(bundleID: id), Self.scriptable(a) { return a }
         }
         if let brave = ctx.catalog.entries.first(where: { $0.bundleID.lowercased().contains("brave") }) { return brave }
         if let any = ctx.catalog.entries.first(where: \.isChromium) { return any }
-        throw HandError.appNotFound("Chromium-браузер")
+        if let safari = ctx.catalog.entries.first(where: { SafariBackend.handles($0.bundleID) }) { return safari }
+        throw HandError.appNotFound("браузер")
     }
 
     private func requireRunning(_ app: AppEntry, _ ctx: ExecContext) throws {
@@ -108,7 +116,7 @@ struct ChromiumOps: OperationHandler {
         case "br.tabs.close":
             let app = try resolveBrowser(op, ctx)
             try requireRunning(app, ctx)
-            let tabs = try await backend(ctx).listTabs(bundleID: app.bundleID)
+            let tabs = try await backend(ctx, app).listTabs(bundleID: app.bundleID)
             let targets = try selectTargets(op, ctx, all: tabs)
             if targets.isEmpty { return .refuse("Нет подходящих вкладок") }
             if targets.count > 1 {
@@ -124,7 +132,7 @@ struct ChromiumOps: OperationHandler {
         case "br.window.close":
             let app = try resolveBrowser(op, ctx)
             try requireRunning(app, ctx)
-            let tabs = visibleTabs(try await backend(ctx).listTabs(bundleID: app.bundleID), ctx, frontOnly: true)
+            let tabs = visibleTabs(try await backend(ctx, app).listTabs(bundleID: app.bundleID), ctx, frontOnly: true)
             guard !tabs.isEmpty else { return .refuse("Нет открытых вкладок") }
             var review = ConfirmationRequest(action: "Закрыть окно с вкладками: \(tabs.count)", recipient: app.displayName, items: tabs.map(\.title))
             review.reviewedTargets = .tabs(app.bundleID, tabs)
@@ -132,6 +140,15 @@ struct ChromiumOps: OperationHandler {
         default:
             return .proceed
         }
+    }
+
+    /// Page text for the model: blank lines and runs of spaces squeezed, cut at `limit` characters.
+    static func condense(_ raw: String, limit: Int) -> String {
+        let lines = raw.split(whereSeparator: \.isNewline)
+            .map { $0.split(whereSeparator: { $0 == " " || $0 == "\t" }).joined(separator: " ") }
+            .filter { !$0.isEmpty }
+        let joined = lines.joined(separator: "\n")
+        return joined.count > limit ? String(joined.prefix(limit)) + "…" : joined
     }
 
     /// Opens exactly these tabs again, in the same browser.
@@ -157,7 +174,7 @@ struct ChromiumOps: OperationHandler {
     func perform(_ op: OpCall, context ctx: ExecContext) async throws -> HandActionResult {
         try Task.checkCancellation()
         let app = try resolveBrowser(op, ctx)
-        let be = backend(ctx)
+        let be = backend(ctx, app)
         switch op.name {
         case "br.window":
             let incognito = op.args["private"] == "1"
@@ -261,6 +278,25 @@ struct ChromiumOps: OperationHandler {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(active.url, forType: .string)
             return HandActionResult(tier: .appScript, summary: "Ссылка скопирована", reply: active.url)
+
+        case "br.tab.info":
+            // The page in front, for the model: data, not an answer for the panel.
+            try requireRunning(app, ctx)
+            let tabs = visibleTabs(try await be.listTabs(bundleID: app.bundleID), ctx, frontOnly: true)
+            guard let active = tabs.first(where: \.active) else { throw HandError.actionFailed("Нет открытых вкладок") }
+            ctx.markFirst()
+            return HandActionResult(tier: .appScript, summary: "Вкладка: \(active.title.prefix(50))",
+                                    detail: "\(app.displayName): «\(active.title)» \(active.url)")
+
+        case "br.page.read":
+            try requireRunning(app, ctx)
+            let tabs = visibleTabs(try await be.listTabs(bundleID: app.bundleID), ctx, frontOnly: true)
+            guard let active = tabs.first(where: \.active) else { throw HandError.actionFailed("Нет открытых вкладок") }
+            ctx.markFirst()
+            let raw = try await be.pageText(bundleID: app.bundleID, tab: active)
+            let text = Self.condense(raw, limit: Int(op.args["max"] ?? "") ?? 6000)
+            return HandActionResult(tier: .appScript, summary: "Прочитана страница: \(active.title.prefix(40)) (\(text.count) симв.)",
+                                    detail: "«\(active.title)» \(active.url)\n\(text)")
 
         case "br.tabs.list":
             try requireRunning(app, ctx)

@@ -108,6 +108,8 @@ public protocol WindowSnapshotEngine: Sendable {
     /// Publishes a staged read as the live snapshot, only if it is still of the same app, window and title.
     /// nil ⇒ the window changed (or the read is gone): read it again.
     func adoptStaged(_ id: UUID) -> WindowSnapshot?
+    /// Puts the keyboard focus into element `ref` (a text field); engines that cannot, press it instead.
+    func focus(ref: Int) throws -> ClickedElementInfo
 }
 
 public struct StagedSnapshot: Sendable {
@@ -120,6 +122,7 @@ public extension WindowSnapshotEngine {
     /// Engines without a separate live table (test mocks) simply read; adopting returns what they read.
     func stageActiveWindow(maxElements: Int) throws -> StagedSnapshot { StagedSnapshot(snapshot: try captureActiveWindow(maxElements: maxElements)) }
     func adoptStaged(_ id: UUID) -> WindowSnapshot? { latestSnapshot() }
+    func focus(ref: Int) throws -> ClickedElementInfo { try click(ref: ref) }
 }
 
 public enum AXRoleMapper {

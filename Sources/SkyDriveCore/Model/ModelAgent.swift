@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 // MARK: - tool call → plan steps
@@ -125,6 +126,95 @@ struct ToolMapper {
                 if let id = memory?.register(a) { args["artifact_id"] = id }
             }
             return one(call, .op(OpCall("reply", args)), "Ответ", .reply)
+        case "click_element":
+            guard let q = need("query") else { return fail("нет текста элемента") }
+            var steps: [PlanStep] = []
+            if let a = need("app") {
+                guard let app = resolveApp(a) else { return fail("приложение «\(a)» не найдено") }
+                steps.append(PlanStep(id: call.id + "#app", action: .openApp(app), description: "Открываю \(app.displayName)"))
+            }
+            var find = ["query": q]
+            if let r = need("role") { find["role"] = r }
+            if !steps.isEmpty { find["wait"] = "1" }          // the app has just come forward: its window may still be drawing
+            steps.append(PlanStep(id: call.id, action: .op(OpCall("ax.click_find", find)), dependsOn: steps.map(\.id), description: "Нажимаю «\(q)»"))
+            return MappedTool(steps: steps, kind: .interactive)
+        case "focus_and_paste":
+            var text = need("text")
+            if let ref = need("artifact") {
+                guard let a = memory?.artifact(ref) else { return fail("нет текста \(ref): он не сохранён или устарел") }
+                text = a.text
+            }
+            guard let text else { return fail("нечего вставлять: дай artifact или text") }
+            var steps: [PlanStep] = []
+            if let a = need("app") {
+                guard let app = resolveApp(a) else { return fail("приложение «\(a)» не найдено") }
+                steps.append(PlanStep(id: call.id + "#app", action: .openApp(app), description: "Открываю \(app.displayName)"))
+            }
+            if let field = need("field") {
+                var find = ["query": field, "role": "field", "focus": "1"]
+                if !steps.isEmpty { find["wait"] = "1" }
+                steps.append(PlanStep(id: call.id + "#field", action: .op(OpCall("ax.click_find", find)), dependsOn: steps.map(\.id), description: "Поле «\(field)»"))
+            }
+            var paste = ["text": text]
+            let submit: Bool = { if case .bool(let b)? = call.input.object?["submit"] { return b }; return ["true", "1", "yes"].contains((need("submit") ?? "").lowercased()) }()
+            if submit {
+                guard sent.claim(text) else { return fail("этот текст уже отправлен в этой задаче; повторно не отправляю") }
+                paste["submit"] = "1"
+            }
+            steps.append(PlanStep(id: call.id, action: .op(OpCall("text.paste", paste)), dependsOn: steps.last.map { [$0.id] } ?? [],
+                                  description: submit ? "Вставляю и отправляю" : "Вставляю текст"))
+            return MappedTool(steps: steps, kind: .interactive)
+        case "selected_context":
+            let action = (need("action") ?? "read").lowercased()
+            switch action {
+            case "read":
+                return one(call, .op(OpCall("sel.read")), "Читаю выделенный текст", .interactive)
+            case "replace", "append":
+                var text = need("text")
+                if let ref = need("artifact") {
+                    guard let a = memory?.artifact(ref) else { return fail("нет текста \(ref): он не сохранён или устарел") }
+                    text = a.text
+                }
+                guard let text else { return fail("нет текста для \(action)") }
+                return one(call, .op(OpCall("sel." + action, ["text": text])), action == "replace" ? "Заменяю выделенное" : "Дописываю после выделенного", .interactive)
+            default:
+                return fail("selected_context: action — read, replace или append")
+            }
+        case "browser_control":
+            let action = (need("action") ?? "").lowercased()
+            var a: [String: String] = [:]
+            if let b = need("browser") { a["browser"] = b }
+            let q = need("query")
+            func op(_ name: String, _ extra: [String: String], _ text: String) -> MappedTool {
+                one(call, .op(OpCall(name, a.merging(extra) { _, new in new })), text, .interactive)
+            }
+            switch action {
+            case "list": return op("br.tabs.list", [:], "Смотрю вкладки")
+            case "read": return op("br.page.read", [:], "Читаю страницу")
+            case "url": return op("br.tab.info", [:], "Смотрю вкладку")
+            case "switch":
+                guard let q else { return fail("на какую вкладку? нужен query") }
+                return op("br.tab.goto", ["title": q], "Вкладка «\(q)»")
+            case "close":
+                if let q { return op("br.tabs.close", ["scope": "match", "title": q], "Закрываю вкладки «\(q)»") }
+                return op("br.tab.close", [:], "Закрываю вкладку")
+            case "new":
+                guard let raw = q, let url = Self.webURL(raw) else { return fail("для new нужен адрес в query") }
+                return op("br.tab.new", ["url": url.absoluteString], "Открываю \(url.host ?? raw)")
+            case "reload", "back", "forward":
+                return op("br.tab.nav", ["action": action], action == "reload" ? "Обновляю страницу" : (action == "back" ? "Назад" : "Вперёд"))
+            default:
+                return fail("browser_control: неизвестное действие «\(action)»")
+            }
+        case "spotlight_search":
+            var args: [String: String] = [:]
+            for k in ["query", "kind", "folder", "recent_days"] { if let v = need(k), v != "0" { args[k] = v } }
+            guard !args.isEmpty else { return fail("что искать? нужен query, kind или recent_days") }
+            return one(call, .op(OpCall("fs.spotlight", args)), "Ищу файлы", .starter)
+        case "screen_ocr":
+            return one(call, .op(OpCall("screen.ocr")), "Читаю текст на экране", .interactive)
+        case "system_context":
+            return one(call, .op(OpCall("sys.context")), "Смотрю, что открыто", .interactive)
         case "ask_confirmation":
             guard let a = need("action") else { return fail("нет описания действия") }
             var ask = ["action": a]
@@ -133,6 +223,17 @@ struct ToolMapper {
         default:
             return fail("неизвестный инструмент \(call.name)")
         }
+    }
+
+    /// A web address from what a model wrote: «example.com» gets https://; other schemes are refused.
+    static func webURL(_ raw: String) -> URL? {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, !t.contains(" ") else { return nil }
+        let lower = t.lowercased()
+        if ["javascript:", "data:", "file:", "vbscript:", "about:", "blob:", "mailto:", "tel:", "sms:"].contains(where: lower.hasPrefix) { return nil }
+        let withScheme = t.contains("://") ? t : "https://" + t
+        guard let u = URL(string: withScheme), let s = u.scheme?.lowercased(), ["http", "https"].contains(s), u.host != nil else { return nil }
+        return u
     }
 
     /// `run_command.args` in any shape a model sends: an array of `{"slot","value"}` pairs (the schema, which every
@@ -257,6 +358,13 @@ public final class ModelAgent: @unchecked Sendable {
 
     public var prefixCharacterCount: Int { systemPrompt.count }
 
+    /// The system prompt for one request: the whole stable prefix, or a slice when the provider asks for one.
+    public func systemPrompt(for text: String) -> String {
+        guard provider.capabilities.slicesPrompt else { return systemPrompt }
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        return ModelPrompt.sliced(catalog: catalog, library: library, text: text, frontBundleID: front)
+    }
+
     /// Called when the hotkey goes down: the connection and the prompt cache are ready before the words are.
     public func warmUp() async { await provider.warmUp(system: systemPrompt, tools: tools, speed: speed) }
 
@@ -299,13 +407,16 @@ public final class ModelAgent: @unchecked Sendable {
         defer { releaser.cancel() }
 
         var messages: [ModelMessage] = [.user(ModelPrompt.userMessage(text: text, snapshot: snapshot, memory: engine.conversation.render(), alreadyDone: alreadyDone))]
+        // Hosts with per-minute token limits or no prompt cache get a slice for this phrase; the others keep the
+        // stable prefix, which their cache reads back.
+        let system = systemPrompt(for: text)
         var lastInteractive: String?
         var emittedIDs: [String] = []
         var failure: Error?
 
         turns: for turn in 1...max(1, maxTurns) {
             if Task.isCancelled { break }
-            let request = ModelRequest(system: systemPrompt, tools: tools, messages: messages, speed: speed, maxTokens: speed == .accurate ? max(maxTokens, 4096) : maxTokens)
+            let request = ModelRequest(system: system, tools: tools, messages: messages, speed: speed, maxTokens: speed == .accurate ? max(maxTokens, 4096) : maxTokens)
             session.mark(.modelCall, detail: "turn \(turn) \(provider.name) \(provider.modelID) \(speed.rawValue)")
             var assistant: [ModelBlock] = []
             var tracked: [(call: ToolCall, mapped: MappedTool)] = []
@@ -373,7 +484,23 @@ public final class ModelAgent: @unchecked Sendable {
                 break
             }
 
-            let needsAnswer = tracked.contains { ModelTools.resultBearing.contains($0.call.name) } || tracked.contains { $0.mapped.error != nil }
+            var needsAnswer = tracked.contains { ModelTools.needsResult($0.call) } || tracked.contains { $0.mapped.error != nil }
+            // click_element / focus_and_paste are done locally in one go: the model hears back only when one of them
+            // found nothing or several equal matches.
+            let onTrouble = tracked.filter { ModelTools.answersOnTrouble.contains($0.call.name) && $0.mapped.error == nil }
+            if !needsAnswer, turn < maxTurns, !onTrouble.isEmpty {
+                let ids = Set(onTrouble.compactMap(\.mapped.resultStepID))
+                await withTaskCancellationHandler { await box.waitAll(ids) } onCancel: { box.releaseAll() }
+                if Task.isCancelled { break }
+                needsAnswer = onTrouble.contains { t in
+                    guard let id = t.mapped.resultStepID, let o = box.outcome(id) else { return false }
+                    switch o {
+                    case .done(let r): return r.detail?.hasPrefix("ambiguous") == true
+                    case .failed, .skipped: return true
+                    case .declined, .cancelled: return false
+                    }
+                }
+            }
             if !needsAnswer || turn == maxTurns { break }
 
             // The model asked to see something (snapshot, the user's answer) or a call was invalid: answer and continue.
@@ -394,6 +521,9 @@ public final class ModelAgent: @unchecked Sendable {
                         results.append(.toolResult(id: call.id, content: ModelPrompt.userMessage(text: "Window snapshot:", snapshot: snap.formattedText), isError: false))
                     } else if call.name == "ask_confirmation" {
                         results.append(.toolResult(id: call.id, content: r.detail ?? "no", isError: false))
+                    } else if ModelTools.dataTools.contains(call.name), let data = r.detail, !data.isEmpty {
+                        // Page text, OCR, the selection, file names: third-party data, fenced off as such.
+                        results.append(.toolResult(id: call.id, content: ModelPrompt.toolData(data), isError: false))
                     } else {
                         results.append(.toolResult(id: call.id, content: r.reply ?? r.summary, isError: false))
                     }

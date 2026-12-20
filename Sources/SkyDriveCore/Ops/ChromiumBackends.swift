@@ -43,6 +43,14 @@ public protocol ChromiumBackend: Sendable {
     func newWindow(bundleID: String, url: String?, incognito: Bool) async throws
     func closeWindow(bundleID: String, windowID: String) async throws
     func navigate(bundleID: String, tab: TabInfo, action: TabNavigation) async throws
+    /// The visible text of a tab (for «прочитай страницу»). Backends that cannot read pages throw.
+    func pageText(bundleID: String, tab: TabInfo) async throws -> String
+}
+
+public extension ChromiumBackend {
+    func pageText(bundleID: String, tab: TabInfo) async throws -> String {
+        throw HandError.unsupported("Этот браузер не даёт прочитать текст страницы")
+    }
 }
 
 // MARK: - AppleScript backend (the product path: talks to the user's running Chromium browser)
@@ -138,8 +146,24 @@ public struct AppleScriptChromiumBackend: ChromiumBackend {
     }
 
     public func navigate(bundleID: String, tab: TabInfo, action: TabNavigation) async throws {
-        let verb = ["reload": "reload", "back": "go back", "forward": "go forward"][action.rawValue]!
+        let verb = ["reload": "reload", "back": "go back", "forward": "go forward"][action.rawValue] ?? "reload"
         _ = try await script.runSource("tell application id \"\(bundleID)\" to \(verb) (first tab of window id \(tab.windowID) whose id is \(tab.tabID))")
+    }
+
+    public func pageText(bundleID: String, tab: TabInfo) async throws -> String {
+        do {
+            return try await script.runSource("""
+            tell application id "\(bundleID)"
+              execute (first tab of window id \(tab.windowID) whose id is \(tab.tabID)) javascript "document.body ? document.body.innerText : ''"
+            end tell
+            """)
+        } catch {
+            let text = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+            if text.lowercased().contains("javascript") {
+                throw HandError.permissionRequired("браузер: включите «Вид → Разработчикам → Разрешить JavaScript из Apple Events»")
+            }
+            throw error
+        }
     }
 }
 

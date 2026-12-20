@@ -83,6 +83,20 @@ public final class AccessibilityHand: @unchecked Sendable {
         )
     }
 
+    /// Focuses element `ref` of the latest snapshot (a text field), or presses it when it cannot take focus.
+    public func focus(ref: Int, onFirstAction: (@Sendable () -> Void)? = nil) throws -> HandActionResult {
+        try Task.checkCancellation()
+        onFirstAction?()
+        let info = try snapshotEngine.focus(ref: ref)
+        return HandActionResult(
+            tier: .accessibility,
+            summary: "Поле @\(info.ref) «\(info.title)»",
+            visibleConfirmed: true,
+            detail: "action=\(info.actionUsed)",
+            target: elementFrame(ref: info.ref)
+        )
+    }
+
     public func clickByName(
         _ query: String,
         preferredRole: String? = nil,

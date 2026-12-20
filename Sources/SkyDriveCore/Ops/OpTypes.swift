@@ -176,11 +176,12 @@ public final class OpRegistry: Sendable {
     /// Ops handled directly by the engine / runtime rather than a hand.
     public static let engineOps: Set<String> = [
         "ax.snapshot", "ax.click_ref", "ax.click_name",
-        "agent.stop", "agent.repeat", "agent.mode", "agent.help", "agent.ask", "agent.consent", "reply",
+        "agent.stop", "agent.repeat", "agent.mode", "agent.help", "agent.ask", "agent.consent", "reply", "ax.click_find",
     ]
 
     public static let standard = OpRegistry(handlers: [
         AppOps(), AppMakeOps(), SystemOps(), LocalOps(), ClipboardOps(), FileOps(), ChromiumOps(), UIOps(), KeyOps(), PasteOps(), MediaOps(), PIMOps(), ScreenOps(), StickerOps(),
+        SelectionOps(), SystemContextOps(), SpotlightOps(), ScreenOCROps(),
     ])
 
     public static var allKnownOps: Set<String> { standard.names.union(engineOps).union(["app.open", "app.hide", "url.open"]) }

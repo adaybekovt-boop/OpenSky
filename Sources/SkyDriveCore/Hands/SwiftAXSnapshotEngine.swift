@@ -259,6 +259,24 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
         )
     }
 
+    /// A text field gets the keyboard focus (AXFocused); a field that refuses it is pressed like a button.
+    public func focus(ref: Int) throws -> ClickedElementInfo {
+        lock.lock()
+        let entry = liveElements[ref]
+        let window = liveWindow
+        lock.unlock()
+        guard let entry else { throw HandError.elementNotFound("@\(ref) (сначала соберите снимок окна)") }
+        if let window, !isCurrent(window) {
+            throw HandError.actionFailed("Окно изменилось после снимка: @\(ref) мог указывать на другое. Сначала новый снимок окна.")
+        }
+        var settable: DarwinBoolean = false
+        if AXUIElementIsAttributeSettable(entry.element, kAXFocusedAttribute as CFString, &settable) == .success, settable.boolValue,
+           AXUIElementSetAttributeValue(entry.element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
+            return ClickedElementInfo(ref: ref, russianRole: entry.meta.russianRole, title: entry.meta.title, actionUsed: "AXFocused", durationMs: 0)
+        }
+        return try click(ref: ref)
+    }
+
     public func clickByName(_ query: String, preferredRole: String? = nil) throws -> ClickedElementInfo {
         // Ensure we have a snapshot of the window that is in front now; capture fresh if none exists or it changed.
         lock.lock()

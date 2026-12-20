@@ -952,6 +952,8 @@ public actor ExecutionEngine {
             return try await perform(PlanStep(id: step.id, action: .clickElementRef(r), description: step.description), session: session)
         case "ax.click_name":
             return try await perform(PlanStep(id: step.id, action: .clickElementByName(call.args["name"] ?? "", preferredRole: call.args["role"]), description: step.description), session: session)
+        case "ax.click_find":
+            return try await clickFind(call, step: step, ctx: ctx, session: session)
         default:
             break
         }
@@ -984,6 +986,42 @@ public actor ExecutionEngine {
     }
 
     private var repeatablePlan: ExecutionPlan?
+
+    /// click_element / focus_and_paste: the window is read and the element found here, in one go, with no model turn.
+    /// One clear match is pressed (or focused) after the label risk check; several equal ones come back as a list,
+    /// and the snapshot they are numbered in stays live, so the model's `click(@N)` hits the same element.
+    /// `wait=1`: the window may still be drawing (an app just opened), so the read is repeated for up to 2.5 s.
+    private func clickFind(_ call: OpCall, step: PlanStep, ctx: ExecContext, session: TraceSession) async throws -> HandActionResult {
+        let query = (call.args["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { throw HandError.actionFailed("Не сказано, что нажать") }
+        let role = call.args["role"].flatMap { $0.isEmpty ? nil : $0 }
+        let deadline = ContinuousClock.now + .milliseconds(call.args["wait"] == "1" ? 2500 : 0)
+        while true {
+            try checkStop()
+            let read = try axHand.captureActiveWindow(maxElements: 300)
+            guard let snap = read.snapshot else { throw HandError.noActiveWindow }
+            switch ElementFinder.decide(query, role: role, in: snap.elements) {
+            case .unique(let ref):
+                let title = snap.elements.first { $0.ref == ref }?.title ?? query
+                session.mark(.snapshotCollected, detail: "engine=\(snap.engineName) elements=\(snap.elements.count) find «\(query)» → @\(ref)")
+                // The label that is pressed decides; the words asked for are checked too («отправь» → «Готово»).
+                try await confirmRiskyClick(label: title, step: step, session: session)
+                if RiskTable.clickRequest(label: title) == nil { try await confirmRiskyClick(label: query, step: step, session: session) }
+                if call.args["focus"] == "1" { return try axHand.focus(ref: ref, onFirstAction: ctx.onFirstAction) }
+                return try axHand.click(ref: ref, onFirstAction: ctx.onFirstAction)
+            case .ambiguous(let refs):
+                // The titles go to the model: third-party text.
+                runTaint.mark("содержимое окна")
+                let lines = refs.compactMap { r in snap.elements.first { $0.ref == r }?.formattedLine }
+                return HandActionResult(tier: .accessibility, summary: "Несколько вариантов «\(query)»: \(refs.count)", visibleConfirmed: false,
+                                        detail: "ambiguous: several elements fit «\(query)»; call click with one ref\n" + lines.joined(separator: "\n"),
+                                        snapshot: snap)
+            case .none:
+                if ContinuousClock.now >= deadline { throw HandError.elementNotFound(query) }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+        }
+    }
 
     /// Sending, paying, deleting: the label of the button decides, not the model or the library.
     private func confirmRiskyClick(label: String, step: PlanStep, session: TraceSession) async throws {

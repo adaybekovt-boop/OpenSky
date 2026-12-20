@@ -31,6 +31,13 @@ public struct ScreenImage: Sendable, Equatable {
 public enum ScreenCapture {
     /// Asks for nothing: the caller has made sure Screen Recording is granted (`PermissionCenter`), at the moment it is first needed.
     public static func capture(maxSide: Int = 1280, quality: Double = 0.55) async throws -> ScreenImage {
+        let (image, frame) = try await captureImage(maxSide: maxSide)
+        guard let b64 = jpegBase64(image, quality: quality) else { throw HandError.actionFailed("Не удалось сжать снимок экрана") }
+        return ScreenImage(jpegBase64: b64, pixelWidth: image.width, pixelHeight: image.height, displayFrame: frame)
+    }
+
+    /// The display under the mouse, without SkyDrive's own windows, at most `maxSide` pixels on its long side.
+    static func captureImage(maxSide: Int) async throws -> (CGImage, CGRect) {
         guard CGPreflightScreenCaptureAccess() else { throw HandError.permissionRequired("Запись экрана") }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let mouse = CGEvent(source: nil)?.location ?? .zero
@@ -47,8 +54,7 @@ public enum ScreenCapture {
         cfg.height = max(1, Int((Double(display.height) * scale).rounded()))
         cfg.showsCursor = false
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
-        guard let b64 = jpegBase64(image, quality: quality) else { throw HandError.actionFailed("Не удалось сжать снимок экрана") }
-        return ScreenImage(jpegBase64: b64, pixelWidth: image.width, pixelHeight: image.height, displayFrame: display.frame)
+        return (image, display.frame)
     }
 
     static func jpegBase64(_ image: CGImage, quality: Double) -> String? {
