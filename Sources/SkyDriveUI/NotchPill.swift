@@ -107,6 +107,7 @@ public final class NotchPill {
     private let suggestions = SuggestionModel()
     private lazy var suggestPanel = SuggestPanel(model: suggestions)
     private var typingWatch: AnyCancellable?
+    private var itemsWatch: AnyCancellable?
 
     private final class PillWindow: NSPanel {
         var onEscape: (() -> Void)?
@@ -123,6 +124,13 @@ public final class NotchPill {
             self.viewModel.inputText = s.text
             self.state.focusTrigger += 1
         }
+        // The list under the island is on screen exactly while there is something in it.
+        itemsWatch = suggestions.$items.removeDuplicates().sink { [weak self] items in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if items.isEmpty { self.suggestPanel.hide() } else if self.state.isExpanded { self.suggestPanel.show(count: items.count) }
+            }
+        }
         // Lines under the island follow what is typed, only while the field is free to type in.
         typingWatch = viewModel.$inputText.removeDuplicates().sink { [weak self] text in
             MainActor.assumeIsolated { self?.refreshSuggestions(typed: text) }
@@ -135,7 +143,6 @@ public final class NotchPill {
         guard typing, !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { hideSuggestions(); return }
         suggestions.attach(viewModel.runtime)
         suggestions.update(typed: typed)
-        if suggestions.items.isEmpty { suggestPanel.hide() } else { suggestPanel.show(count: suggestions.items.count) }
     }
 
     private func hideSuggestions() {
@@ -479,6 +486,7 @@ struct PillView: View {
             suggestions.clear()
             if picked.text.hasSuffix(" ") { return }
         }
+        suggestions.clear()
         guard canSubmit else { return }
         viewModel.executeCurrentInput()
     }
