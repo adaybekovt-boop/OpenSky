@@ -15,6 +15,7 @@ struct ToolMapper {
     let catalog: AppCatalog
     let library: CommandLibrary
     let inputText: String
+    var memory: ConversationMemory?
     func map(_ call: ToolCall) -> MappedTool {
         let args = call.input.stringArguments
         func fail(_ why: String) -> MappedTool { MappedTool(steps: [], kind: .starter, error: why) }
@@ -68,9 +69,23 @@ struct ToolMapper {
         case "press_keys":
             guard let c = need("combo") else { return fail("нет комбинации") }
             return one(call, .op(OpCall("keys.press", ["combo": c])), "Клавиши: \(c)", .interactive)
+        case "paste_text":
+            var text = need("text")
+            if let ref = need("artifact") {
+                guard let a = memory?.artifact(ref) else { return fail("нет текста \(ref): он не сохранён или устарел") }
+                text = a.text
+            }
+            guard let text else { return fail("нечего вставлять: дай artifact или text") }
+            var args = ["text": text]
+            // The schema says boolean; stringArguments keeps only strings, so read it directly as well.
+            let submit: Bool = { if case .bool(let b)? = call.input.object?["submit"] { return b }; return ["true", "1", "yes"].contains((need("submit") ?? "").lowercased()) }()
+            if submit { args["submit"] = "1" }
+            return one(call, .op(OpCall("text.paste", args)), args["submit"] == "1" ? "Вставляю и отправляю" : "Вставляю текст", .interactive)
         case "reply":
             guard let t = need("text") else { return fail("нет текста") }
-            return one(call, .op(OpCall("reply", ["text": t])), "Ответ", .reply)
+            var args = ["text": t]
+            if let a = need("artifact") { args["artifact"] = a }
+            return one(call, .op(OpCall("reply", args)), "Ответ", .reply)
         case "ask_confirmation":
             guard let a = need("action") else { return fail("нет описания действия") }
             var ask = ["action": a]
@@ -186,14 +201,14 @@ public final class ModelAgent: @unchecked Sendable {
 
     private func drive(text: String, snapshot: String?, session: TraceSession, events: (any AgentEventSink)?) async -> ExecutionOutcome {
         events?.emit(.phase(.thinking))
-        let mapper = ToolMapper(catalog: catalog, library: library, inputText: text)
+        let mapper = ToolMapper(catalog: catalog, library: library, inputText: text, memory: engine.conversation)
         let box = ResultBox()
         let (stream, cont) = AsyncThrowingStream<PlanStep, Error>.makeStream()
         let engineTask = Task {
             await self.engine.executeStreaming(text: text, session: session, steps: stream) { id, o in box.set(id, o) }
         }
 
-        var messages: [ModelMessage] = [.user(ModelPrompt.userMessage(text: text, snapshot: snapshot))]
+        var messages: [ModelMessage] = [.user(ModelPrompt.userMessage(text: text, snapshot: snapshot, memory: engine.conversation.render()))]
         var lastInteractive: String?
         var emittedIDs: [String] = []
         var failure: Error?

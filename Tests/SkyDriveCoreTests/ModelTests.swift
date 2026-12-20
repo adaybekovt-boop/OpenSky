@@ -106,7 +106,7 @@ struct ModelTests {
         guard case .array(let sys)? = f["system"], let block = sys.first?.object else { Issue.record("no system"); return }
         #expect(block["cache_control"]?.object?["type"]?.string == "ephemeral")
         guard case .array(let ts)? = f["tools"] else { Issue.record("no tools"); return }
-        #expect(ts.count == tools.count && ts.count == 11 && ts.allSatisfy { $0.object?["eager_input_streaming"] == .bool(true) })
+        #expect(ts.count == tools.count && ts.count == 12 && ts.allSatisfy { $0.object?["eager_input_streaming"] == .bool(true) })
         for banned in ["temperature", "top_p", "top_k"] { #expect(f[banned] == nil && a[banned] == nil) }
         // Same prefix bytes on every turn: tools and system do not depend on the user's words.
         let other = AnthropicWire.body(ModelRequest(system: "S", tools: tools, messages: [.user("совсем другое")], speed: .fast), model: "claude-haiku-5-5", stream: true)

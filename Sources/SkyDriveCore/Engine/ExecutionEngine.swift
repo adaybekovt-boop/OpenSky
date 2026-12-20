@@ -106,6 +106,8 @@ public actor ExecutionEngine {
     public let traceRecorder: TraceRecorder
     public let store: SQLiteStore?
     public let registry: OpRegistry
+    /// The last minutes of the conversation and the texts written in it; the model sees them with every request.
+    nonisolated public let conversation = ConversationMemory()
 
     public private(set) var catalog: AppCatalog
     public private(set) var tables: LibraryTables
@@ -294,7 +296,9 @@ public actor ExecutionEngine {
         await persist(trace)
         let reply = results.last(where: { $0.reply != nil })?.reply ?? (status == .succeeded ? plan?.say : nil)
         if let reply, status == .succeeded { events?.emit(.reply(reply)) }
-        return ExecutionOutcome(trace: trace, plan: plan, stepResults: results, snapshot: snapshot, reply: reply)
+        let outcome = ExecutionOutcome(trace: trace, plan: plan, stepResults: results, snapshot: snapshot, reply: reply)
+        if !runOptions.dryRun { conversation.record(outcome) }
+        return outcome
     }
 
     private func run(plan: ExecutionPlan, session traceSession: TraceSession, options: RunOptions) async -> ExecutionOutcome {
@@ -744,8 +748,12 @@ public actor ExecutionEngine {
         switch call.name {
         case "reply":
             ctx.markFirst()
-            let text = call.args["text"] ?? ""
-            return HandActionResult(tier: .urlAndWorkspace, summary: text, reply: text)
+            var text = call.args["text"] ?? ""
+            // A written text (a prompt, a letter) is shown in full under the short answer and kept for paste_text.
+            if let artifact = call.args["artifact"]?.trimmingCharacters(in: .whitespacesAndNewlines), !artifact.isEmpty {
+                text = text.isEmpty ? artifact : text + "\n\n" + artifact
+            }
+            return HandActionResult(tier: .urlAndWorkspace, summary: ConversationMemory.short(text, 120), reply: text)
         case "agent.stop":
             ctx.markFirst()
             return HandActionResult(tier: .urlAndWorkspace, summary: "Остановлено")

@@ -175,7 +175,7 @@ public final class OpRegistry: Sendable {
     ]
 
     public static let standard = OpRegistry(handlers: [
-        AppOps(), AppMakeOps(), SystemOps(), LocalOps(), ClipboardOps(), FileOps(), ChromiumOps(), UIOps(), KeyOps(), MediaOps(), PIMOps(), ScreenOps(),
+        AppOps(), AppMakeOps(), SystemOps(), LocalOps(), ClipboardOps(), FileOps(), ChromiumOps(), UIOps(), KeyOps(), PasteOps(), MediaOps(), PIMOps(), ScreenOps(),
     ])
 
     public static var allKnownOps: Set<String> { standard.names.union(engineOps).union(["app.open", "app.hide", "url.open"]) }
