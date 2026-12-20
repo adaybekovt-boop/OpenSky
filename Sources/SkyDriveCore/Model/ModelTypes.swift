@@ -177,6 +177,11 @@ public protocol ModelProvider: Sendable {
     func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error>
     /// Opens the connection and fills the provider's prompt cache; failures are silent.
     func warmUp(system: String, tools: [ToolSpec], speed: ModelSpeed) async
+    var capabilities: ProviderCapabilities { get }
+}
+
+public extension ModelProvider {
+    var capabilities: ProviderCapabilities { .default }
 }
 
 // MARK: - secrets never reach logs

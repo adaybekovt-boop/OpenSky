@@ -13,6 +13,9 @@ public struct ProviderCapabilities: Sendable, Equatable {
     /// `reasoning_effort` is sent (OpenAI reasoning models only).
     public var supportsReasoningEffort = false
     public var maxContextTokens = 128_000
+    /// Small per-request prompt (top commands and apps for this phrase) instead of the full stable prefix:
+    /// for hosts with token-per-minute limits or no prompt cache (Groq, NVIDIA, local servers).
+    public var slicesPrompt = false
 
     public init() {}
 
