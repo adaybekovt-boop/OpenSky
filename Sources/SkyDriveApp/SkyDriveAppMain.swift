@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var firstRunWindow: NSWindow?
     private var journalWindow: NSWindow?
     private var dryRunItem: NSMenuItem?
+    private var recordingItem: NSMenuItem?
     private var commandItem: NSMenuItem?
     private var stopItem: NSMenuItem?
     private var spaceObserver: NSObjectProtocol?
@@ -187,12 +188,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let dry = NSMenuItem(title: "Пробный запуск", action: #selector(toggleDryRun), keyEquivalent: "")
         dry.target = self
         dryRunItem = dry
+        let rec = NSMenuItem(title: "Видно на записи экрана", action: #selector(toggleRecordingVisibility), keyEquivalent: "")
+        rec.target = self
+        recordingItem = rec
         let journal = NSMenuItem(title: "Журнал…", action: #selector(showJournal), keyEquivalent: "")
         journal.target = self
         let settings = NSMenuItem(title: "Настройки…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
         let quit = NSMenuItem(title: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        [command, stop, .separator(), dry, journal, settings, .separator(), quit].forEach { menu.addItem($0) }
+        [command, stop, .separator(), dry, rec, journal, settings, .separator(), quit].forEach { menu.addItem($0) }
         item.menu = menu
         statusItem = item
     }
@@ -203,6 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         commandItem?.keyEquivalentModifierMask = hotKey?.isRegistered == true ? preset.menuModifiers : []
         stopItem?.isEnabled = viewModel.uiState == .running || viewModel.agentPhase != .idle
         dryRunItem?.state = UserDefaults.standard.bool(forKey: "skydrive.dryRun") ? .on : .off
+        recordingItem?.state = RecordingVisibility.stored ? .on : .off
     }
 
     private func statusSymbol(_ name: String) -> NSImage? {
@@ -274,6 +279,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     @objc private func stopAll() { viewModel.stopExecution() }
+
+    @objc private func toggleRecordingVisibility() {
+        let on = !RecordingVisibility.stored
+        if let settingsModel { settingsModel.visibleInRecordings = on } else { RecordingVisibility.stored = on }
+    }
 
     @objc private func toggleDryRun() {
         let on = !UserDefaults.standard.bool(forKey: "skydrive.dryRun")

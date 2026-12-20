@@ -19,7 +19,7 @@ final class StopPanel {
         p.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         p.isReleasedWhenClosed = false
         p.hidesOnDeactivate = false
-        p.sharingType = .none
+        RecordingVisibility.register(p)
 
         let button = StopButton(frame: NSRect(origin: .zero, size: size))
         button.setAccessibilityElement(true)

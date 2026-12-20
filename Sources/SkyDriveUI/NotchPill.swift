@@ -331,7 +331,7 @@ public final class NotchPill {
         p.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         p.isReleasedWhenClosed = false
         p.hidesOnDeactivate = false
-        p.sharingType = .none
+        RecordingVisibility.register(p)
         p.onEscape = { [weak self] in self?.hide() }
 
         let root = PillView(

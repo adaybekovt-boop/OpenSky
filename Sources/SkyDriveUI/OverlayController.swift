@@ -20,7 +20,7 @@ final class OverlayWindow: NSWindow {
         level = .screenSaver
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         isReleasedWhenClosed = false
-        sharingType = .none          // our own cursor never ends up in screenshots the agent takes
+        RecordingVisibility.register(self)   // hidden from recordings unless demo mode; never in the agent's own screenshots
         let v = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
         v.setAccessibilityElement(false)
         v.wantsLayer = true

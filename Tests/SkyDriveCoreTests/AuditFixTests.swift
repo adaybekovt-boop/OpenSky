@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import SkyDriveCore
+import AppKit
+@testable import SkyDriveUI
 
 @Suite("Gemini audit fixes")
 struct AuditFixTests {
@@ -87,5 +89,23 @@ struct LiveFeedbackTests {
         let out = await runtime.run(command: phrase)
         #expect(out.trace.modelCalls == 0)
         #expect((out.plan?.steps.count ?? 0) < 3, "\(out.plan?.steps.map(\.description) ?? [])")
+    }
+}
+
+@Suite("Demo mode for screen recordings")
+@MainActor
+struct RecordingVisibilityTests {
+    @Test("overlay windows are hidden from recordings by default and follow the switch, also after creation")
+    func followsSwitch() {
+        let before = UserDefaults.standard.object(forKey: RecordingVisibility.key)
+        defer { UserDefaults.standard.set(before, forKey: RecordingVisibility.key) }
+        RecordingVisibility.stored = false
+        let w = NSPanel(contentRect: .init(x: 0, y: 0, width: 10, height: 10), styleMask: .borderless, backing: .buffered, defer: true)
+        RecordingVisibility.register(w)
+        #expect(w.sharingType == .none)
+        RecordingVisibility.stored = true
+        #expect(w.sharingType == .readOnly)
+        RecordingVisibility.stored = false
+        #expect(w.sharingType == .none)
     }
 }

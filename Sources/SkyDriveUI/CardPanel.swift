@@ -183,7 +183,7 @@ final class CardPanel {
         p.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         p.isReleasedWhenClosed = false
         p.hidesOnDeactivate = false
-        p.sharingType = .none
+        RecordingVisibility.register(p)
         p.onReturn = { [weak self] in self?.handlePrimary(fromKeyboard: true) }
         p.onEscape = { [weak self] in self?.handleSecondary() }
         return p

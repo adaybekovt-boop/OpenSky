@@ -74,6 +74,7 @@ public final class SettingsModel: ObservableObject {
         }
     }
     @Published public var cursorSpeed: CursorSpeed { didSet { CursorSpeed.stored = cursorSpeed } }
+    @Published public var visibleInRecordings: Bool { didSet { RecordingVisibility.stored = visibleInRecordings } }
     @Published public var providerEnabled: Bool { didSet { saveModel() } }
     @Published public var modelSpeed: ModelSpeed { didSet { saveModel() } }
     @Published public var kind: ProviderKind { didSet { if kind != oldValue { kindChanged() } } }
@@ -102,6 +103,7 @@ public final class SettingsModel: ObservableObject {
         pillIdleMode = PillIdleMode.stored
         micWarm = MicWarmPolicy.stored
         cursorSpeed = CursorSpeed.stored
+        visibleInRecordings = RecordingVisibility.stored
         providerEnabled = m.providerEnabled
         modelSpeed = m.speed
         kind = m.kind
@@ -246,6 +248,7 @@ public struct SettingsView: View {
                 }
                 Text("Указатель SKYNT показывает цель, но не двигает вашу мышь. Если элемент недоступен, потребуется ручное действие.")
                     .font(.caption).foregroundStyle(.secondary)
+                Toggle("Видно на записи экрана", isOn: $model.visibleInRecordings)
                 Toggle("Пробный запуск", isOn: $model.dryRun)
                 LabeledContent("Запомненные планы") {
                     HStack(spacing: 10) {
