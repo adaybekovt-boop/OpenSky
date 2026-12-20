@@ -276,9 +276,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        let preset = HotKeyPreset.stored
-        commandItem?.keyEquivalent = hotKey?.isRegistered == true ? " " : ""
-        commandItem?.keyEquivalentModifierMask = hotKey?.isRegistered == true ? preset.menuModifiers : []
+        let spec = HotKeySpec.current
+        let key = hotKey?.isRegistered == true ? spec.menuKey : ""
+        commandItem?.keyEquivalent = key
+        commandItem?.keyEquivalentModifierMask = key.isEmpty ? [] : spec.menuModifiers
         stopItem?.isEnabled = viewModel.uiState == .running || viewModel.agentPhase != .idle
         dryRunItem?.state = UserDefaults.standard.bool(forKey: "skydrive.dryRun") ? .on : .off
         recordingItem?.state = RecordingVisibility.stored ? .on : .off
@@ -341,9 +342,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     // MARK: hotkey and pill
 
     private func applyHotkey() {
-        let preset = HotKeyPreset.stored
+        let spec = HotKeySpec.current
         hotKey = nil
-        hotKey = GlobalHotKey(keyCode: preset.keyCode, modifiers: preset.modifiers, onTrigger: { [weak self] in
+        hotKey = GlobalHotKey(keyCode: spec.keyCode, modifiers: spec.modifiers, onTrigger: { [weak self] in
             Task { @MainActor in self?.hotKeyDown() }
         }, onRelease: { [weak self] in
             Task { @MainActor in self?.hotKeyUp() }
@@ -424,6 +425,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if settingsWindow == nil {
             let model = SettingsModel(viewModel: viewModel)
             model.onHotkeyChanged = { [weak self] in self?.applyHotkey() }
+            // While a new shortcut is recorded the old one must not fire: it would open the island instead.
+            model.onHotkeyRecording = { [weak self] on in if on { self?.hotKey = nil } else { self?.applyHotkey() } }
             model.onPillModeChanged = { [weak self] in self?.pill?.applyIdleMode() }
             settingsModel = model
             let host = NSHostingController(rootView: SettingsView(model: model))

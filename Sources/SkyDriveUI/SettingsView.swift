@@ -65,7 +65,14 @@ public final class SettingsModel: ObservableObject {
     public var onPillModeChanged: (@MainActor () -> Void)?
 
     @Published public var selectedTab: SettingsTab = .general
-    @Published public var hotkey: HotKeyPreset { didSet { HotKeyPreset.stored = hotkey; onHotkeyChanged?() } }
+    /// The shortcut for the island, and the recorder that changes it.
+    @Published public private(set) var hotkeySpec: HotKeySpec = .current
+    @Published public private(set) var isRecordingHotkey = false
+    @Published public private(set) var hotkeyProblem: String?
+    public var hotkeyIsCustom: Bool { HotKeySpec.stored() != nil }
+    /// The app lets go of the current shortcut while a new one is recorded (true), and takes it back (false).
+    public var onHotkeyRecording: (@MainActor (Bool) -> Void)?
+    private var hotkeyMonitor: Any?
     @Published public var pillIdleMode: PillIdleMode { didSet { PillIdleMode.stored = pillIdleMode; onPillModeChanged?() } }
     @Published public var micWarm: MicWarmPolicy {
         didSet {
@@ -103,7 +110,6 @@ public final class SettingsModel: ObservableObject {
     public init(viewModel: SkyDriveViewModel) {
         self.viewModel = viewModel
         let m = ModelSettings.load()
-        hotkey = HotKeyPreset.stored
         pillIdleMode = PillIdleMode.stored
         micWarm = MicWarmPolicy.stored
         cursorSpeed = CursorSpeed.stored
@@ -122,6 +128,51 @@ public final class SettingsModel: ObservableObject {
         primary.onChange = { [weak self] in self?.saveModel() }
         secondary.onChange = { [weak self] in self?.saveModel() }
         refresh(includeKeychain: true)
+    }
+
+    // MARK: hotkey
+
+    public func startRecordingHotkey() {
+        stopRecordingHotkey()
+        isRecordingHotkey = true
+        hotkeyProblem = nil
+        onHotkeyRecording?(true)
+        hotkeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let code = UInt32(event.keyCode)
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let taken: Bool = MainActor.assumeIsolated { self?.captured(code: code, flags: flags) ?? false }
+            return taken ? nil : event
+        }
+    }
+
+    public func stopRecordingHotkey() {
+        if let m = hotkeyMonitor { NSEvent.removeMonitor(m) }
+        hotkeyMonitor = nil
+        guard isRecordingHotkey else { return }
+        isRecordingHotkey = false
+        onHotkeyRecording?(false)
+    }
+
+    /// Esc cancels; a shortcut that cannot work says why and the recorder waits for another; a good one is kept.
+    private func captured(code: UInt32, flags: NSEvent.ModifierFlags) -> Bool {
+        guard isRecordingHotkey else { return false }
+        if code == 53, HotKeySpec.carbonModifiers(from: flags) == 0 { stopRecordingHotkey(); return true }
+        let spec = HotKeySpec(keyCode: code, modifiers: HotKeySpec.carbonModifiers(from: flags))
+        if let problem = spec.problem { hotkeyProblem = problem; return true }
+        HotKeySpec.store(spec)
+        hotkeySpec = spec
+        hotkeyProblem = nil
+        stopRecordingHotkey()
+        onHotkeyChanged?()
+        return true
+    }
+
+    public func resetHotkey() {
+        stopRecordingHotkey()
+        HotKeySpec.store(nil)
+        hotkeySpec = .current
+        hotkeyProblem = nil
+        onHotkeyChanged?()
     }
 
     // MARK: model
@@ -163,7 +214,7 @@ public final class SettingsModel: ObservableObject {
         }
     }
 
-    public func stopWatching() { timer?.invalidate(); timer = nil }
+    public func stopWatching() { timer?.invalidate(); timer = nil; stopRecordingHotkey() }
 
     public func open(_ kind: PermissionKind) {
         if kind == .microphone, PermissionCenter.shared.status(.microphone) == .notAsked {
@@ -225,8 +276,25 @@ public struct SettingsView: View {
     private var generalTab: some View {
         Form {
             Section {
-                Picker("Горячая клавиша", selection: $model.hotkey) {
-                    ForEach(HotKeyPreset.allCases) { Text($0.title).tag($0) }
+                LabeledContent("Горячая клавиша") {
+                    HStack(spacing: 8) {
+                        Text(model.isRecordingHotkey ? "Нажмите сочетание…" : model.hotkeySpec.display)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(model.isRecordingHotkey ? Color.accentColor : Color.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 3)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.08)))
+                        Button(model.isRecordingHotkey ? "Отмена" : "Изменить") {
+                            if model.isRecordingHotkey { model.stopRecordingHotkey() } else { model.startRecordingHotkey() }
+                        }
+                        .controlSize(.small)
+                        if model.hotkeyIsCustom && !model.isRecordingHotkey {
+                            Button("Сбросить") { model.resetHotkey() }.controlSize(.small)
+                        }
+                    }
+                }
+                if let problem = model.hotkeyProblem {
+                    Text(problem).font(.caption).foregroundStyle(.orange)
                 }
                 Picker("Островок", selection: $model.pillIdleMode) {
                     ForEach(PillIdleMode.allCases) { Text($0.title).tag($0) }

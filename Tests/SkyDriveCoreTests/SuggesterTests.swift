@@ -135,3 +135,48 @@ struct UsageServiceNameTests {
         #expect(UsageStats.serviceName(fromModelCallDetail: "turn 1 fast") == nil)
     }
 }
+
+@Suite("Shortcut for the island")
+struct HotKeySpecTests {
+    @Test("shown the way macOS shows it")
+    func display() {
+        #expect(HotKeySpec.optionSpace.display == "⌥ Пробел")
+        #expect(HotKeySpec(keyCode: 40, modifiers: HotKeySpec.control | HotKeySpec.option).display == "⌃⌥ K")
+        #expect(HotKeySpec(keyCode: 96, modifiers: HotKeySpec.command | HotKeySpec.shift).display == "⇧⌘ F5")
+        #expect(HotKeySpec(keyCode: 96, modifiers: 0).display == "F5")
+        #expect(HotKeySpec(keyCode: 200, modifiers: 0).display == "клавиша 200")
+    }
+
+    @Test("a plain letter, shift alone and system shortcuts are refused with a reason")
+    func validation() {
+        #expect(HotKeySpec.validate(.optionSpace) == .ok)
+        #expect(HotKeySpec.validate(HotKeySpec(keyCode: 40, modifiers: 0)) == .needsModifier)
+        #expect(HotKeySpec.validate(HotKeySpec(keyCode: 40, modifiers: HotKeySpec.shift)) == .needsModifier)
+        #expect(HotKeySpec.validate(HotKeySpec(keyCode: 49, modifiers: HotKeySpec.command)) == .taken("Spotlight"))
+        #expect(HotKeySpec.validate(HotKeySpec(keyCode: 49, modifiers: HotKeySpec.control)) == .taken("переключение раскладки"))
+        #expect(HotKeySpec.validate(HotKeySpec(keyCode: 12, modifiers: HotKeySpec.command)) == .taken("выход из приложения"))
+        #expect(HotKeySpec.validate(HotKeySpec(keyCode: 96, modifiers: 0)) == .ok)              // F5 on its own is fine
+        #expect(HotKeySpec.validate(HotKeySpec(keyCode: 255, modifiers: HotKeySpec.option)) == .unusableKey)
+        #expect(HotKeySpec(keyCode: 40, modifiers: 0).problem != nil && HotKeySpec.optionSpace.problem == nil)
+    }
+
+    @Test("stored and read back; an unknown value is nothing")
+    func storing() {
+        let name = "skydrive.test.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        defer { d.removePersistentDomain(forName: name) }
+        #expect(HotKeySpec.stored(in: d) == nil)
+        let spec = HotKeySpec(keyCode: 40, modifiers: HotKeySpec.control | HotKeySpec.option)
+        HotKeySpec.store(spec, in: d)
+        #expect(HotKeySpec.stored(in: d) == spec)
+        HotKeySpec.store(nil, in: d)
+        #expect(HotKeySpec.stored(in: d) == nil)
+        d.set(Data("not json".utf8), forKey: HotKeySpec.defaultsKey)
+        #expect(HotKeySpec.stored(in: d) == nil)
+    }
+
+    @Test("modifiers outside the four are dropped")
+    func masking() {
+        #expect(HotKeySpec(keyCode: 49, modifiers: 0xFFFF_FFFF).modifiers == HotKeySpec.command | HotKeySpec.shift | HotKeySpec.option | HotKeySpec.control)
+    }
+}
