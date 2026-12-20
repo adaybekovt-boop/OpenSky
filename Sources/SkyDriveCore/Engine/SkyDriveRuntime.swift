@@ -96,6 +96,16 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         return runtime
     }
 
+    /// Reads the disk for apps again. The list is saved for the next start when it differs from the one in use.
+    /// Returns true when it differs. Runs off the caller's thread; nothing in this runtime changes.
+    public func rescanApplicationsIfChanged() async -> Bool {
+        let known = Set(catalog.entries.map(\.bundleID))
+        let fresh: [AppEntry] = await Task.detached(priority: .utility) { AppScanner().scan(progress: nil).entries }.value
+        guard Set(fresh.map(\.bundleID)) != known, !fresh.isEmpty else { return false }
+        if let store { try? await store.saveApps(fresh) }
+        return true
+    }
+
     // MARK: model
 
     /// Builds the model path from the saved settings and the Keychain; returns false when there is no key to use.

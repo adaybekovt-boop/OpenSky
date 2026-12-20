@@ -140,13 +140,18 @@ public final class SkyDriveViewModel: ObservableObject {
         let rt: SkyDriveRuntime
         if let makeRuntime { rt = await makeRuntime() }
         else {
-            rt = await SkyDriveRuntime.bootstrap(rescanApps: true, scanProgress: { [weak self] done, total in
+            // The saved list of apps opens the app at once (the first launch has none and reads the disk, with progress);
+            // the disk is read again in the background, and a changed list takes effect when the agent is idle.
+            let force = forceNextScan
+            forceNextScan = false
+            rt = await SkyDriveRuntime.bootstrap(rescanApps: force, scanProgress: { [weak self] done, total in
                 guard done == total || done % 8 == 0 else { return }
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.scanDone = done; self?.scanTotal = total } }
             })
             rt.configureModel()
         }
         await onRuntimeReady?(rt)
+        if makeRuntime == nil { refreshAppsInBackground(rt) }
         self.apps = rt.catalog.entries
         self.isAccessibilityTrusted = rt.axHand.isTrusted()
         self.isMicAuthorized = WarmMicrophone.authorizationStatus() == .authorized
@@ -185,6 +190,27 @@ public final class SkyDriveViewModel: ObservableObject {
         voiceController = vc
         runtime = rt
         if makeRuntime == nil { prepareVoice(vc) }
+    }
+
+    /// An app installed or removed since the list was saved: the list is read again off the main thread, saved for the next
+    /// start, and the agent restarts on it as soon as nothing is running.
+    private func refreshAppsInBackground(_ rt: SkyDriveRuntime) {
+        Task { [weak self] in
+            guard await rt.rescanApplicationsIfChanged() else { return }
+            self?.applyChangedApps()
+        }
+    }
+
+    private func applyChangedApps() {
+        if uiState == .running || agentPhase != .idle || isListening || isStartingVoice {
+            // Not now: try again in a minute (the new list is already saved, the next start has it anyway).
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(60))
+                self?.applyChangedApps()
+            }
+            return
+        }
+        restartRuntime(forceScan: false)
     }
 
     private func prepareVoice(_ vc: VoiceSessionController) {
@@ -411,9 +437,15 @@ public final class SkyDriveViewModel: ObservableObject {
         refreshPermissions()
     }
 
-    public func rescanApplications() {
+    /// The button: the disk is read again before the agent restarts.
+    public func rescanApplications() { restartRuntime(forceScan: true) }
+
+    private var forceNextScan = false
+
+    private func restartRuntime(forceScan: Bool) {
         guard startup == nil, preparing == nil, !isListening, !isStartingVoice,
               uiState != .running, agentPhase == .idle else { return }
+        forceNextScan = forceScan
         let old = voiceController
         runtime = nil
         voiceController = nil
