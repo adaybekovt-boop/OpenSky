@@ -59,7 +59,7 @@ public enum UIFrames {
             let setup = SetupModel(viewModel: vm)
             setup.preview([.microphone: .done, .accessibility: .missing, .voice: .working(0.42), .inputMonitoring: .done,
                            .automation: .missing, .screenRecording: .missing, .key: .done])
-            out += try saveWindow(AnyView(SetupView(model: setup, version: "0.0.1-alpha", appeared: true)), "setup_\(suffix)", dark: dark, size: CGSize(width: 560, height: 680), to: directory)
+            out += try saveWindow(AnyView(SetupView(model: setup, version: "0.0.1-alpha", appeared: true)), "setup_\(suffix)", dark: dark, size: CGSize(width: 560, height: 744), to: directory)
         }
         return out
     }

@@ -65,6 +65,8 @@ public final class SetupModel: ObservableObject {
     @Published public var keyDraft = "" {
         didSet { keyProvider = ProviderCatalog.detect(key: keyDraft) }
     }
+    /// A first command typed right here, before anything is set up: it runs like any other.
+    @Published public var tryText = ""
     /// The entrance animation ran (kept here: this toolchain has no SwiftUI @State macro).
     @Published var shown = false
     private var poll: Timer?
@@ -187,6 +189,13 @@ public final class SetupModel: ObservableObject {
         states[.key] = .done
     }
 
+    public func tryNow() {
+        let command = tryText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty else { return }
+        tryText = ""
+        viewModel.execute(command: command)
+    }
+
     /// Fixed states for rendered previews (UIFrames).
     public func preview(_ s: [SetupItem: SetupState]) { states = s }
 
@@ -217,7 +226,9 @@ public struct SetupView: View {
             VStack(spacing: 0) {
                 header
                     .padding(.top, 34)
-                    .padding(.bottom, 22)
+                    .padding(.bottom, 18)
+                tryField
+                    .padding(.bottom, 14)
                 VStack(spacing: 14) {
                     group(SetupItem.allCases.filter(\.isRecommended), offset: 0)
                     group(SetupItem.allCases.filter { !$0.isRecommended }, offset: 3)
@@ -229,13 +240,46 @@ public struct SetupView: View {
             }
             .padding(.horizontal, 28)
         }
-        .frame(width: 560, height: 680)
+        .frame(width: 560, height: 744)
         .onAppear {
             guard live else { return }
             model.startWatching()
             withAnimation(reducedMotion ? .easeOut(duration: 0.15) : .spring(response: 0.5, dampingFraction: 0.86)) { model.shown = true }
         }
         .onDisappear { model.stopWatching() }
+    }
+
+    /// The first command can be typed here, with nothing set up: the island shows what it did, with a way back.
+    private var tryField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "text.cursor")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField("", text: $model.tryText, prompt: Text("Например: включи тёмную тему"))
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .onSubmit { model.tryNow() }
+            if !model.tryText.isEmpty {
+                Button { model.tryNow() } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Выполнить")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 42)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), lineWidth: 0.5)
+        )
+        .opacity(appeared ? 1 : 0)
     }
 
     private var header: some View {
