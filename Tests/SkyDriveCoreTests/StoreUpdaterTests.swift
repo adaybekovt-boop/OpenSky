@@ -31,7 +31,9 @@ struct StoreUpdaterTests {
         #expect(FileManager.default.fileExists(atPath: path + ".bak-v0"))
         #expect(try await reopened.recentHistory(limit: 5).count == 1)       // nothing lost
         try await reopened.clearHistory()
-        #expect(try await reopened.recentHistory(limit: 5).isEmpty && (try await reopened.planCount()) == 0)
+        let leftover = try await reopened.recentHistory(limit: 5)
+        let plans = try await reopened.planCount()
+        #expect(leftover.isEmpty && plans == 0)
     }
 
     @Test("traces.jsonl holds no dictated text and rotates past its size")
@@ -48,9 +50,11 @@ struct StoreUpdaterTests {
         #expect(!text.contains("личное"))
         #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("traces.1.jsonl").path))
         #expect(((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int ?? 0) <= 4_000)
-        #expect(await rec.all().first?.inputText.contains("личное") == true)    // this session's journal keeps it in memory
+        let inMemory = await rec.all()
+        #expect(inMemory.first?.inputText.contains("личное") == true)    // this session's journal keeps it in memory
         await rec.clearAll()
-        #expect(!FileManager.default.fileExists(atPath: url.path) && (await rec.all()).isEmpty)
+        let afterClear = await rec.all()
+        #expect(!FileManager.default.fileExists(atPath: url.path) && afterClear.isEmpty)
     }
 
     @Test("the updates folder is private to the user and a symlink is refused")
