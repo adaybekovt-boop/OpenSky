@@ -34,7 +34,23 @@ public final class ConversationMemory: @unchecked Sendable {
         self.maxArtifacts = maxArtifacts
     }
 
-    static let maxArtifactChars = 6000
+    /// A written text is kept exactly as written up to this size; a longer one is not kept (and so never pasted cut short).
+    static let maxArtifactChars = 20_000
+
+    /// Called when the model writes the text, before its run ends: a paste later in the same answer can use it.
+    /// Returns the id, or nil when the text is too long to keep exactly.
+    public func register(_ text: String, now: Date = Date()) -> String? {
+        guard !text.isEmpty, text.count <= Self.maxArtifactChars else { return nil }
+        return lock.withLock {
+            prune(now)
+            if let same = artifacts.last(where: { $0.text == text }) { return same.id }
+            counter += 1
+            let id = "A\(counter)"
+            artifacts.append(Artifact(id: id, text: text, at: now))
+            if artifacts.count > maxArtifacts { artifacts.removeFirst(artifacts.count - maxArtifacts) }
+            return id
+        }
+    }
 
     /// Called by the engine for every finished run, local or model.
     public func record(_ outcome: ExecutionOutcome, now: Date = Date()) {
@@ -42,16 +58,19 @@ public final class ConversationMemory: @unchecked Sendable {
         let user = trace.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !user.isEmpty else { return }
         var written: String?
+        var writtenID: String?
         for step in outcome.plan?.steps ?? [] {
-            if case .op(let call) = step.action, call.name == "reply", let a = call.args["artifact"]?.trimmingCharacters(in: .whitespacesAndNewlines), !a.isEmpty {
-                written = String(a.prefix(Self.maxArtifactChars))
+            if case .op(let call) = step.action, call.name == "reply", let a = call.args["artifact"], !a.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                written = a
+                writtenID = call.args["artifact_id"]
             }
         }
         let did = outcome.stepResults.filter { $0.reply == nil }.map { Self.short($0.summary, 90) }.prefix(6)
         lock.withLock {
             prune(now)
-            var id: String?
-            if let written, trace.status == .succeeded {
+            // Registered while the model wrote it (kept even if the run failed later: a draft that was not sent).
+            var id: String? = writtenID.flatMap { w in artifacts.contains { $0.id == w } ? w : nil }
+            if id == nil, let written, written.count <= Self.maxArtifactChars {
                 counter += 1
                 id = "A\(counter)"
                 artifacts.append(Artifact(id: id!, text: written, at: now))
@@ -99,10 +118,12 @@ public final class ConversationMemory: @unchecked Sendable {
             // The newest texts in full: the model can edit them or paste them with paste_text(artifact).
             var budget = 7000
             for a in artifacts.reversed() {
-                guard budget > 0 else { break }
+                // Past the budget only the id and size go: paste_text still inserts the whole text from here.
+                guard budget > 0 else { lines.append("<artifact id=\"\(a.id)\" chars=\"\(a.text.count)\" shown=\"0\"/>"); continue }
                 let body = String(a.text.prefix(budget))
                 budget -= body.count
-                lines.append("<artifact id=\"\(a.id)\" chars=\"\(a.text.count)\">\n\(Self.escape(body))\n</artifact>")
+                let cut = body.count < a.text.count ? " truncated=\"true\"" : ""
+                lines.append("<artifact id=\"\(a.id)\" chars=\"\(a.text.count)\"\(cut)>\n\(Self.escape(body))\n</artifact>")
             }
             return lines.joined(separator: "\n")
         }

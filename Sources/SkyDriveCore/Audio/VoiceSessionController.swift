@@ -449,6 +449,7 @@ public actor VoiceSessionController {
             // A question is waiting for «да» / «нет»: this phrase is the answer and is not a command.
             if runtime.broker.pending != nil, runtime.broker.handleSpoken(transcription.normalizedText) {
                 discardSpeculation()
+                if YesNo.isStopAll(transcription.normalizedText) { await runtime.stop() }
                 onStatusCallback?("Ответ: «\(transcription.normalizedText)»")
                 var answered = VoiceCommandOutcome(
                     rawTranscript: transcription.rawText, finalTranscript: transcription.normalizedText,

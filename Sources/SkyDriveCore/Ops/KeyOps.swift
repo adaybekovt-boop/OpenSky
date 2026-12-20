@@ -56,6 +56,10 @@ struct KeyOps: OperationHandler {
         if op.name == "keys.type", let text = op.args["text"] {
             if let why = TypedTextGuard.refusal(for: text) { return .refuse(why) }
         }
+        // paste_text without submit, then a bare Return: that is a send as well, and waits for «да» like one.
+        if op.name == "keys.press", ["return", "enter"].contains(RiskTable.normalizeCombo(op.args["combo"] ?? "")), PasteOps.recentPaste.within(20) {
+            return .confirm(ConfirmationRequest(action: "Отправить вставленный текст"))
+        }
         return .proceed
     }
 

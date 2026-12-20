@@ -162,7 +162,14 @@ public enum SpeechTextProcessor {
     }
 
     /// Normalizes common Russian ASR phonetic spellings of Latin brand/site names before routing.
+    /// «напечатай бриф про сафари»: after a dictation verb the words are the user's text, not app names to fix.
+    static let dictationLead = try! NSRegularExpression(
+        pattern: #"^(?:(?:ну|пожалуйста|давай)\s+)*(?:напечатай|напиши|впиши|введи|набери|запиши|продиктуй|скажи|ответь|допиши|вставь\s+текст)\b"#,
+        options: .caseInsensitive)
+
     public static func normalizeASRPhonetics(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if dictationLead.firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)) != nil { return text }
         var s = text
         let replacements: [(pattern: String, replacement: String)] = [
             (#"\bвбр[еэи]й[вф]\b"#, "в Brave"),

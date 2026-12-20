@@ -66,9 +66,15 @@ if [[ -f "$SIGN_KC" && -f "$SIGN_PW" ]] && security unlock-keychain -p "$(cat "$
 fi
 if [[ -n "$SIGN_ID" ]]; then
     codesign --force --deep --keychain "$SIGN_KC" --sign "$SIGN_ID" "$APP_DIR"
-    codesign --verify --deep --strict "$APP_DIR" && echo "Signature OK (SkyDrive Local Signing)"
-else
+    codesign --verify --deep --strict "$APP_DIR" || { echo "Signature check FAILED" >&2; exit 1; }
+    echo "Signature OK (SkyDrive Local Signing)"
+elif [[ "${SKYDRIVE_ADHOC:-0}" == "1" ]]; then
     codesign --force --deep --sign - "$APP_DIR"
-    codesign --verify --deep --strict "$APP_DIR" && echo "Signature OK (ad-hoc: permissions reset after each rebuild)"
+    codesign --verify --deep --strict "$APP_DIR" || { echo "Signature check FAILED" >&2; exit 1; }
+    echo "Signature OK (ad-hoc on request: permissions reset after each rebuild)"
+else
+    # Without the permanent identity macOS would drop every permission: fail loudly instead of a silent ad-hoc build.
+    echo "No SkyDrive Local Signing identity in $SIGN_KC. Restore it, or build ad-hoc on purpose with SKYDRIVE_ADHOC=1." >&2
+    exit 1
 fi
 echo "Built app bundle: $APP_DIR"

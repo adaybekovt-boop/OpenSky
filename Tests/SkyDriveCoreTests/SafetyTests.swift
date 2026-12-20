@@ -220,12 +220,12 @@ struct SafetyTests {
             .finished(.toolUse, ModelUsage())])])
         runtime.useModel(provider: stub, speed: .fast)
 
-        let first = await runtime.run(command: "сделай мне вот это самое")
+        let first = await runtime.run(command: "сделай мне две штуки сразу")
         #expect(first.trace.status == .succeeded, "\(first.trace.errorMessage ?? "")")
         #expect(first.trace.modelCalls == 1 && handler.count == 2)
         #expect(await runtime.memory?.count() == 1)
 
-        let second = await runtime.run(command: "Сделай мне вот это самое!")
+        let second = await runtime.run(command: "Сделай мне две штуки сразу!")
         #expect(second.trace.status == .succeeded, "\(second.trace.errorMessage ?? "")")
         #expect(second.trace.modelCalls == 0)
         #expect(second.plan?.source == .memory)
@@ -249,7 +249,7 @@ struct SafetyTests {
         runtime.useModel(provider: StubProvider(turns: [.init(events: [
             .toolCall(ToolCall(id: "a", name: "run_command", input: JSONValue.parse(#"{"id":"t.a"}"#)!)), .finished(.toolUse, ModelUsage())])]), speed: .fast)
         await runtime.setDryRun(true, persist: false)
-        _ = await runtime.run(command: "сделай мне вот это самое")
+        _ = await runtime.run(command: "сделай мне две штуки сразу")
         #expect(handler.count == 0)
         #expect(await runtime.memory?.count() == 0)
     }

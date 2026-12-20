@@ -16,6 +16,8 @@ struct ToolMapper {
     let library: CommandLibrary
     let inputText: String
     var memory: ConversationMemory?
+    /// Texts already sent in this run: a second paste_text with submit for the same text is refused, not sent twice.
+    var sent = SentTexts()
     func map(_ call: ToolCall) -> MappedTool {
         let args = call.input.stringArguments
         func fail(_ why: String) -> MappedTool { MappedTool(steps: [], kind: .starter, error: why) }
@@ -79,12 +81,19 @@ struct ToolMapper {
             var args = ["text": text]
             // The schema says boolean; stringArguments keeps only strings, so read it directly as well.
             let submit: Bool = { if case .bool(let b)? = call.input.object?["submit"] { return b }; return ["true", "1", "yes"].contains((need("submit") ?? "").lowercased()) }()
-            if submit { args["submit"] = "1" }
+            if submit {
+                guard sent.claim(text) else { return fail("этот текст уже отправлен в этой задаче; повторно не отправляю") }
+                args["submit"] = "1"
+            }
             return one(call, .op(OpCall("text.paste", args)), args["submit"] == "1" ? "Вставляю и отправляю" : "Вставляю текст", .interactive)
         case "reply":
             guard let t = need("text") else { return fail("нет текста") }
             var args = ["text": t]
-            if let a = need("artifact") { args["artifact"] = a }
+            // The written text is registered now, not when the run ends: a paste_text later in this same answer finds it.
+            if let a = call.input.object?["artifact"]?.string, !a.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                args["artifact"] = a
+                if let id = memory?.register(a) { args["artifact_id"] = id }
+            }
             return one(call, .op(OpCall("reply", args)), "Ответ", .reply)
         case "ask_confirmation":
             guard let a = need("action") else { return fail("нет описания действия") }
@@ -106,12 +115,20 @@ struct ToolMapper {
     }
 }
 
+/// What one run already sent (by text), shared by the copies of the mapper.
+final class SentTexts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen: Set<String> = []
+    func claim(_ text: String) -> Bool { lock.withLock { seen.insert(text.trimmingCharacters(in: .whitespacesAndNewlines)).inserted } }
+}
+
 // MARK: - results for the model
 
 final class ResultBox: @unchecked Sendable {
     private let lock = NSLock()
     private var outcomes: [String: StepOutcome] = [:]
     private var waiters: [(ids: Set<String>, cont: CheckedContinuation<Void, Never>)] = []
+    private var closed = false
 
     func set(_ id: String, _ o: StepOutcome) {
         var ready: [CheckedContinuation<Void, Never>] = []
@@ -131,14 +148,16 @@ final class ResultBox: @unchecked Sendable {
         if ids.isEmpty { return }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             lock.lock()
-            if ids.allSatisfy({ outcomes[$0] != nil }) { lock.unlock(); cont.resume(); return }
+            if closed || ids.allSatisfy({ outcomes[$0] != nil }) { lock.unlock(); cont.resume(); return }
             waiters.append((ids, cont))
             lock.unlock()
         }
     }
 
+    /// Wakes every waiter and closes the box: a later wait returns at once.
     func releaseAll() {
         lock.lock()
+        closed = true
         let w = waiters
         waiters = []
         lock.unlock()
@@ -158,7 +177,8 @@ public final class ModelAgent: @unchecked Sendable {
     public var maxTokens = 2048
 
     private let lock = NSLock()
-    private var current: Task<ExecutionOutcome, Never>?
+    private var current: (id: Int, task: Task<ExecutionOutcome, Never>)?
+    private var runCounter = 0
     private var _speed: ModelSpeed
     private let systemPrompt: String
     private let tools = ModelTools.all
@@ -182,7 +202,7 @@ public final class ModelAgent: @unchecked Sendable {
     /// Called when the hotkey goes down: the connection and the prompt cache are ready before the words are.
     public func warmUp() async { await provider.warmUp(system: systemPrompt, tools: tools, speed: speed) }
 
-    public func cancel() { lock.withLock { current }?.cancel() }
+    public func cancel() { lock.withLock { current?.task }?.cancel() }
 
     public func screenSnapshotIfRelevant(for text: String, axHand: AccessibilityHand) -> String? {
         guard ModelPrompt.isAboutScreen(text), axHand.isTrusted() else { return nil }
@@ -194,9 +214,10 @@ public final class ModelAgent: @unchecked Sendable {
     public func run(text: String, snapshot: String? = nil, alreadyDone: String? = nil, session: TraceSession? = nil, events: (any AgentEventSink)? = nil) async -> ExecutionOutcome {
         let session = session ?? TraceSession(inputText: text)
         let task = Task { await self.drive(text: text, snapshot: snapshot, alreadyDone: alreadyDone, session: session, events: events) }
-        lock.withLock { current = task }
+        let id: Int = lock.withLock { runCounter += 1; current = (runCounter, task); return runCounter }
         let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
-        lock.withLock { current = nil }
+        // Only our own request is cleared: a newer one may already be running, and «Стоп» must still reach it.
+        lock.withLock { if current?.id == id { current = nil } }
         return outcome
     }
 
@@ -208,6 +229,9 @@ public final class ModelAgent: @unchecked Sendable {
         let engineTask = Task {
             await self.engine.executeStreaming(text: text, session: session, steps: stream) { id, o in box.set(id, o) }
         }
+        // When the engine is done (finished, stopped, dropped), nobody waits for a result that will never come.
+        let releaser = Task { _ = await engineTask.value; box.releaseAll() }
+        defer { releaser.cancel() }
 
         var messages: [ModelMessage] = [.user(ModelPrompt.userMessage(text: text, snapshot: snapshot, memory: engine.conversation.render(), alreadyDone: alreadyDone))]
         var lastInteractive: String?
@@ -289,7 +313,7 @@ public final class ModelAgent: @unchecked Sendable {
 
             // The model asked to see something (snapshot, the user's answer) or a call was invalid: answer and continue.
             let ids = Set(tracked.compactMap { $0.mapped.error == nil ? $0.mapped.resultStepID : nil })
-            await box.waitAll(ids)
+            await withTaskCancellationHandler { await box.waitAll(ids) } onCancel: { box.releaseAll() }
             if Task.isCancelled { break }
             var results: [ModelBlock] = []
             var pictures: [ModelBlock] = []
@@ -325,7 +349,7 @@ public final class ModelAgent: @unchecked Sendable {
             cont.finish()
         }
         let outcome = await engineTask.value
-        await box.releaseAll()
+        box.releaseAll()
         return outcome
     }
 }

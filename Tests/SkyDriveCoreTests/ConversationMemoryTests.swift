@@ -4,12 +4,12 @@ import Testing
 
 @Suite("Conversation memory: the next request knows what was said and written")
 struct ConversationMemoryTests {
-    private func makeAgent(_ stub: StubProvider, _ handler: CountingHandler) -> (ModelAgent, ExecutionEngine) {
+    private func makeAgent(_ stub: StubProvider, _ handler: CountingHandler, confirm: ScriptedConfirmation = ScriptedConfirmation(answer: true)) -> (ModelAgent, ExecutionEngine) {
         let app = AppEntry(bundleID: "com.google.Gemini", englishName: "Gemini", localizedName: "Gemini", aliases: ["Gemini", "Джемини"],
                            appURL: URL(fileURLWithPath: "/Applications/Gemini.app"), urlSchemes: [], hasScriptingDictionary: false)
         let catalog = AppCatalog(entries: [app])
         let lib = CommandLibrary(commands: [], tables: .empty, knownOps: nil)
-        let engine = ExecutionEngine(traceRecorder: TraceRecorder(logFileURL: nil), catalog: catalog, tables: lib.tables, registry: OpRegistry(handlers: [handler]))
+        let engine = ExecutionEngine(traceRecorder: TraceRecorder(logFileURL: nil), catalog: catalog, tables: lib.tables, registry: OpRegistry(handlers: [handler]), confirmation: confirm)
         return (ModelAgent(provider: stub, engine: engine, catalog: catalog, library: lib), engine)
     }
 
@@ -43,6 +43,24 @@ struct ConversationMemoryTests {
 
         // Older than the window: nothing is sent any more.
         #expect(engine.conversation.render(now: Date().addingTimeInterval(16 * 60)) == nil)
+    }
+
+    @Test("a text written and pasted in one answer is the new one, and the same text is sent only once")
+    func sameAnswer() async throws {
+        let stub = StubProvider(turns: [
+            .init(events: [call("r1", "reply", #"{"text":"Вот.","artifact":"NEW prompt"}"#),
+                           call("p1", "paste_text", #"{"artifact":"last","submit":true}"#),
+                           call("p2", "paste_text", #"{"artifact":"last","submit":true}"#),
+                           .finished(.endTurn, ModelUsage())]),
+        ])
+        let paste = CountingHandler(ops: ["text.paste"])
+        let confirm = ScriptedConfirmation(answer: true)
+        let (agent, engine) = makeAgent(stub, paste, confirm: confirm)
+        _ = engine.conversation.register("OLD prompt")
+        _ = await agent.run(text: "напиши новый промпт, вставь и отправь")
+        let done = paste.performed
+        #expect(done.count == 1 && done.first?.args["text"] == "NEW prompt")
+        #expect(confirm.asked.count == 1)          // sending waits for «да»
     }
 
     @Test("an artifact that is not there is an error for the model, and nothing is pasted")

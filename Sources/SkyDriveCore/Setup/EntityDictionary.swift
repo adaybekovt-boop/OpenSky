@@ -114,12 +114,11 @@ public final class EntityDictionary: @unchecked Sendable {
     /// Called for every finished run. Learns «heard → app» only from a failed «открой X» followed within a minute
     /// by a successful open of an app whose name sounds almost the same.
     public func observe(_ outcome: ExecutionOutcome, catalog: AppCatalog, now: Date = Date()) {
-        let opened: AppEntry? = outcome.plan?.steps.lazy.compactMap { step -> AppEntry? in
-            switch step.action {
-            case .openApp(let a), .hideApp(let a): return a
-            default: return nil
-            }
-        }.first
+        // Only a plain «открой X»: one step that opened one app. A hide, or one step of a compound task, teaches nothing.
+        let opened: AppEntry? = {
+            guard let steps = outcome.plan?.steps, steps.count == 1, case .openApp(let a) = steps[0].action else { return nil }
+            return a
+        }()
         let heard = Self.appPhrase(outcome.trace.inputText)
         if outcome.trace.status == .succeeded, let app = opened {
             let previous: String? = lock.withLock {

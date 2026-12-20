@@ -11,6 +11,9 @@ public enum RiskTable {
             return ["restart", "shutdown", "logout"].contains(call.args["what"] ?? "lock") ? .requiresConfirmation : .reversible
         case "wifi.set":
             return call.args["state"] == "off" ? .requiresConfirmation : .reversible
+        case "text.paste":
+            // Pasting is reversible; pressing Return after it sends the text somewhere.
+            return call.args["submit"] == "1" ? .requiresConfirmation : .reversible
         case "keys.press":
             return dangerousCombos.contains(normalizeCombo(call.args["combo"] ?? "")) ? .requiresConfirmation : .reversible
         case "fs.empty_trash", "fs.delete_permanently", "fs.format":

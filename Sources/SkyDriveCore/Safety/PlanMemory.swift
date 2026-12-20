@@ -37,7 +37,15 @@ public struct PlanMemory: Sendable {
     }
 
     /// Steps that depend on what happened to be on screen, or that talk to the user, are not worth keeping.
-    static let unkeepableOps: Set<String> = ["agent.ask", "agent.repeat", "agent.stop", "agent.mode", "agent.help", "ax.snapshot", "ax.click_ref", "keys.click_at", "screen.capture"]
+    static let unkeepableOps: Set<String> = ["agent.ask", "agent.repeat", "agent.stop", "agent.mode", "agent.help", "ax.snapshot", "ax.click_ref", "keys.click_at", "screen.capture",
+                                             // Content of the moment: replaying it would paste or send yesterday's text.
+                                             "text.paste", "keys.type", "msg.send", "msg.compose", "mail.compose", "clip.set", "notes.new"]
+
+    /// «вставь этот промпт», «отправь его»: the phrase points at the conversation, so the same words mean a new thing each time.
+    static func pointsAtConversation(_ key: String) -> Bool {
+        let words = Set(key.split(separator: " ").map(String.init))
+        return !words.isDisjoint(with: SimpleCommand.deictic) || words.contains("промпт") || words.contains("prompt")
+    }
 
     static func encode(_ plan: ExecutionPlan) -> StoredPlan? {
         // The model's reply step is only an answer for that moment; it is not part of what to repeat.
@@ -86,7 +94,8 @@ public struct PlanMemory: Sendable {
                 guard let n = s.name else { return nil }
                 action = .clickElementByName(n, preferredRole: s.role)
             case "op":
-                guard let o = s.op else { return nil }
+                // Plans kept by an older version may hold a paste or a send: they are dropped, never replayed.
+                guard let o = s.op, !unkeepableOps.contains(o) else { return nil }
                 action = .op(OpCall(o, s.args ?? [:]))
             default:
                 return nil
@@ -104,7 +113,7 @@ public struct PlanMemory: Sendable {
     public func remember(_ text: String, plan: ExecutionPlan?, outcome: ExecutionOutcome) async -> Bool {
         guard let plan, plan.source == .model, outcome.trace.status == .succeeded else { return false }
         let key = Self.key(for: text)
-        guard key.split(separator: " ").count >= 2 else { return false }
+        guard key.split(separator: " ").count >= 2, !Self.pointsAtConversation(key) else { return false }
         guard let stored = Self.encode(plan), let data = try? JSONEncoder().encode(stored), let json = String(data: data, encoding: .utf8) else { return false }
         do {
             try await store.rememberPlan(phrase: key, route: stored.route, payload: json)
@@ -115,7 +124,7 @@ public struct PlanMemory: Sendable {
 
     public func recall(_ text: String, catalog: AppCatalog) async -> ExecutionPlan? {
         let key = Self.key(for: text)
-        guard !key.isEmpty, let row = try? await store.recallPlan(phrase: key) else { return nil }
+        guard !key.isEmpty, !Self.pointsAtConversation(key), let row = try? await store.recallPlan(phrase: key) else { return nil }
         guard let stored = try? JSONDecoder().decode(StoredPlan.self, from: Data(row.payload.utf8)),
               let plan = Self.decode(stored, text: text, catalog: catalog) else {
             try? await store.forgetPlan(phrase: key)        // an app was removed or the format changed

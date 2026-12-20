@@ -26,11 +26,21 @@ public enum SimpleCommand {
     /// Words that point back to something said or shown before. Local commands that act on «this tab / this window» are fine.
     static let deictic: Set<String> = ["этот", "эта", "это", "эти", "эту", "этого", "этой", "этих", "этим", "тот", "ту", "того",
                                         "там", "туда", "его", "её", "ее", "их", "предыдущий", "предыдущую", "прошлый", "прошлую", "последний", "последнюю"]
-    static let deicticOK: [String] = ["br.tab.", "win.", "media.", "clip.", "app.hide", "app.quit", "app.open", "keys.scroll", "vol.", "sys.",
+    static let deicticOK: [String] = ["br.tab.", "win.", "media.", "clip.read", "clip.clear", "clip.open_url", "clip.search", "app.hide", "app.quit", "app.open", "keys.scroll", "vol.", "sys.",
                                        "power.", "info.", "time.", "timer.", "calc.", "bright.", "display.", "net.", "web.speedtest",
                                        "keys.select", "keys.copy", "keys.paste", "keys.cut", "keys.undo", "keys.redo"]
     static let conversational = try! NSRegularExpression(pattern: #"^(?:я|мы|ты)\s+(?:же\s+)?(?:говорил|говорила|имел|имела|хотел|хотела|сказал|сказала|просил|просила)\b"#, options: .caseInsensitive)
-    static let typedTarget = try! NSRegularExpression(pattern: #"\b(?:в|во)\s+(?:название|имя|поле|строку|строке|папку|файл|заметку|чат|окно|документ|сообщение|запрос)\b"#, options: .caseInsensitive)
+    /// «впиши привет в Gemini», «напечатай в поле…»: typing with a named destination is a task, not «type into whatever has focus».
+    static let typedTarget = try! NSRegularExpression(pattern: #"\s(?:в|во)\s+\S+"#, options: .caseInsensitive)
+    /// «создай папку тест и добавь дату»: a second instruction swallowed into a name.
+    static let swallowedInstruction = try! NSRegularExpression(
+        pattern: #"\bи\s+(?:добавь|допиши|впиши|вставь|напиши|открой|сделай|переименуй|положи|перемести|создай|закрой|удали|включи|найди|отправь|скопируй|покажи|поставь|сохрани)\b"#,
+        options: .caseInsensitive)
+    /// «найди в гугле <любой длинный запрос>»: the user named the search, so a long literal is still one plain command.
+    static let explicitSearch = try! NSRegularExpression(
+        pattern: #"\b(?:в\s+гугле|в\s+google|в\s+яндексе|загугли|в\s+интернете|на\s+ютубе|в\s+youtube|в\s+википедии)\b"#, options: .caseInsensitive)
+    /// Text inside quotes is the user's literal words: «найди песню "объясни мне"» has no thinking verb.
+    static let quoted = try! NSRegularExpression(pattern: #"«[^»]*»|"[^"]*"|“[^”]*”"#)
 
     /// Verbs that ask to think, not to press: no library command means them, whatever else the phrase contains.
     static let thinkingVerbs: Set<String> = ["сравни", "сравнить", "объясни", "объяснить", "проанализируй", "придумай", "сочини",
@@ -44,9 +54,11 @@ public enum SimpleCommand {
     }
 
     /// A search query a step carries. Text that is the content of a note, a reminder or typing is meant to be long.
-    static func freeText(_ step: PlanStep) -> [String] {
+    static func freeText(_ step: PlanStep) -> [String] { args(step, ["q", "query"]) }
+
+    static func args(_ step: PlanStep, _ keys: Set<String>) -> [String] {
         guard case .op(let call) = step.action else { return [] }
-        return call.args.compactMap { key, value in ["q", "query"].contains(key) ? value : nil }
+        return call.args.compactMap { key, value in keys.contains(key) ? value : nil }
     }
 
     /// Each step, by its op or by its library command id (the route names the commands: «keys.select_all+keys.copy»).
@@ -61,15 +73,24 @@ public enum SimpleCommand {
     /// nil ⇒ the plan stays local; otherwise why the phrase goes to the model (for the probe and the trace).
     public static func rejection(_ plan: ExecutionPlan, raw: String) -> String? {
         if alwaysLocal(plan) { return nil }
+        let unquoted = quoted.stringByReplacingMatches(in: raw, range: NSRange(location: 0, length: (raw as NSString).length), withTemplate: " ")
         let all = words(raw)
         let content = all.filter { !fillers.contains($0) }
+        let spoken = words(unquoted).filter { !fillers.contains($0) }
         let ns = raw as NSString
         let whole = NSRange(location: 0, length: ns.length)
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if conversational.firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)) != nil { return "conversational" }
-        if let verb = content.first, thinkingVerbs.contains(verb) { return "thinking verb" }
+        // «…и сравни результаты», «…и объясни слова»: a part that needs thinking, wherever it stands.
+        if spoken.contains(where: thinkingVerbs.contains) { return "thinking verb" }
+        let named = plan.steps.flatMap { args($0, ["name", "title"]) }
+        if named.contains(where: { swallowedInstruction.firstMatch(in: $0, range: NSRange(location: 0, length: ($0 as NSString).length)) != nil }) {
+            return "instruction in a name"
+        }
+        let searchByName = plan.steps.count == 1 && plan.routeName.hasPrefix("web.")
+            && explicitSearch.firstMatch(in: raw, range: NSRange(location: 0, length: (raw as NSString).length)) != nil
         // A long sentence is a task, not a command, unless every part of it is a known step (a compound).
-        if content.count > 14 { return "long" }
+        if content.count > 14, !searchByName { return "long" }
         let ops = plan.steps.compactMap { step -> String? in
             switch step.action {
             case .op(let c): return c.name
@@ -80,9 +101,13 @@ public enum SimpleCommand {
             }
         }
         // «эти две вкладки», «вставь этот промпт»: a back-reference the matched command does not handle.
-        if content.contains(where: deictic.contains), !deicticHandled(ops: ops, route: plan.routeName) { return "back-reference" }
+        // A deictic word inside a folder or file name («папку Последний звонок») is part of the name, not a reference.
+        // Only for something being created: in «найди файл за прошлый месяц» the word is a reference again.
+        let created = plan.steps.filter { step in if case .op(let c) = step.action { return c.name.hasPrefix("fs.new") }; return false }
+        let nameWords = Set(created.flatMap { args($0, ["name", "title"]) }.flatMap { words($0) })
+        if content.contains(where: { deictic.contains($0) && !nameWords.contains($0) }), !deicticHandled(ops: ops, route: plan.routeName) { return "back-reference" }
         // An open slot that swallowed most of a longer phrase.
-        let slotWords = plan.steps.flatMap(freeText).map { words($0).count }.max() ?? 0
+        let slotWords = searchByName ? 0 : plan.steps.flatMap(freeText).map { words($0).count }.max() ?? 0
         if slotWords >= 5 && content.count >= 9 { return "slot swallowed \(slotWords)/\(content.count)" }
         if slotWords >= 4 && content.count >= 7 && Double(slotWords) / Double(max(1, content.count)) > 0.55 { return "slot swallowed \(slotWords)/\(content.count)" }
         // «впиши тест в название папки»: where to type is part of the task; locally it would go wherever focus is.

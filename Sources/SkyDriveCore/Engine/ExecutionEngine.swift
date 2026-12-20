@@ -141,13 +141,23 @@ public actor ExecutionEngine {
     private var reusable: [String: SpeculativeRecord] = [:]
 
     /// One run at a time. A newer command replaces the running one: the old one is cancelled and finishes first.
-    private func acquireRunSlot() async {
+    /// Returns false when «Стоп» came while this run waited in line: it must not start (the caller releases the slot).
+    private func acquireRunSlot() async -> Bool {
+        let epoch = stopEpoch
         if runBusy {
             activeTask?.cancel()
             await withCheckedContinuation { runWaiters.append($0) }   // the slot is handed over, `runBusy` stays true
         } else {
             runBusy = true
         }
+        return epoch == stopEpoch && !Task.isCancelled
+    }
+
+    /// A queued run that a stop overtook: it gives the slot on and ends as cancelled without touching anything.
+    private func dropStale(_ session: TraceSession, plan: ExecutionPlan?) async -> ExecutionOutcome {
+        releaseRunSlot()
+        session.mark(.stopRequested, detail: "stopped while queued")
+        return await finish(session, plan: plan, status: .cancelled, error: HandError.cancelled.localizedDescription)
     }
 
     private func releaseRunSlot() {
@@ -273,7 +283,7 @@ public actor ExecutionEngine {
             s.mark(.planSelected, detail: plan.routeName)
             return s
         }()
-        await acquireRunSlot()
+        guard await acquireRunSlot() else { return await dropStale(traceSession, plan: plan) }
         traceSession.setSource(plan.source)
         stopRequested = false
         lastPlan = plan
@@ -403,7 +413,7 @@ public actor ExecutionEngine {
         steps: AsyncThrowingStream<PlanStep, Error>,
         onResult: @escaping @Sendable (String, StepOutcome) -> Void
     ) async -> ExecutionOutcome {
-        await acquireRunSlot()
+        guard await acquireRunSlot() else { return await dropStale(session, plan: nil) }
         session.setSource(.model)
         stopRequested = false
         activeSession = session
@@ -770,12 +780,16 @@ public actor ExecutionEngine {
         switch call.name {
         case "reply":
             ctx.markFirst()
-            var text = call.args["text"] ?? ""
+            let answer = call.args["text"] ?? ""
+            var text = answer
+            var summary = ConversationMemory.short(answer, 120)
             // A written text (a prompt, a letter) is shown in full under the short answer and kept for paste_text.
-            if let artifact = call.args["artifact"]?.trimmingCharacters(in: .whitespacesAndNewlines), !artifact.isEmpty {
-                text = text.isEmpty ? artifact : text + "\n\n" + artifact
+            // Logs and traces get only its size, never its words.
+            if let artifact = call.args["artifact"], !artifact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                text = answer.isEmpty ? artifact : answer + "\n\n" + artifact
+                summary += " · текст \(artifact.count) симв."
             }
-            return HandActionResult(tier: .urlAndWorkspace, summary: ConversationMemory.short(text, 120), reply: text)
+            return HandActionResult(tier: .urlAndWorkspace, summary: summary, reply: text)
         case "agent.stop":
             ctx.markFirst()
             return HandActionResult(tier: .urlAndWorkspace, summary: "Остановлено")

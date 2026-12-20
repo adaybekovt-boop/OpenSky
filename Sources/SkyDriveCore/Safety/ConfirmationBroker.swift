@@ -10,13 +10,43 @@ public enum YesNo {
         "нет", "не", "отмена", "отмени", "отменить", "стоп", "отбой", "отставить", "никогда", "ни", "no", "cancel", "stop", "nope",
     ]
 
-    /// true = yes, false = no, nil = not an answer.
-    public static func parse(_ text: String) -> Bool? {
+    /// Words that may stand next to «да» without changing it: «да, пожалуйста», «да, отправляй».
+    static let neutral: Set<String> = ["пожалуйста", "конечно", "уже", "можно", "please", "so", "just"]
+
+    public enum Reply: Sendable, Equatable {
+        case yes, no
+        /// «да, но позже», «да подожди», «хорошо, а куда»: about the question, but not a clear «да». The question stays open.
+        case unclear
+        /// No yes/no word at all: a new command.
+        case notAnswer
+    }
+
+    public static func classify(_ text: String) -> Reply {
         let tokens = RuMorph.tokenize(text).map(\.norm)
-        guard !tokens.isEmpty, tokens.count <= 4 else { return nil }
-        if tokens.contains(where: { no.contains($0) }) { return false }
-        if tokens.contains(where: { yes.contains($0) }) { return true }
-        return nil
+        guard !tokens.isEmpty else { return .notAnswer }
+        let hasNo = tokens.contains { no.contains($0) }
+        let hasYes = tokens.contains { yes.contains($0) }
+        if hasNo { return tokens.count <= 4 ? .no : (hasYes ? .unclear : .notAnswer) }
+        guard hasYes else { return .notAnswer }
+        // A yes counts only when every word is a yes or a neutral word.
+        return tokens.allSatisfy({ yes.contains($0) || neutral.contains($0) }) && tokens.count <= 4 ? .yes : .unclear
+    }
+
+    /// «стоп», «хватит» while a question is open: not only «нет» to this step, the whole task ends.
+    static let stopAll: Set<String> = ["стоп", "хватит", "остановись", "прекрати", "отбой", "стой", "stop", "abort"]
+    public static func isStopAll(_ text: String) -> Bool {
+        let tokens = RuMorph.tokenize(text).map(\.norm)
+        return !tokens.isEmpty && tokens.count <= 3 && tokens.contains(where: stopAll.contains)
+            && tokens.allSatisfy { stopAll.contains($0) || ["всё", "все", "уже", "пожалуйста", "нет"].contains($0) }
+    }
+
+    /// true = yes, false = no, nil = not a clear answer.
+    public static func parse(_ text: String) -> Bool? {
+        switch classify(text) {
+        case .yes: return true
+        case .no: return false
+        case .unclear, .notAnswer: return nil
+        }
     }
 }
 
@@ -79,9 +109,12 @@ public final class ConfirmationBroker: ConfirmationProvider, @unchecked Sendable
     /// Any other phrase closes the question with «нет» (it is a new command) and is left for the router.
     public func handleSpoken(_ text: String) -> Bool {
         guard pending != nil else { return false }
-        if let yes = YesNo.parse(text) { resolveCurrent(yes ? .yes : .no); return true }
-        resolveCurrent(.no)
-        return false
+        switch YesNo.classify(text) {
+        case .yes: resolveCurrent(.yes); return true
+        case .no: resolveCurrent(.no); return true
+        case .unclear: return true          // used up; the card stays and waits for a plain «да» or «нет»
+        case .notAnswer: resolveCurrent(.no); return false
+        }
     }
 
     /// «Стоп», a new run, the app closing.

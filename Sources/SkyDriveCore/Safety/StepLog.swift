@@ -23,7 +23,7 @@ public struct StepRecord: Codable, Sendable, Equatable {
         self.op = op; self.args = args; self.risk = risk; self.result = result; self.summary = summary; self.ms = ms; self.dryRun = dryRun
     }
 
-    static let contentKeys: Set<String> = ["text", "body", "content", "message", "password", "subject", "token", "secret", "api_key"]
+    static let contentKeys: Set<String> = ["text", "artifact", "body", "content", "message", "password", "subject", "token", "secret", "api_key"]
     static let contentOps: Set<String> = ["msg.send", "msg.compose", "mail.compose", "keys.type", "text.paste", "clip.set", "notes.new"]
 
     /// Arguments as they may be written down.
