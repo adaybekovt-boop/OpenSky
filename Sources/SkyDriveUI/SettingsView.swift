@@ -92,6 +92,8 @@ public final class SettingsModel: ObservableObject {
     /// Hold the hotkey to talk, release to run (no waiting for a pause).
     @Published public var pushToTalk: Bool { didSet { UserDefaults.standard.set(pushToTalk, forKey: "skydrive.pushToTalk") } }
     @Published public var showPlans = false
+    /// «История очищена»: shown for a moment after the button.
+    @Published public private(set) var historyCleared = false
     @Published public private(set) var plans: [PlanMemory.Summary] = []
     @Published public var dryRun: Bool {
         didSet {
@@ -228,6 +230,19 @@ public final class SettingsModel: ObservableObject {
         Task { await viewModel.runtime?.memory?.clear(); plansCount = 0; plans = [] }
     }
 
+    /// Commands, remembered plans, logs and the conversation are wiped in one go; settings and keys stay.
+    public func clearHistory() {
+        Task {
+            await viewModel.runtime?.clearAllHistory()
+            viewModel.traces = []
+            plansCount = 0
+            plans = []
+            historyCleared = true
+            try? await Task.sleep(for: .seconds(3))
+            historyCleared = false
+        }
+    }
+
     public func openPlans() {
         showPlans = true
         Task { plans = await viewModel.runtime?.memory?.list() ?? [] }
@@ -316,6 +331,14 @@ public struct SettingsView: View {
                 Toggle("Показывать действия", isOn: $model.showActions)
                 Toggle("Видно на записи экрана", isOn: $model.visibleInRecordings)
                 Toggle("Пробный запуск", isOn: $model.dryRun)
+                LabeledContent("История и журналы") {
+                    HStack(spacing: 10) {
+                        if model.historyCleared { Text("Очищено").foregroundStyle(.secondary) }
+                        Button("Очистить всё", action: model.clearHistory)
+                            .controlSize(.small)
+                            .disabled(model.historyCleared)
+                    }
+                }
                 LabeledContent("Запомненные планы") {
                     HStack(spacing: 10) {
                         Text("\(model.plansCount)")
