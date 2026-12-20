@@ -343,9 +343,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func applyHotkey() {
         let preset = HotKeyPreset.stored
         hotKey = nil
-        hotKey = GlobalHotKey(keyCode: preset.keyCode, modifiers: preset.modifiers) { [weak self] in
-            Task { @MainActor in self?.togglePill() }
-        }
+        hotKey = GlobalHotKey(keyCode: preset.keyCode, modifiers: preset.modifiers, onTrigger: { [weak self] in
+            Task { @MainActor in self?.hotKeyDown() }
+        }, onRelease: { [weak self] in
+            Task { @MainActor in self?.hotKeyUp() }
+        })
+    }
+
+    /// Push-to-talk (`skydrive.pushToTalk`): held — the microphone listens with no end on pauses; let go — it runs.
+    /// Otherwise the hotkey opens and closes the island, as before.
+    private func hotKeyDown() {
+        guard viewModel.pushToTalkEnabled else { togglePill(); return }
+        if pill?.isVisible != true { openPill(startVoice: false) }
+        viewModel.beginPushToTalk()
+    }
+
+    private func hotKeyUp() {
+        guard viewModel.pushToTalkEnabled else { return }
+        viewModel.endPushToTalk()
     }
 
     @objc private func togglePill() {

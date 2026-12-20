@@ -27,12 +27,12 @@ public enum UIFrames {
             vm.isListening = false
             vm.interimTranscript = ""
             vm.inputText = "отправь Маше что я опаздываю"
-            vm.agentPhase = .thinking
+            vm.preview(.executing(thinking: true))
             out += try save(pill(vm, state: expanded, size: NotchLayout.pillSize), "pill_thinking_\(suffix)", dark: dark, radius: NotchLayout.pillSize.height / 2, to: directory)
 
-            vm.agentPhase = .acting
+            vm.preview(.executing(thinking: false))
             out += try save(pill(vm, state: expanded, size: NotchLayout.pillSize), "pill_acting_\(suffix)", dark: dark, radius: 26, to: directory)
-            vm.agentPhase = .awaitingConfirmation
+            vm.preview(.awaitingConfirmation(listening: false))
             out += try save(pill(vm, state: expanded, size: NotchLayout.pillSize), "pill_approval_\(suffix)", dark: dark, radius: 26, to: directory)
 
             // Cards.

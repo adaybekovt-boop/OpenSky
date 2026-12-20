@@ -88,6 +88,8 @@ public actor VoiceSessionController {
     /// The engine's stop count when this phrase began: any stop during the phrase ends its speculation for good.
     private var speculationEpoch = 0
     private var lastInterimSampleCount = 0
+    /// Push-to-talk: the end of the phrase is the key being let go (`finishNow`), never a pause.
+    private var pushToTalk = false
     /// The end-of-phrase pause chosen from the latest interim text (EndpointPolicy).
     private var endpointKind: EndpointPolicy.Kind = .normal
     /// Barge-in: while a spoken command runs, the same warm microphone listens for «стоп».
@@ -148,17 +150,19 @@ public actor VoiceSessionController {
     }
 
     /// Hotkey start: flips warm microphone capture ON without waiting for hardware startup.
+    /// `pushToTalk`: pauses do not end the phrase; `finishNow()` does (the hotkey let go).
     @discardableResult
-    public func startListening() async throws -> Double {
+    public func startListening(pushToTalk: Bool = false) async throws -> Double {
         let mic = microphone
-        return try await startListening(using: { try mic.startRecording(onChunk: $0) })
+        return try await startListening(pushToTalk: pushToTalk, using: { try mic.startRecording(onChunk: $0) })
     }
 
     // The input boundary is injectable so tests never have to start the hardware.
     typealias CaptureStart = @Sendable (@escaping @Sendable (AudioChunk) -> Void) throws -> Double
     @discardableResult
-    func startListening(using start: CaptureStart) async throws -> Double {
+    func startListening(pushToTalk: Bool = false, using start: CaptureStart) async throws -> Double {
         if isListening { return 0 }
+        self.pushToTalk = pushToTalk
         endBargeIn()        // a question's answer or the next phrase takes the microphone over
         captureID += 1
         let id = captureID
@@ -214,6 +218,26 @@ public actor VoiceSessionController {
         isListening
     }
 
+    /// Push-to-talk released: the phrase ends now and runs at once — no 480 ms of silence to wait for.
+    /// Nothing said (or a tap shorter than a tenth of a second): the capture ends without a command.
+    public func finishNow() async {
+        guard isListening else { return }
+        let id = captureID
+        let samples = activeRecordingBuffer
+        let heard = lastSpeechInstant != nil
+        let now = ContinuousClock.now
+        let speechEnd = lastSpeechInstant ?? now
+        endCapture()
+        guard heard, samples.count >= 1_600 else {
+            discardSpeculation()
+            onFinalCallback?(VoiceCommandOutcome(
+                rawTranscript: "", finalTranscript: "", selfCorrection: .unchanged(""), interimUpdates: interimHistory,
+                vadPauseMs: 0, vadComputeMs: 0, asrDurationMs: 0, triggeredEarly: false, execution: nil))
+            return
+        }
+        await finalizeUtterance(id: id, samples: samples, vadPauseMs: 0, vadComputeMs: 0, speechEndInstant: speechEnd, vadDetected: now)
+    }
+
     // MARK: - Live microphone ingestion
 
     private func consume(_ chunk: AudioChunk, id: Int) async -> Bool {
@@ -231,6 +255,9 @@ public actor VoiceSessionController {
                 switch event {
                 case .speechStarted:
                     lastSpeechInstant = chunk.capturedAt
+                case .speechEnded where pushToTalk:
+                    // Thinking pauses are part of a held phrase: only letting go of the key ends it.
+                    continue
                 case .speechEnded(let lastSpeechSample, let detectedAtSample, let vadComputeMs):
                     let audioSamples = activeRecordingBuffer
                     let vadPauseMs = Double(detectedAtSample - lastSpeechSample) / 16.0

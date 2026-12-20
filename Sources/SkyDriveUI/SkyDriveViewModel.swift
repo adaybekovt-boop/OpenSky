@@ -22,13 +22,11 @@ public enum PanelTab: String, CaseIterable, Identifiable {
 public final class SkyDriveViewModel: ObservableObject {
     @Published public var inputText: String = ""
     @Published public var selectedTab: PanelTab = .trace
-    @Published public var uiState: AgentUIState = .ready
     @Published public var statusMessage: String = "Готов (⌥Space — голос/ввод, Enter — выполнить)"
     @Published public var voiceStatus: String = "Голос: инициализация…"
     @Published public var interimTranscript: String = ""
     @Published public var interimRoutePreview: String = ""
     @Published public var isVoiceReady: Bool = false
-    @Published public var isListening: Bool = false
     @Published public var isMicAuthorized: Bool = false
     @Published public var traces: [CommandTrace] = []
     @Published public var selectedTraceID: UUID?
@@ -37,8 +35,12 @@ public final class SkyDriveViewModel: ObservableObject {
     @Published public var isAccessibilityTrusted: Bool = false
     @Published public var traceLogPath: String = ""
     @Published public var appSearchFilter: String = ""
-    /// What the agent is doing now (from the overlay): the oval under the notch and the menu bar icon follow it.
-    @Published public var agentPhase: AgentPhase = .idle
+    /// The one session state (SessionMachine): `uiState`, `isListening`, `isStartingVoice`, `agentPhase` and
+    /// `voiceSessionActive` are all read from it, so they can never disagree.
+    @Published public private(set) var session: SessionState = .idle
+    private var machine = SessionMachine()
+    /// The last command that «↩ Отменить» would take back, or nil (UndoCenter).
+    @Published public private(set) var undoTitle: String?
     /// Progress of the application scan (first launch shows it).
     @Published public var scanDone = 0
     @Published public var scanTotal = 0
@@ -50,9 +52,58 @@ public final class SkyDriveViewModel: ObservableObject {
     private var preparing: Task<Void, Never>?
     private var starting: Task<Void, Never>?
     private var stopping: Task<Void, Never>?
-    @Published public private(set) var isStartingVoice = false
-    /// Hands-free mode: on from the hotkey or the mic button until the user turns it off.
+    /// Hands-free mode: on from the hotkey or the mic button until the user turns it off (mirrors the machine).
     @Published public private(set) var voiceSessionActive = false
+    /// Push-to-talk: the hotkey was let go before the microphone was up; the phrase ends as soon as it is.
+    private var releasePending = false
+
+    // MARK: state, read from the machine
+
+    public var uiState: AgentUIState {
+        switch machine.state {
+        case .idle, .startingMic: return .ready
+        case .listening, .awaitingConfirmation(listening: true): return .listening
+        case .routing, .executing, .awaitingConfirmation, .stopping: return .running
+        case .error: return .error
+        }
+    }
+
+    /// Set by tests and the UI previews only; the voice controller drives it through the machine.
+    public var isListening: Bool {
+        get { machine.isListening }
+        set {
+            if newValue {
+                send(.micRequested(.once))
+                send(.micStarted)
+            } else if machine.isListening {
+                send(.captureEnded)
+            }
+        }
+    }
+
+    public var isStartingVoice: Bool { machine.isStartingMic }
+
+    /// What the agent is doing now: the oval under the notch and the menu bar icon follow it. The engine's phase
+    /// events come in through the setter (the overlay); a late one for a run that is over changes nothing.
+    public var agentPhase: AgentPhase {
+        get { machine.agentPhase }
+        set { send(.engine(newValue)) }
+    }
+
+    /// The machine moves; the published flags follow; `onStateChanged` hears when the coarse UI state changes.
+    private func send(_ event: SessionEvent) {
+        let before = uiState
+        guard machine.send(event) else { return }
+        session = machine.state
+        if voiceSessionActive != machine.callActive { voiceSessionActive = machine.callActive }
+        if uiState != before { onStateChanged?(uiState) }
+    }
+
+    /// UI previews (docs, screenshots): show a state directly.
+    func preview(_ state: SessionState) {
+        machine = SessionMachine(state: state)
+        session = state
+    }
     /// What the agent is doing right now, for the island: «Открываю Safari», step 2 of 4.
     @Published public var stepCaption: String?
     @Published public var stepIndex = 0
@@ -100,7 +151,11 @@ public final class SkyDriveViewModel: ObservableObject {
         self.isAccessibilityTrusted = rt.axHand.isTrusted()
         self.isMicAuthorized = WarmMicrophone.authorizationStatus() == .authorized
         self.traceLogPath = await rt.traceRecorder.logPath() ?? ""
-        self.statusMessage = "Словарь: \(apps.count) приложений · Готов"
+        self.statusMessage = "Готово к работе"
+        rt.engine.undo.onChange = { [weak self] entry in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.undoTitle = entry?.title } }
+        }
+        self.undoTitle = rt.undoTitle
 
         let vc = VoiceSessionController(runtime: rt)
         await vc.setCallbacks(
@@ -124,8 +179,7 @@ public final class SkyDriveViewModel: ObservableObject {
             },
             beforeExecution: { [weak self] in
                 // The broker may immediately ask for a spoken answer. The first capture is already over.
-                self?.isListening = false
-                self?.setState(.running)
+                self?.send(.phraseHeard)
             }
         )
         voiceController = vc
@@ -148,13 +202,11 @@ public final class SkyDriveViewModel: ObservableObject {
     }
 
     private func voiceFailed(_ message: String) {
-        voiceSessionActive = false          // a broken microphone or model must not restart itself in a loop
-        isListening = false
         voiceStatus = message
         statusMessage = message
         interimTranscript = ""
         interimRoutePreview = ""
-        setState(.error)
+        send(.micFailed(message))           // ends the call too: a broken microphone must not restart itself in a loop
     }
 
     public func toggleVoiceListening() {
@@ -166,12 +218,25 @@ public final class SkyDriveViewModel: ObservableObject {
     /// `continuous`: the microphone comes back after every command until the user turns it off
     /// (mic button, Esc, hotkey, «Стоп» or typing). A spoken «да» for a question passes false.
     public func requestListening(continuous: Bool = true) {
-        if continuous { voiceSessionActive = true }
-        guard !isListening, starting == nil else { return }
-        isStartingVoice = true
+        startListening(mode: continuous ? .handsFree : .once)
+    }
+
+    private func startListening(mode: ListenMode) {
+        // A question is on screen: this microphone is for its answer, whatever order the events came in.
+        if let rt = runtime, rt.broker.pending != nil { send(.engine(.awaitingConfirmation)) }
+        guard !isListening, starting == nil else {
+            if mode == .handsFree { send(.micRequested(.handsFree)) }   // only turns the call on
+            return
+        }
+        send(.micRequested(mode))
+        guard machine.state.isMicOn else { return }
         starting = Task {
             defer {
-                if !Task.isCancelled { starting = nil; isStartingVoice = false }
+                if !Task.isCancelled {
+                    starting = nil
+                    // Ended without a microphone (no controller, cancelled start): not «starting» for ever.
+                    if case .startingMic = machine.state { send(.captureEnded) }
+                }
             }
             await stopping?.value
             guard !Task.isCancelled else { return }
@@ -188,11 +253,14 @@ public final class SkyDriveViewModel: ObservableObject {
             interimTranscript = ""
             interimRoutePreview = ""
             do {
-                let ms = try await vc.startListening()
+                _ = try await vc.startListening(pushToTalk: mode == .pushToTalk)
                 guard !Task.isCancelled else { return }
-                isListening = true
-                statusMessage = String(format: "Слушаю… (старт %.2f мс)", ms)
-                setState(.listening)
+                send(.micStarted)
+                statusMessage = mode == .pushToTalk ? "Слушаю, пока держите клавишу" : "Слушаю…"
+                if releasePending {
+                    releasePending = false
+                    endPushToTalk()
+                }
             } catch {
                 if !Task.isCancelled { voiceFailed(error.localizedDescription) }
             }
@@ -200,32 +268,93 @@ public final class SkyDriveViewModel: ObservableObject {
     }
 
     public func stopListeningIfActive() {
-        voiceSessionActive = false
-        guard isListening || isStartingVoice else { return }
+        let micWasOn = machine.state.isMicOn || starting != nil
+        send(.micClosed)                    // ends the call as well
+        releasePending = false
+        guard micWasOn else { return }
         starting?.cancel()
         starting = nil
-        isStartingVoice = false
-        isListening = false
         interimTranscript = ""
         interimRoutePreview = ""
         if let vc = voiceController {
             let previous = stopping
             stopping = Task { await previous?.value; await vc.stopListening() }
         }
-        if uiState == .listening { setState(.ready) }
     }
 
     public func inputClosed() {
         stopListeningIfActive()
-        if runtime == nil { currentRunTask?.cancel(); setState(.ready) }
+        if runtime == nil { currentRunTask?.cancel(); send(.runFinished(error: nil)) }
+    }
+
+    // MARK: push-to-talk
+
+    /// `skydrive.pushToTalk`: the hotkey is held to speak and let go to run.
+    public var pushToTalkEnabled: Bool { PushToTalk.enabled }
+
+    /// Hotkey down in push-to-talk mode: the microphone listens with no end on pauses.
+    public func beginPushToTalk() {
+        guard !machine.state.isMicOn else { return }
+        releasePending = false
+        startListening(mode: .pushToTalk)
+    }
+
+    /// Hotkey up: the phrase ends now and runs at once, without waiting for a pause.
+    public func endPushToTalk() {
+        switch machine.state {
+        case .startingMic(.pushToTalk):
+            releasePending = true
+        case .listening(.pushToTalk):
+            if let vc = voiceController { Task { await vc.finishNow() } }
+        default:
+            break
+        }
+    }
+
+    // MARK: undo
+
+    /// «↩ Отменить», ⌘Z in the island: the last reversible command comes back the way it was.
+    public func undoLast() {
+        guard let runtime, runtime.broker.pending == nil else { return }
+        stopListeningIfActive()
+        currentRunTask?.cancel()
+        send(.commandSubmitted)
+        statusMessage = "Возвращаю как было…"
+        currentRunTask = Task { [weak self] in
+            guard let self else { return }
+            guard let outcome = await runtime.undo() else {
+                guard !Task.isCancelled else { return }
+                self.statusMessage = "Нечего отменять"
+                self.send(.runFinished(error: nil))
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self.record(outcome)
+            self.finish(outcome.trace)
+        }
+    }
+
+    private func record(_ outcome: ExecutionOutcome) {
+        traces.insert(outcome.trace, at: 0)
+        if traces.count > 200 { traces.removeLast(traces.count - 200) }
+        selectedTraceID = outcome.trace.id
+        if let snap = outcome.snapshot { latestSnapshot = snap }
+    }
+
+    /// The status line in plain words; the machine leaves the run.
+    private func finish(_ trace: CommandTrace) {
+        statusMessage = StatusLine.text(for: trace)
+        switch trace.status {
+        case .succeeded, .cancelled, .requiresConfirmation: send(.runFinished(error: nil))
+        case .failed, .running: send(.runFinished(error: statusMessage))
+        }
     }
 
     private func handleVoiceOutcome(_ outcome: VoiceCommandOutcome) {
-        self.isListening = false
         if outcome.answeredConfirmation {
             interimTranscript = ""
             interimRoutePreview = ""
-            if uiState == .listening { setState(.running) }
+            send(.answerHeard)
             // A call goes on after the answer: only the mic button hangs up.
             if voiceSessionActive { requestListening(continuous: false) }
             return
@@ -235,30 +364,12 @@ public final class SkyDriveViewModel: ObservableObject {
         self.interimRoutePreview = ""
 
         if let exec = outcome.execution {
-            self.traces.insert(exec.trace, at: 0)
-            if self.traces.count > 200 {
-                self.traces.removeLast(self.traces.count - 200)
-            }
-            self.selectedTraceID = exec.trace.id
-            if let snap = exec.snapshot {
-                self.latestSnapshot = snap
-            }
-            let total = exec.trace.speechToFirstActionMs.map { String(format: "%.0f", $0) } ?? "-"
-            let vad = exec.trace.speechToVadEndMs.map { String(format: "%.0f", $0) } ?? "-"
-            let asr = exec.trace.vadEndToTextReadyMs.map { String(format: "%.0f", $0) } ?? "-"
-            let rest = exec.trace.textToFirstActionMs.map { String(format: "%.1f", $0) } ?? "-"
-            self.statusMessage = "\(exec.trace.outputSummary ?? exec.trace.errorMessage ?? "")  [итого \(total) мс = VAD \(vad) + ASR \(asr) + ост \(rest)]"
-            switch exec.trace.status {
-            case .succeeded, .cancelled, .requiresConfirmation:
-                self.setState(.ready)
-            case .failed, .running:
-                self.setState(.error)
-            }
+            // Timings stay in the trace; the status line says what happened.
+            record(exec)
+            finish(exec.trace)
         } else {
-            if case .aborted = outcome.selfCorrection {
-                self.statusMessage = "Отменено самопоправкой: «\(outcome.rawTranscript)»"
-            }
-            self.setState(.ready)
+            if case .aborted = outcome.selfCorrection { self.statusMessage = "Отменено" }
+            send(.captureEnded)
         }
         // Hands-free: the next phrase is heard without pressing anything again.
         if voiceSessionActive { requestListening(continuous: false) }
@@ -324,7 +435,7 @@ public final class SkyDriveViewModel: ObservableObject {
         // A typed «да» / «нет» answers the open question; it is not a command.
         if let runtime, runtime.broker.pending != nil, runtime.broker.handleSpoken(command) { inputText = ""; return }
         currentRunTask?.cancel()
-        setState(.running)
+        send(.commandSubmitted)
         statusMessage = "Выполняю: «\(command)»…"
 
         currentRunTask = Task { [weak self] in
@@ -334,31 +445,8 @@ public final class SkyDriveViewModel: ObservableObject {
             guard !Task.isCancelled, let runtime = self.runtime else { return }
             let outcome = await runtime.run(command: command)
             guard !Task.isCancelled else { return }
-            self.traces.insert(outcome.trace, at: 0)
-            if self.traces.count > 200 {
-                self.traces.removeLast(self.traces.count - 200)
-            }
-            self.selectedTraceID = outcome.trace.id
-            if let snap = outcome.snapshot {
-                self.latestSnapshot = snap
-            }
-
-            switch outcome.trace.status {
-            case .succeeded:
-                let t1 = outcome.trace.textToFirstActionMs.map { String(format: "%.1f", $0) } ?? "-"
-                let t2 = outcome.trace.textToVisibleResultMs.map { String(format: "%.1f", $0) } ?? "-"
-                self.statusMessage = "\(outcome.trace.outputSummary ?? "Готово")  (action \(t1) мс · visible \(t2) мс)"
-                self.setState(.ready)
-            case .requiresConfirmation:
-                self.statusMessage = "Требуется «да»: \(outcome.trace.outputSummary ?? "")"
-                self.setState(.ready)
-            case .cancelled:
-                self.statusMessage = "Остановлено пользователем"
-                self.setState(.ready)
-            case .failed, .running:
-                self.statusMessage = outcome.trace.errorMessage ?? "Ошибка выполнения"
-                self.setState(.error)
-            }
+            self.record(outcome)
+            self.finish(outcome.trace)
             self.refreshPermissions()
         }
     }
@@ -368,7 +456,7 @@ public final class SkyDriveViewModel: ObservableObject {
     public func captureSnapshotOfPreviousApp() {
         guard let runtime else { return }
         refreshPermissions()
-        setState(.running)
+        send(.commandSubmitted)
 
         Task { [weak self] in
             guard let self else { return }
@@ -408,14 +496,14 @@ public final class SkyDriveViewModel: ObservableObject {
                 self.traces.insert(finished, at: 0)
                 self.selectedTraceID = finished.id
                 self.statusMessage = result.summary
-                self.setState(.ready)
+                self.send(.runFinished(error: nil))
             } catch {
                 let finished = session.finish(status: .failed, error: error.localizedDescription)
                 await runtime.traceRecorder.record(finished)
                 self.traces.insert(finished, at: 0)
                 self.selectedTraceID = finished.id
-                self.statusMessage = error.localizedDescription
-                self.setState(.error)
+                self.statusMessage = UserMessage.error(error.localizedDescription)
+                self.send(.runFinished(error: self.statusMessage))
             }
         }
     }
@@ -433,7 +521,8 @@ public final class SkyDriveViewModel: ObservableObject {
             Task { await runtime.stop() }   // engine and model request together
         }
         statusMessage = "Остановлено"
-        setState(.ready)
+        send(.stopRequested)
+        send(.stopped)
     }
 
     public var selectedTrace: CommandTrace? {
@@ -452,10 +541,5 @@ public final class SkyDriveViewModel: ObservableObject {
                 || app.bundleID.lowercased().contains(q)
                 || app.aliases.contains(where: { $0.lowercased().contains(q) })
         }
-    }
-
-    private func setState(_ newState: AgentUIState) {
-        uiState = newState
-        onStateChanged?(newState)
     }
 }
