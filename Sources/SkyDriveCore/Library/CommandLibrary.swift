@@ -177,7 +177,7 @@ public final class CommandLibrary: Sendable {
             func near(_ keys: Dictionary<String, [Int]>.Keys, _ w: String, into out: inout Set<Int>, _ dict: [String: [Int]]) {
                 guard w.count >= 5 else { return }
                 for key in keys where key.count >= 5 && abs(key.count - w.count) <= 1 && RuMorph.sameInitial(key.first, w.first) {
-                    if FuzzyMatcher.damerauLevenshtein(Array(key), Array(w)) <= 1, let l = dict[key] { out.formUnion(l) }
+                    if FuzzyMatcher.withinOne(key, w), let l = dict[key] { out.formUnion(l) }
                 }
             }
             near(firstIndex.keys, t0.norm, into: &set, firstIndex)

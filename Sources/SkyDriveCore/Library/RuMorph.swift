@@ -78,7 +78,7 @@ public enum RuMorph {
         if pc >= 5, ic >= 5, pattern.stem == input.stem, pattern.stem.count >= 4 { return 0.97 }
         if pc >= 6, ic >= 6, abs(pc - ic) <= 1,
            sameInitial(pattern.norm.first, input.norm.first),
-           FuzzyMatcher.damerauLevenshtein(Array(pattern.norm), Array(input.norm)) <= 1 {
+           FuzzyMatcher.withinOne(pattern.norm, input.norm) {
             return 0.9
         }
         return nil
@@ -133,7 +133,7 @@ public enum NumberWords {
         if units[w] != nil || tens[w] != nil || hundreds[w] != nil || thousands.contains(w) { return w }
         guard w.count >= 6, w.unicodeScalars.allSatisfy({ (0x0400...0x04FF).contains($0.value) }) else { return w }
         for key in Array(units.keys) + Array(tens.keys) + Array(hundreds.keys) where key.count >= 6 && abs(key.count - w.count) <= 1 && key.first == w.first {
-            if FuzzyMatcher.damerauLevenshtein(Array(key), Array(w)) <= 1 { return key }
+            if FuzzyMatcher.withinOne(key, w) { return key }
         }
         return w
     }

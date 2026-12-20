@@ -50,6 +50,12 @@ public final class WarmMicrophone: @unchecked Sendable {
     private let preRollCapacity = 4096
     private var preRollBuffer: [Float] = []
 
+    /// How long the engine keeps running after the last use; nil ⇒ forever. Resting saves power and turns the microphone indicator off.
+    public var holdProvider: @Sendable () -> TimeInterval? = {
+        MicWarmPolicy.stored == .always ? nil : LoadGovernor.now().micHoldSeconds
+    }
+    private var coolDownWork: DispatchWorkItem?
+
     public init() {
         self.targetFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
@@ -143,6 +149,7 @@ public final class WarmMicrophone: @unchecked Sendable {
         lock.lock()
         isWarmed = true
         lock.unlock()
+        scheduleCooldown()
 
         let dt = t0.duration(to: clock.now)
         return Double(dt.components.seconds) * 1000.0 + Double(dt.components.attoseconds) / 1e15
@@ -163,6 +170,8 @@ public final class WarmMicrophone: @unchecked Sendable {
         preRollBuffer.removeAll(keepingCapacity: true)
         self.onChunk = onChunk
         self.isCapturing = true
+        coolDownWork?.cancel()
+        coolDownWork = nil
         lock.unlock()
 
         let dt = t0.duration(to: clock.now)
@@ -181,6 +190,23 @@ public final class WarmMicrophone: @unchecked Sendable {
         onChunk = nil
         preRollBuffer.removeAll(keepingCapacity: true)
         lock.unlock()
+        scheduleCooldown()
+    }
+
+    /// After the hold time without use the engine stops by itself.
+    private func scheduleCooldown() {
+        lock.lock()
+        coolDownWork?.cancel()
+        coolDownWork = nil
+        lock.unlock()
+        guard let hold = holdProvider() else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lock.lock(); let busy = self.isCapturing; self.lock.unlock()
+            if !busy { self.stopEngine() }
+        }
+        lock.lock(); coolDownWork = work; lock.unlock()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + hold, execute: work)
     }
 
     /// Fully shuts down the audio engine (called on app exit).

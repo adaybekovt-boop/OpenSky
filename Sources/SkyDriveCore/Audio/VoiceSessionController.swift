@@ -25,8 +25,8 @@ public struct VoiceSessionConfig: Codable, Sendable, Equatable {
 
     public init(
         vadSettings: SileroVADSettings = SileroVADSettings(),
-        interimIntervalMs: Double = 200.0,
-        minInterimAudioMs: Double = 600.0,
+        interimIntervalMs: Double = 300.0,
+        minInterimAudioMs: Double = 700.0,
         allowEarlyStart: Bool = false,
         earlyStartStableCount: Int = 2
     ) {
@@ -68,6 +68,7 @@ public actor VoiceSessionController {
     private var lastInterimRouteKey: String?
     private var stableRouteStreak: Int = 0
     private var earlyStarted: Bool = false
+    private var lastInterimSampleCount = 0
 
     private var onInterimCallback: (@Sendable (InterimUpdate) -> Void)?
     private var onFinalCallback: (@Sendable (VoiceCommandOutcome) -> Void)?
@@ -191,20 +192,27 @@ public actor VoiceSessionController {
 
     private func startInterimLoop() {
         interimTask?.cancel()
-        let intervalMs = Int(max(50, config.interimIntervalMs))
+        lastInterimSampleCount = 0
         interimTask = Task { [weak self] in
             while !Task.isCancelled {
+                // The pace follows heat, battery and Low Power Mode; «минимум» ⇒ no live text, only the final read.
+                let governed = LoadGovernor.now().interimIntervalMs
+                let base = await self?.config.interimIntervalMs ?? 300
+                let intervalMs = Int(max(base, governed ?? 1000))
                 try? await Task.sleep(for: .milliseconds(intervalMs))
                 guard !Task.isCancelled, let self else { break }
-                await self.runInterimPass()
+                if governed != nil { await self.runInterimPass() }
             }
         }
     }
 
     private func runInterimPass() async {
         guard isListening, !earlyStarted else { return }
-        let minSamples = Int(config.minInterimAudioMs * 16.0)
+        let minSamples = Int(max(config.minInterimAudioMs, LoadGovernor.now().minInterimAudioMs) * 16.0)
         guard activeRecordingBuffer.count >= minSamples else { return }
+        // Nothing said yet (leading silence) or nothing new since the last pass: reading it again would only burn power.
+        guard lastSpeechInstant != nil, activeRecordingBuffer.count - lastInterimSampleCount >= 2400 else { return }
+        lastInterimSampleCount = activeRecordingBuffer.count
         let snapshotSamples = activeRecordingBuffer
 
         guard let transcription = try? await asr.transcribe(snapshotSamples, reuse: reuseContext) else { return }
@@ -300,12 +308,10 @@ public actor VoiceSessionController {
                 return
             }
 
-            let execOutcome = await runtime.engine.executeVoice(
-                text: resolvedText,
-                vadPauseMs: vadPauseMs,
-                asrMs: transcription.durationMs,
-                interimCount: interimHistory.count,
-                using: runtime.router
+            // The same path as typed text: router → remembered plan → model. The voice timings stay in the Trace.
+            let execOutcome = await runtime.run(
+                command: resolvedText,
+                voice: .init(vadPauseMs: vadPauseMs, asrMs: transcription.durationMs, interimCount: interimHistory.count)
             )
             let voiceOutcome = VoiceCommandOutcome(
                 rawTranscript: transcription.rawText,

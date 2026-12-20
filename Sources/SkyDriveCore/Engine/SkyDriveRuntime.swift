@@ -142,6 +142,9 @@ public final class SkyDriveRuntime: @unchecked Sendable {
             return await engine.execute(plan: plan, session: session)
         }
         guard let agent = modelAgent else {
+            if let v = voice {
+                return await engine.executeVoice(text: command, vadPauseMs: v.vadPauseMs, asrMs: v.asrMs, interimCount: v.interimCount, using: router)
+            }
             return await engine.execute(text: command, using: router)
         }
         let snapshot = agent.screenSnapshotIfRelevant(for: command, axHand: axHand)
