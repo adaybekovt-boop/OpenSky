@@ -101,6 +101,10 @@ public final class OverlayController {
     public var onOpenPermission: (@MainActor (String) -> Void)? {
         didSet { card.onOpenPermission = onOpenPermission }
     }
+    /// «Отменить» pressed on the card after a reversible command.
+    public var onUndo: (@MainActor () -> Void)? {
+        didSet { card.onUndo = onUndo }
+    }
     /// The question was answered by voice: the card goes away.
     public func dismissQuestion() { card.dismiss() }
     /// A short note under the notch (an error line, for instance).
@@ -246,8 +250,8 @@ public final class OverlayController {
             stickers.place(text, near: near)
         case .stickersCleared:
             stickers.clear()
-        case .undoAvailable:
-            break
+        case .undoAvailable(let title):
+            if let title, !title.isEmpty { card.showUndo(title) } else { card.dismissUndo() }
         }
     }
 

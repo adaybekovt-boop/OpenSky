@@ -97,6 +97,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         overlay.onAnswer = { [weak self] yes in
             _ = self?.viewModel.runtime?.broker.answer(yes: yes)
         }
+        // «Отменить» on the card does the same as saying «отмени»: the last command is taken back.
+        overlay.onUndo = { [weak self] in self?.viewModel.execute(command: "отмени") }
         overlay.onOpenPermission = { title in
             if let kind = PermissionKind.kind(forTitle: title) { PermissionCenter.shared.openSettings(kind) }
         }

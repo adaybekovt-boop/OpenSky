@@ -7,10 +7,12 @@ import SwiftUI
 /// Return = primary, Esc = secondary. Return within the first 0.45 s is ignored so stray typing cannot confirm.
 @MainActor
 final class CardPanel {
-    enum Kind { case question, permission, note }
+    enum Kind { case question, permission, note, undo }
 
     var onAnswer: (@MainActor (Bool) -> Void)?
     var onOpenPermission: (@MainActor (String) -> Void)?
+    /// «Отменить» pressed on the card that follows a reversible command.
+    var onUndo: (@MainActor () -> Void)?
 
     static let width: CGFloat = 432
     static let minNoteWidth: CGFloat = 180
@@ -22,6 +24,7 @@ final class CardPanel {
     private var question: ConfirmationRequest?
     private var permissionTitle = ""
     private var presentationID = 0
+    private var undoShownAt = Date.distantPast
     private(set) var isShowingQuestion = false
 
     private final class CardWindow: NSPanel {
@@ -56,8 +59,22 @@ final class CardPanel {
         present(kind: .permission, lines: [title, reason], primary: "Открыть настройки", secondary: "Не сейчас", autoHide: 12)
     }
 
+    /// After a command that can be taken back: what was done, and a button to undo it. The words of that command's own
+    /// reply arrive a moment later and would only repeat it, so they do not replace the card.
+    func showUndo(_ title: String, seconds: TimeInterval = 6) {
+        guard !isShowingQuestion, !(kind == .permission && hideWork != nil) else { return }
+        undoShownAt = Date()
+        present(kind: .undo, lines: [title], primary: "Отменить", secondary: nil, autoHide: seconds)
+    }
+
+    /// The command can no longer be taken back (the card stays if it is something else).
+    func dismissUndo() {
+        if kind == .undo, panel?.isVisible == true { dismiss() }
+    }
+
     func showNote(_ lines: [String], seconds: TimeInterval) {
         guard !isShowingQuestion, !(kind == .permission && hideWork != nil) else { return }
+        if kind == .undo, hideWork != nil, Date().timeIntervalSince(undoShownAt) < 1.5 { return }
         present(kind: .note, lines: lines, primary: nil, secondary: nil, autoHide: seconds)
     }
 
@@ -217,6 +234,11 @@ final class CardPanel {
             onOpenPermission?(t)
         case .note:
             dismiss()
+        case .undo:
+            // Only a click undoes: Return after a command must not take it back by accident.
+            if fromKeyboard { return }
+            dismiss()
+            onUndo?()
         }
     }
 
@@ -254,6 +276,28 @@ private struct CardContentView: View {
     private var isSingleLineNote: Bool { kind == .note && primary == nil && lines.count == 1 }
 
     var body: some View {
+        if kind == .undo { undoBody } else { regularBody }
+    }
+
+    /// One quiet line: what was done, and the way back.
+    private var undoBody: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color.green)
+            Text(lines.first ?? "")
+                .font(.system(size: 14, weight: .medium))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            CardPillButton(title: primary ?? "Отменить", prominent: false, action: onPrimary)
+        }
+        .padding(.vertical, 12)
+        .padding(.horizontal, 18)
+        .frame(width: width, alignment: .leading)
+    }
+
+    private var regularBody: some View {
         VStack(alignment: isSingleLineNote ? .center : .leading, spacing: 0) {
             if let first = lines.first {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
