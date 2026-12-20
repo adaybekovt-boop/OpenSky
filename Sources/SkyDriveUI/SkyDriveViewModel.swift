@@ -51,6 +51,8 @@ public final class SkyDriveViewModel: ObservableObject {
     private var starting: Task<Void, Never>?
     private var stopping: Task<Void, Never>?
     @Published public private(set) var isStartingVoice = false
+    /// Hands-free mode: on from the hotkey or the mic button until the user turns it off.
+    @Published public private(set) var voiceSessionActive = false
     private let makeRuntime: (@MainActor () async -> SkyDriveRuntime)?
     private var previousFrontApp: NSRunningApplication?
 
@@ -135,6 +137,7 @@ public final class SkyDriveViewModel: ObservableObject {
     }
 
     private func voiceFailed(_ message: String) {
+        voiceSessionActive = false          // a broken microphone or model must not restart itself in a loop
         isListening = false
         voiceStatus = message
         statusMessage = message
@@ -144,12 +147,15 @@ public final class SkyDriveViewModel: ObservableObject {
     }
 
     public func toggleVoiceListening() {
-        if isListening || isStartingVoice { stopListeningIfActive() }
+        if isListening || isStartingVoice || voiceSessionActive { stopListeningIfActive() }
         else { requestListening() }
     }
 
     /// Capture the intent immediately. Closing the panel or submitting text cancels it, even during startup.
-    public func requestListening() {
+    /// `continuous`: the microphone comes back after every command until the user turns it off
+    /// (mic button, Esc, hotkey, «Стоп» or typing). A spoken «да» for a question passes false.
+    public func requestListening(continuous: Bool = true) {
+        if continuous { voiceSessionActive = true }
         guard !isListening, starting == nil else { return }
         isStartingVoice = true
         starting = Task {
@@ -183,6 +189,7 @@ public final class SkyDriveViewModel: ObservableObject {
     }
 
     public func stopListeningIfActive() {
+        voiceSessionActive = false
         guard isListening || isStartingVoice else { return }
         starting?.cancel()
         starting = nil
@@ -235,9 +242,13 @@ public final class SkyDriveViewModel: ObservableObject {
                 self.setState(.error)
             }
         } else {
-            self.statusMessage = "Отменено самопоправкой: «\(outcome.rawTranscript)»"
+            if case .aborted = outcome.selfCorrection {
+                self.statusMessage = "Отменено самопоправкой: «\(outcome.rawTranscript)»"
+            }
             self.setState(.ready)
         }
+        // Hands-free: the next phrase is heard without pressing anything again.
+        if voiceSessionActive { requestListening(continuous: false) }
     }
 
     public func microphoneDenied() { voiceFailed(MicrophoneError.permissionDenied.localizedDescription) }

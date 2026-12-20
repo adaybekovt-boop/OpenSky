@@ -31,3 +31,61 @@ struct AuditFixTests {
         #expect(msg.hasSuffix("</screen_snapshot>"))
     }
 }
+
+@Suite("Live test 2026-12-20: YouTube request and hands-free voice")
+struct LiveFeedbackTests {
+    private let phrase = "Открой, пожалуйста, YouTube, и найди мне какой-нибудь видос, который я могу посмотреть."
+    private func brave() -> AppCatalog {
+        AppCatalog(entries: [AppEntry(bundleID: "com.brave.Browser", englishName: "Brave Browser", localizedName: "Brave",
+                                      aliases: ["Brave"], appURL: URL(fileURLWithPath: "/test/Brave.app"), urlSchemes: [], hasScriptingDictionary: false)])
+    }
+    private func library() -> CommandLibrary { CommandLibrary.load(includeUser: false, knownOps: OpRegistry.allKnownOps) }
+
+    @Test("a comma before «который» never starts a new command")
+    func noCutBeforeRelative() {
+        let lib = library()
+        let parts = lib.matchSequence(phrase, catalog: brave())
+        #expect(parts == nil || parts!.count < 3, "\(parts?.map(\.command.id) ?? [])")
+        let urls = parts?.flatMap { lib.plan(for: $0, inputText: phrase, catalog: brave()).steps.map(\.description) } ?? []
+        #expect(!urls.contains { $0.contains("который") })
+    }
+
+    @Test("«открой YouTube и найди X» searches YouTube, not Google")
+    func searchOnOpenedSite() throws {
+        let router = CommandRouter(catalog: brave(), library: library())
+        let plan = try #require(router.route("открой ютуб и найди лофи музыку"))
+        #expect(plan.steps.count == 1, "\(plan.steps.map(\.description))")
+        guard case .openURL(let url, _) = plan.steps.first?.action else { Issue.record("not a URL step: \(plan.steps)"); return }
+        #expect(url.host?.contains("youtube") == true, "\(url)")
+        #expect(url.absoluteString.removingPercentEncoding?.contains("лофи") == true)
+    }
+
+    @Test("a request left to judgement goes to the model, not into a search box")
+    func judgementGoesToModel() async {
+        #expect(JudgementGate.needsJudgement(phrase))
+        #expect(JudgementGate.needsJudgement("посоветуй что почитать"))
+        for plain in ["открой Brave", "найди котиков", "громкость 40", "открой ютуб и найди лофи музыку"] {
+            #expect(!JudgementGate.needsJudgement(plain), "\(plain)")
+        }
+        let runtime = SkyDriveRuntime(catalog: brave(), store: nil, traceRecorder: TraceRecorder(logFileURL: nil),
+                                      library: library(), registry: OpRegistry(handlers: []))
+        let stub = StubProvider(turns: [.init(events: [
+            .toolCall(ToolCall(id: "r", name: "reply", input: JSONValue.parse(#"{"text":"Открыл видео"}"#)!)),
+            .finished(.toolUse, ModelUsage())])])
+        runtime.useModel(provider: stub, speed: .fast)
+        await runtime.setDryRun(true, persist: false)
+        let out = await runtime.run(command: phrase)
+        #expect(stub.requests.count == 1)
+        #expect(out.trace.modelCalls == 1)
+    }
+
+    @Test("without a model the same phrase still runs locally, never as three searches")
+    func judgementWithoutModel() async {
+        let runtime = SkyDriveRuntime(catalog: brave(), store: nil, traceRecorder: TraceRecorder(logFileURL: nil),
+                                      library: library(), registry: OpRegistry(handlers: []))
+        await runtime.setDryRun(true, persist: false)
+        let out = await runtime.run(command: phrase)
+        #expect(out.trace.modelCalls == 0)
+        #expect((out.plan?.steps.count ?? 0) < 3, "\(out.plan?.steps.map(\.description) ?? [])")
+    }
+}

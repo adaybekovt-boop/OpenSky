@@ -61,6 +61,7 @@ public enum ModelPrompt {
         - One answer = all the tool calls the request needs. Tool calls start as soon as each one is written, independent ones in parallel, so write the first useful call immediately and do not explain first.
         - If a library command fits, use run_command with its id. Otherwise compose open_app, open_url, menu_item, press_keys, type_text, click.
         - To click something on screen: window_snapshot first, then click with a ref from it. Only if the list has nothing to click, look_at_screen and then click_at; that is slow, so it is the last resort.
+        - When the user leaves the choice to you («найди мне какой-нибудь видос», «посоветуй что почитать»), never search for their words literally. Open the right site (YouTube for videos), take a window_snapshot, pick one concrete item from what is there and open it, then reply in a few words with what you chose.
         - For questions, chat and anything you cannot do, call reply with one or two short sentences in the user's language. No markdown.
         - Sending messages, paying, deleting, closing unsaved work and changing system settings are confirmed by the system itself. Just call the tool; do not ask in text.
         - Never type passwords, card numbers or one-time codes.

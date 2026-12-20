@@ -171,17 +171,20 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         else { session = TraceSession(inputText: command) }
 
         lastRunWasVoice = voice != nil
-        if let plan = router.route(command) {
-            session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
-            session.mark(.planSelected, detail: "\(plan.routeName) (conf=\(String(format: "%.2f", plan.confidence)), steps=\(plan.steps.count))")
-            return await engine.execute(plan: plan, session: session)
-        }
         // «…нет, отмена»: the speaker took the command back. It stays local: no memory, no model, nothing runs.
         if case .aborted = SpeechTextProcessor.resolveSelfCorrection(command.trimmingCharacters(in: .whitespacesAndNewlines)) {
             return await engine.finishAborted(session: session)
         }
+        // «найди мне какой-нибудь видос»: the choice is left to the agent, so a template must not paste the words into a search box.
+        let judgement = modelAgent != nil && JudgementGate.needsJudgement(command)
+        if !judgement, let plan = router.route(command) {
+            session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
+            session.mark(.planSelected, detail: "\(plan.routeName) (conf=\(String(format: "%.2f", plan.confidence)), steps=\(plan.steps.count))")
+            return await engine.execute(plan: plan, session: session)
+        }
         // A plan the model made earlier for this very phrase and that worked: no model call.
-        if let memory, let plan = await memory.recall(command, catalog: catalog) {
+        // Not for a request left to judgement: «что-нибудь посмотреть» should not replay yesterday's pick.
+        if !judgement, let memory, let plan = await memory.recall(command, catalog: catalog) {
             session.setRoute(name: "memory", handTier: plan.primaryTier)
             session.mark(.planSelected, detail: "memory (steps=\(plan.steps.count))")
             let outcome = await engine.execute(plan: plan, session: session)
@@ -196,7 +199,7 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         }
         let snapshot = agent.screenSnapshotIfRelevant(for: command, axHand: axHand)
         let outcome = await agent.run(text: command, snapshot: snapshot, session: session, events: eventSink)
-        if let memory, !(await engine.runOptions.dryRun) { await memory.remember(command, plan: outcome.plan, outcome: outcome) }
+        if !judgement, let memory, !(await engine.runOptions.dryRun) { await memory.remember(command, plan: outcome.plan, outcome: outcome) }
         return outcome
     }
 }

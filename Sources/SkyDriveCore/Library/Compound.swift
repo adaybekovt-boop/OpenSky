@@ -7,6 +7,12 @@ extension CommandLibrary {
     static let clauseJoiners: Set<String> = ["и", "а", "потом", "затем", "then", "and"]
     static let leadingJoiners: Set<String> = ["и", "а", "потом", "затем", "then", "and", "ещё", "еще", "дальше", "далее", "also"]
     static let partScore = 0.9
+    /// A comma before these opens a subordinate clause of the same request («видос, который я могу посмотреть»), never a new command.
+    static let subordinators: Set<String> = [
+        "который", "которая", "которое", "которые", "которого", "которой", "которую", "котором", "которым", "которых", "которыми",
+        "чтобы", "что", "чем", "где", "куда", "откуда", "когда", "если", "пока", "потому", "так", "как", "ибо", "хотя",
+        "which", "that", "who", "where", "when", "if", "because", "so",
+    ]
 
     /// True when the open free-text slot of a command swallowed a joiner («найди файл договор и открой заметки»).
     static func eatsClause(_ m: LibraryMatch) -> Bool {
@@ -37,7 +43,7 @@ extension CommandLibrary {
                 cuts.append((i, r))
             } else {
                 let between = ns.substring(with: NSRange(location: words[i - 1].end, length: words[i].start - words[i - 1].end))
-                if between.contains(",") { cuts.append((i, i)) }
+                if between.contains(","), !Self.subordinators.contains(n) { cuts.append((i, i)) }
             }
         }
         guard !cuts.isEmpty else { return nil }
@@ -63,7 +69,24 @@ extension CommandLibrary {
                 best = (parts, floor, total)
             }
         }
-        return best?.parts
+        return best.map { searchOnOpenedSite($0.parts, catalog: catalog) }
+    }
+
+    /// «открой YouTube и найди лофи»: the search belongs to the site just opened, not to Google.
+    /// Opening the home page first is then pointless, so the pair becomes one site search.
+    func searchOnOpenedSite(_ parts: [LibraryMatch], catalog: AppCatalog) -> [LibraryMatch] {
+        var out: [LibraryMatch] = []
+        for part in parts {
+            if part.command.id == "web.search_any", let prev = out.last, prev.command.id == "web.open_site",
+               let site = prev.bindings["site"]?.raw, let query = part.bindings["query"]?.raw,
+               let onSite = match("найди на \(site) \(query)", catalog: catalog),
+               onSite.command.id == "web.search_site", onSite.score >= Self.partScore {
+                out[out.count - 1] = onSite
+                continue
+            }
+            out.append(part)
+        }
+        return out
     }
 
     /// One plan from several matches; each clause waits for the previous one.

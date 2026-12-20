@@ -142,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     /// A spoken command that needs «да»: the microphone opens by itself for the answer.
     private func questionAsked() {
         guard let rt = viewModel.runtime, rt.broker.pending != nil, rt.lastRunWasVoice else { return }
-        viewModel.requestListening()
+        viewModel.requestListening(continuous: false)
     }
 
     private func questionResolved() {

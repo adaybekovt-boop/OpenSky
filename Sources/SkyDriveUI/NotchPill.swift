@@ -230,7 +230,7 @@ public final class NotchPill {
             hideWork?.cancel()
             let work = DispatchWorkItem { [weak self] in
                 MainActor.assumeIsolated {
-                    guard let self, !self.viewModel.isListening, !self.viewModel.isStartingVoice,
+                    guard let self, !self.viewModel.isListening, !self.viewModel.isStartingVoice, !self.viewModel.voiceSessionActive,
                           self.viewModel.agentPhase == .idle, self.viewModel.uiState != .running else { return }
                     self.hide()
                 }

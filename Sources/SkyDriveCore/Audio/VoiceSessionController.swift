@@ -215,6 +215,10 @@ public actor VoiceSessionController {
                     return false
                 }
             }
+            // Hands-free mode can wait minutes for the first word: silence before speech keeps only its last second.
+            if lastSpeechInstant == nil, !speaking, activeRecordingBuffer.count > 32_000 {
+                activeRecordingBuffer.removeFirst(activeRecordingBuffer.count - 16_000)
+            }
             return true
         } catch {
             guard id == captureID else { return false }
@@ -328,6 +332,15 @@ public actor VoiceSessionController {
             guard id == captureID else { return }
             if await runtime.engine.stopEpoch != epochAtStart {
                 onStatusCallback?("Остановлено")
+                return
+            }
+            // A cough or a door: nothing was said. Not a command (an empty text would reach the model), but the
+            // hands-free session still has to hear the next phrase, so the UI gets an outcome without a run.
+            if transcription.normalizedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                onFinalCallback?(VoiceCommandOutcome(
+                    rawTranscript: transcription.rawText, finalTranscript: "", selfCorrection: .unchanged(""),
+                    interimUpdates: interimHistory, vadPauseMs: vadPauseMs, vadComputeMs: vadComputeMs,
+                    asrDurationMs: transcription.durationMs, triggeredEarly: false, execution: nil))
                 return
             }
             // A question is waiting for «да» / «нет»: this phrase is the answer and is not a command.
