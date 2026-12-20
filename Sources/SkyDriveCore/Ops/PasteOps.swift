@@ -21,10 +21,17 @@ struct PasteOps: OperationHandler {
         let text = op.args["text"] ?? ""
         if text.isEmpty { return .refuse("Нечего вставлять") }
         if let why = TypedTextGuard.refusal(for: text) { return .refuse(why) }
-        if op.args["submit"] == "1", let front = NSWorkspace.shared.frontmostApplication, let id = front.bundleIdentifier, Self.messengers.contains(id) {
-            return .confirm(ConfirmationRequest(action: "Отправить сообщение в \(front.localizedName ?? id)"))
+        guard op.args["submit"] == "1" else { return .proceed }
+        // «да» is asked for this window and field: the paste checks they are still the same after the answer.
+        let front = NSWorkspace.shared.frontmostApplication
+        let app = front?.localizedName ?? front?.bundleIdentifier ?? "активное окно"
+        let target = Self.focusTarget()
+        Self.confirmedTarget.set(target, for: text)
+        let place = target?.windowTitle.map { "\(app) — «\($0.prefix(60))»" } ?? app
+        if let id = front?.bundleIdentifier, Self.messengers.contains(id) {
+            return .confirm(ConfirmationRequest(action: "Отправить сообщение в \(place)"))
         }
-        return .proceed
+        return .confirm(ConfirmationRequest(action: "Вставить и отправить текст (\(text.count) симв.) в \(place)"))
     }
 
     func perform(_ op: OpCall, context ctx: ExecContext) async throws -> HandActionResult {
@@ -33,8 +40,14 @@ struct PasteOps: OperationHandler {
         if let why = TypedTextGuard.refusal(for: text) { throw HandError.actionFailed(why) }
         try KeyOps.requirePosting()
         let probe = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
-        // Where the text goes: the front app and its focused element. Return is pressed only if they are still the same.
+        // Where the text goes: the front app, its window (title = the browser tab) and the focused field.
+        // Return is pressed only if they are still the same.
         let target = Self.focusTarget()
+        if op.args["submit"] == "1", let asked = Self.confirmedTarget.take(for: text), let asked {
+            guard let target, target.sameAs(asked) else {
+                throw HandError.actionFailed("После «да» окно или поле сменилось. Текст не вставлен и не отправлен.")
+            }
+        }
         let pb = NSPasteboard.general
         // The user's clipboard is kept whole or not touched: if any part of it cannot be read, the text is typed instead.
         guard let saved = Self.saveWhole(pb) else {
@@ -58,7 +71,7 @@ struct PasteOps: OperationHandler {
         // Apps read the pasteboard asynchronously: wait until the field shows the text (or at most 600 ms), then give the clipboard back.
         try? await Task.sleep(for: .milliseconds(120))
         for _ in 0..<10 {
-            if let v = Self.focusedValue(), !probe.isEmpty, v.contains(probe) { break }
+            if let v = Self.focusedValue(), Self.fieldHolds(v, text) { break }
             try? await Task.sleep(for: .milliseconds(50))
         }
         if pb.changeCount == ours { Self.restore(saved, to: pb) }
@@ -71,12 +84,16 @@ struct PasteOps: OperationHandler {
             return HandActionResult(tier: .keyEvents, summary: "\(how.capitalized): \(chars) симв.")
         }
         try Task.checkCancellation()
-        // Focus moved to another app or field while pasting: Return would go to someone else. Not sent.
-        if let target, !target.stillFocused() {
-            return HandActionResult(tier: .keyEvents, summary: "\(how.capitalized), но не отправлено: фокус сменился", visibleConfirmed: false,
-                                    reply: "Текст \(how), но фокус ушёл в другое место, поэтому я не отправил. Проверьте поле и отправьте сами.")
+        // Return only into a field we can see: same app, window, tab and field, holding exactly this text.
+        // Otherwise it may go to another chat or send something else. Not sent; the user sends it.
+        guard let target, target.isVerifiable, target.stillFocused() else {
+            return HandActionResult(tier: .keyEvents, summary: "\(how.capitalized), но не отправлено: фокус сменился или поле не читается", visibleConfirmed: false,
+                                    reply: "Текст \(how), но я не смог убедиться, что это нужное поле, поэтому не отправил. Проверьте и отправьте сами.")
         }
-        let before = Self.focusedValue()
+        guard let before = Self.focusedValue(), Self.fieldHolds(before, text) else {
+            return HandActionResult(tier: .keyEvents, summary: "\(how.capitalized), но не отправлено: текста не видно в поле", visibleConfirmed: false,
+                                    reply: "Текст \(how), но в поле я его не вижу целиком, поэтому не отправил. Проверьте поле и отправьте сами.")
+        }
         Self.press(36, [])               // Return, once
         try? await Task.sleep(for: .milliseconds(700))
         let after = Self.focusedValue()
@@ -85,9 +102,8 @@ struct PasteOps: OperationHandler {
             return HandActionResult(tier: .keyEvents, summary: "Вставлено, но не отправлено: текст остался в поле", visibleConfirmed: false,
                                     reply: "Текст вставлен, но отправка не прошла. Нажмите «Отправить» сами.")
         }
-        let verified = before?.contains(probe) == true && after != nil
-        return HandActionResult(tier: .keyEvents, summary: verified ? "Вставлено и отправлено: \(chars) симв." : "Вставлено, нажат Return: \(chars) симв.",
-                                visibleConfirmed: verified, visualEvidence: verified ? .accessibilityEvent : nil)
+        // An emptied field is a hint, not proof of delivery: the result says what was done, not that it arrived.
+        return HandActionResult(tier: .keyEvents, summary: "Вставлено, нажат Return: \(chars) симв.", visibleConfirmed: false)
     }
 
     static func press(_ code: CGKeyCode, _ flags: CGEventFlags) {
@@ -103,21 +119,47 @@ struct PasteOps: OperationHandler {
     /// Time of the last paste: a bare Return soon after it sends that text, so it waits for «да» too (KeyOps).
     static let recentPaste = RecentMark()
 
-    struct FocusTarget {
+    struct FocusTarget: @unchecked Sendable {
         let pid: pid_t
+        let window: AXUIElement?
+        let windowTitle: String?
         let element: AXUIElement?
+
+        /// Window and field both known: only then can Return be aimed.
+        var isVerifiable: Bool { window != nil && element != nil }
+
+        /// Same process, the same window object with the same title (a browser tab or chat switch changes it), the same field.
+        func sameAs(_ other: FocusTarget) -> Bool {
+            guard pid == other.pid, windowTitle == other.windowTitle else { return false }
+            guard let w = window, let ow = other.window, CFEqual(w, ow) else { return false }
+            guard let e = element, let oe = other.element, CFEqual(e, oe) else { return false }
+            return true
+        }
+
         func stillFocused() -> Bool {
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
-            guard let element else { return true }        // unreadable field: the app is the best we can check
-            guard let now = PasteOps.focusedElement() else { return true }
-            return CFEqual(now, element)
+            guard let now = PasteOps.focusTarget() else { return false }
+            return now.sameAs(self)
         }
     }
 
     static func focusTarget() -> FocusTarget? {
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
-        return FocusTarget(pid: pid, element: focusedElement())
+        let window = AXQuick.element(AXQuick.attr(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute as String))
+        return FocusTarget(pid: pid, window: window, windowTitle: window.flatMap { AXQuick.string($0, kAXTitleAttribute as String) },
+                           element: focusedElement())
     }
+
+    /// The field shows this exact text: whole when short, head and tail when long (two prompts may start alike).
+    static func fieldHolds(_ value: String, _ text: String) -> Bool {
+        func squash(_ s: String) -> String { s.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        let v = squash(value), t = squash(text)
+        guard !t.isEmpty else { return false }
+        if t.count <= 400 { return v.contains(t) }
+        return v.contains(String(t.prefix(80))) && v.contains(String(t.suffix(80)))
+    }
+
+    /// The window and field the user said «да» to, by text; taken once by the paste.
+    static let confirmedTarget = PendingTargets()
 
     static func focusedElement() -> AXUIElement? {
         AXQuick.element(AXQuick.attr(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as String))
@@ -161,6 +203,25 @@ struct PasteOps: OperationHandler {
             return item
         }
         pb.writeObjects(items)
+    }
+}
+
+/// The paste target captured when «да» was asked, per text. Old entries expire after 2 minutes.
+final class PendingTargets: @unchecked Sendable {
+    private let lock = NSLock()
+    private var byText: [Int: (PasteOps.FocusTarget?, Date)] = [:]
+    func set(_ target: PasteOps.FocusTarget?, for text: String) {
+        lock.withLock {
+            byText = byText.filter { Date().timeIntervalSince($0.value.1) < 120 }
+            byText[text.hashValue] = (target, Date())
+        }
+    }
+    /// nil: nothing was asked for this text. .some(nil): asked, but the target could not be read then.
+    func take(for text: String) -> PasteOps.FocusTarget?? {
+        lock.withLock {
+            guard let e = byText.removeValue(forKey: text.hashValue), Date().timeIntervalSince(e.1) < 120 else { return nil }
+            return .some(e.0)
+        }
     }
 }
 

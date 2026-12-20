@@ -93,7 +93,7 @@ public actor VoiceSessionController {
     /// Barge-in: while a spoken command runs, the same warm microphone listens for «стоп».
     private var bargeActive = false
     private var bargeID = 0
-    private var bargeBuffer: [Float] = []
+    private var bargeBuffer = BargeBuffer()
     private var bargeChunks: AsyncStream<AudioChunk>.Continuation?
 
     private var onInterimCallback: (@Sendable (InterimUpdate) -> Void)?
@@ -519,6 +519,13 @@ public actor VoiceSessionController {
             timing.capture = LiveVoiceMarks(speechEnd: speechEndInstant, vadDetected: vadDetected,
                                             asrStarted: asrStarted, textReady: textReady)
             await beginBargeIn()
+            // Starting the barge-in listener waits on the VAD: a stop or a newer capture in that gap still wins.
+            let epochNow = await runtime.engine.stopEpoch
+            guard id == captureID, epochNow == epochAtStart else {
+                endBargeIn()
+                if !report.launches.isEmpty { await runtime.discardSpeculation(report) }
+                return
+            }
             let execOutcome = await runtime.run(command: resolvedText, voice: timing, speculation: report)
             endBargeIn()
             let voiceOutcome = VoiceCommandOutcome(
@@ -565,7 +572,7 @@ public actor VoiceSessionController {
         await vad.reset()
         await vad.updateSettings(config.vadSettings)
         guard id == bargeID, !isListening else { return }
-        bargeBuffer.removeAll(keepingCapacity: true)
+        bargeBuffer = BargeBuffer()
         let (stream, continuation) = AsyncStream<AudioChunk>.makeStream()
         do { _ = try microphone.startRecording { continuation.yield($0) } } catch { return }
         bargeChunks = continuation
@@ -583,22 +590,15 @@ public actor VoiceSessionController {
         bargeID += 1
         bargeChunks?.finish()
         bargeChunks = nil
-        bargeBuffer.removeAll(keepingCapacity: true)
+        bargeBuffer = BargeBuffer()
         if !isListening { microphone.stopRecording() }
     }
 
     private func consumeBarge(_ chunk: AudioChunk, id: Int) async -> Bool {
         guard bargeActive, id == bargeID else { return false }
-        bargeBuffer.append(contentsOf: chunk.samples)
-        // Only a short phrase matters here: keep the last 4 s.
-        if bargeBuffer.count > 64_000 { bargeBuffer.removeFirst(bargeBuffer.count - 64_000) }
         guard let events = try? await vad.process(samples: chunk.samples), bargeActive, id == bargeID else { return bargeActive && id == bargeID }
-        for event in events {
-            guard case .speechEnded = event else { continue }
-            let samples = bargeBuffer
-            bargeBuffer.removeAll(keepingCapacity: true)
-            // Longer than ~3 s is not «стоп»: not worth reading.
-            guard samples.count <= 56_000, let t = try? await asr.transcribe(samples, reuse: nil) else { continue }
+        for speech in bargeBuffer.feed(chunk.samples, events: events) {
+            guard let t = try? await asr.transcribe(speech, reuse: nil) else { continue }
             guard bargeActive, id == bargeID else { return false }
             if Self.isBargeStop(t.normalizedText) {
                 onStatusCallback?("Остановлено голосом: «\(t.normalizedText)»")
@@ -606,7 +606,6 @@ public actor VoiceSessionController {
                 endBargeIn()
                 return false
             }
-            await vad.reset()
         }
         return true
     }

@@ -162,14 +162,47 @@ public enum SpeechTextProcessor {
     }
 
     /// Normalizes common Russian ASR phonetic spellings of Latin brand/site names before routing.
-    /// «напечатай бриф про сафари»: after a dictation verb the words are the user's text, not app names to fix.
-    static let dictationLead = try! NSRegularExpression(
-        pattern: #"^(?:(?:ну|пожалуйста|давай)\s+)*(?:напечатай|напиши|впиши|введи|набери|запиши|продиктуй|скажи|ответь|допиши|вставь\s+текст)\b"#,
+    /// Only where an app or site name stands: the user's own words are left as heard.
+    /// «напечатай бриф про сафари»: after a dictation verb everything is the user's text.
+    /// «создай папку Бриф на рабочем столе»: a folder, file or note name is the user's text too.
+    static let dictationVerb = try! NSRegularExpression(
+        pattern: #"\b(?:напечатай|напиши|впиши|введи|набери|запиши|продиктуй|скажи|ответь|допиши|вставь\s+текст)\b"#,
+        options: .caseInsensitive)
+    static let nameSlot = try! NSRegularExpression(
+        pattern: #"\b(?:папк[уаеи]|файл|документ|заметк[уаи]|назови(?:\s+(?:е[её]|его))?|под\s+названием|с\s+именем|с\s+названием)\s+(?!(?:в|во|на)\s)(.+?)(?=\s+(?:в|во|на|и)\s|[,.!?]|$)"#,
         options: .caseInsensitive)
 
+    /// Ranges (UTF-16) of the text that belong to the user and are never rewritten.
+    static func protectedRanges(_ text: String) -> [NSRange] {
+        let full = NSRange(location: 0, length: (text as NSString).length)
+        var out: [NSRange] = []
+        if let m = dictationVerb.firstMatch(in: text, range: full) {
+            out.append(NSRange(location: m.range.location, length: full.length - m.range.location))
+        }
+        for m in nameSlot.matches(in: text, range: full) where m.range(at: 1).location != NSNotFound {
+            out.append(m.range(at: 1))
+        }
+        return out
+    }
+
     public static func normalizeASRPhonetics(_ text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if dictationLead.firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)) != nil { return text }
+        let ns = text as NSString
+        let guarded = protectedRanges(text).sorted { $0.location < $1.location }
+        guard !guarded.isEmpty else { return fixNames(text) }
+        // Rewrite only the stretches between the protected ranges.
+        var out = ""
+        var cursor = 0
+        for r in guarded where r.location >= cursor {
+            out += fixNames(ns.substring(with: NSRange(location: cursor, length: r.location - cursor)))
+            out += ns.substring(with: r)
+            cursor = r.location + r.length
+        }
+        if cursor < ns.length { out += fixNames(ns.substring(from: cursor)) }
+        return out
+    }
+
+    private static func fixNames(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
         var s = text
         let replacements: [(pattern: String, replacement: String)] = [
             (#"\bвбр[еэи]й[вф]\b"#, "в Brave"),

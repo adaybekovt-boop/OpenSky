@@ -24,6 +24,10 @@ public final class ConversationMemory: @unchecked Sendable {
     private var turns: [Turn] = []
     private var artifacts: [Artifact] = []
     private var counter = 0
+    /// The text in use now, apart from storage order: going back to an earlier version makes it current again.
+    private var currentID: String?
+    /// The newest text was too long to keep: «last» must not fall back to an older one.
+    private var latestRejected = false
     let window: TimeInterval
     let maxTurns: Int
     let maxArtifacts: Int
@@ -40,16 +44,39 @@ public final class ConversationMemory: @unchecked Sendable {
     /// Called when the model writes the text, before its run ends: a paste later in the same answer can use it.
     /// Returns the id, or nil when the text is too long to keep exactly.
     public func register(_ text: String, now: Date = Date()) -> String? {
-        guard !text.isEmpty, text.count <= Self.maxArtifactChars else { return nil }
+        guard !text.isEmpty else { return nil }
         return lock.withLock {
             prune(now)
-            if let same = artifacts.last(where: { $0.text == text }) { return same.id }
-            counter += 1
-            let id = "A\(counter)"
-            artifacts.append(Artifact(id: id, text: text, at: now))
-            if artifacts.count > maxArtifacts { artifacts.removeFirst(artifacts.count - maxArtifacts) }
-            return id
+            guard text.count <= Self.maxArtifactChars else {
+                currentID = nil
+                latestRejected = true
+                return nil
+            }
+            if let same = artifacts.last(where: { $0.text == text }) {
+                select(same.id, now)
+                return same.id
+            }
+            return add(text, now)
         }
+    }
+
+    private func add(_ text: String, _ now: Date) -> String {
+        counter += 1
+        let id = "A\(counter)"
+        artifacts.append(Artifact(id: id, text: text, at: now))
+        if artifacts.count > maxArtifacts { artifacts.removeFirst(artifacts.count - maxArtifacts) }
+        currentID = id
+        latestRejected = false
+        return id
+    }
+
+    /// Makes a kept text current again and restarts its 15 minutes.
+    private func select(_ id: String, _ now: Date) {
+        guard let i = artifacts.firstIndex(where: { $0.id == id }) else { return }
+        let a = artifacts.remove(at: i)
+        artifacts.append(Artifact(id: a.id, text: a.text, at: now))
+        currentID = id
+        latestRejected = false
     }
 
     /// Called by the engine for every finished run, local or model.
@@ -71,10 +98,7 @@ public final class ConversationMemory: @unchecked Sendable {
             // Registered while the model wrote it (kept even if the run failed later: a draft that was not sent).
             var id: String? = writtenID.flatMap { w in artifacts.contains { $0.id == w } ? w : nil }
             if id == nil, let written, written.count <= Self.maxArtifactChars {
-                counter += 1
-                id = "A\(counter)"
-                artifacts.append(Artifact(id: id!, text: written, at: now))
-                if artifacts.count > maxArtifacts { artifacts.removeFirst(artifacts.count - maxArtifacts) }
+                id = artifacts.last(where: { $0.text == written })?.id ?? add(written, now)
             }
             let reply = outcome.reply.map { Self.short($0, 240) }
             turns.append(Turn(at: now, user: Self.short(user, 400), source: trace.planSource ?? "local", status: trace.status,
@@ -88,15 +112,20 @@ public final class ConversationMemory: @unchecked Sendable {
         lock.withLock {
             prune(now)
             let r = (ref ?? "").trimmingCharacters(in: .whitespaces).uppercased()
-            if r.isEmpty || r == "LAST" || r == "LATEST" { return artifacts.last }
+            if r.isEmpty || r == "LAST" || r == "LATEST" || r == "CURRENT" {
+                if latestRejected { return nil }
+                return artifacts.first { $0.id == currentID } ?? artifacts.last
+            }
             let id = r.hasPrefix("A") ? r : "A" + r
-            return artifacts.first { $0.id == id }
+            guard let found = artifacts.first(where: { $0.id == id }) else { return nil }
+            select(found.id, now)            // chosen again: it is the current one now
+            return artifacts.last
         }
     }
 
     public var isEmpty: Bool { lock.withLock { turns.isEmpty && artifacts.isEmpty } }
 
-    public func clear() { lock.withLock { turns.removeAll(); artifacts.removeAll() } }
+    public func clear() { lock.withLock { turns.removeAll(); artifacts.removeAll(); currentID = nil; latestRejected = false } }
 
     /// The block that goes before the user's words in the model request; nil when there is nothing recent.
     public func render(now: Date = Date()) -> String? {
@@ -123,7 +152,8 @@ public final class ConversationMemory: @unchecked Sendable {
                 let body = String(a.text.prefix(budget))
                 budget -= body.count
                 let cut = body.count < a.text.count ? " truncated=\"true\"" : ""
-                lines.append("<artifact id=\"\(a.id)\" chars=\"\(a.text.count)\"\(cut)>\n\(Self.escape(body))\n</artifact>")
+                let cur = a.id == currentID ? " current=\"true\"" : ""
+                lines.append("<artifact id=\"\(a.id)\" chars=\"\(a.text.count)\"\(cur)\(cut)>\n\(Self.escape(body))\n</artifact>")
             }
             return lines.joined(separator: "\n")
         }

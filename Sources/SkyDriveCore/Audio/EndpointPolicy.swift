@@ -23,16 +23,24 @@ public enum EndpointPolicy {
         if words == 0 { return .normal }
         if let last = tokens.last, openEnded.contains(last) { return .extended }
         if SpeechTextProcessor.isLikelyIncomplete(text) { return .incomplete }
+        // A new folder or file takes its name from the end of the phrase, and people add to it after a pause
+        // («создай папку тест … и сегодняшнюю дату»): never the short wait, even for a known command.
+        if let plan, plan.steps.contains(where: Self.namesSomething) { return .extended }
         if plan != nil, words <= 4 { return .fast }
         if words >= 10 || (plan == nil && words >= 4) { return .extended }
         return .normal
+    }
+
+    static func namesSomething(_ step: PlanStep) -> Bool {
+        guard case .op(let call) = step.action else { return false }
+        return call.name.hasPrefix("fs.new") || call.name == "notes.new"
     }
 
     public static func silenceMs(_ kind: Kind, base: Double) -> Double {
         switch kind {
         case .fast: return min(base, 320)
         case .normal: return base
-        case .extended: return max(base, 800)
+        case .extended: return max(base, 850)
         case .incomplete: return max(base, 1300)
         }
     }

@@ -155,6 +155,14 @@ public actor ExecutionEngine {
         return epoch == stopEpoch && !Task.isCancelled
     }
 
+    /// The slot plus revoking the phrase still speculating. A stop during either wait wins: the run must not start.
+    private func claimRun() async -> Bool {
+        let epoch = stopEpoch
+        guard await acquireRunSlot() else { return false }
+        await revokeSpeculation()
+        return epoch == stopEpoch && !Task.isCancelled
+    }
+
     /// A queued run that a stop overtook: it gives the slot on and ends as cancelled without touching anything.
     private func dropStale(_ session: TraceSession, plan: ExecutionPlan?) async -> ExecutionOutcome {
         releaseRunSlot()
@@ -285,8 +293,7 @@ public actor ExecutionEngine {
             s.mark(.planSelected, detail: plan.routeName)
             return s
         }()
-        guard await acquireRunSlot() else { return await dropStale(traceSession, plan: plan) }
-        await revokeSpeculation()
+        guard await claimRun() else { return await dropStale(traceSession, plan: plan) }
         traceSession.setSource(plan.source)
         stopRequested = false
         lastPlan = plan
@@ -416,8 +423,7 @@ public actor ExecutionEngine {
         steps: AsyncThrowingStream<PlanStep, Error>,
         onResult: @escaping @Sendable (String, StepOutcome) -> Void
     ) async -> ExecutionOutcome {
-        guard await acquireRunSlot() else { return await dropStale(session, plan: nil) }
-        await revokeSpeculation()
+        guard await claimRun() else { return await dropStale(session, plan: nil) }
         session.setSource(.model)
         stopRequested = false
         activeSession = session

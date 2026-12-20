@@ -17,7 +17,7 @@ struct EndpointPolicyTests {
         #expect(kind("напиши промпт для спокойной атмосферной песни") == .extended)
         #expect(EndpointPolicy.silenceMs(.fast, base: 450) == 320)
         #expect(EndpointPolicy.silenceMs(.normal, base: 450) == 450)
-        #expect(EndpointPolicy.silenceMs(.extended, base: 450) == 800)
+        #expect(EndpointPolicy.silenceMs(.extended, base: 450) == 850)
         #expect(EndpointPolicy.silenceMs(.incomplete, base: 450) == 1300)
     }
 
