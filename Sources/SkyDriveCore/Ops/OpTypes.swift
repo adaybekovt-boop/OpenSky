@@ -94,6 +94,8 @@ public enum AgentEvent: Sendable, Equatable {
     /// A note pinned next to `near` (global screen rect, origin top-left), or at the top of the screen.
     case sticker(text: String, near: CGRect?)
     case stickersCleared
+    /// The last reversible command can be taken back (its title, for «↩ Отменить»), or nothing can (nil).
+    case undoAvailable(String?)
 }
 
 /// Per-run switches. Tests use them to confine browser operations to a test window / backend.
@@ -174,7 +176,7 @@ public final class OpRegistry: Sendable {
     /// Ops handled directly by the engine / runtime rather than a hand.
     public static let engineOps: Set<String> = [
         "ax.snapshot", "ax.click_ref", "ax.click_name",
-        "agent.stop", "agent.repeat", "agent.mode", "agent.help", "agent.ask", "reply",
+        "agent.stop", "agent.repeat", "agent.mode", "agent.help", "agent.ask", "agent.consent", "reply",
     ]
 
     public static let standard = OpRegistry(handlers: [

@@ -483,7 +483,9 @@ public actor VoiceSessionController {
                 onFinalCallback?(answered)
                 return
             }
-            let correction = SpeechTextProcessor.resolveSelfCorrection(transcription.normalizedText)
+            // «отмени» on its own is a withdrawn phrase, unless there is a command to take back: then it is an undo.
+            let wantsUndo = runtime.wantsUndo(transcription.normalizedText)
+            let correction: SelfCorrectionResult = wantsUndo ? .unchanged(transcription.normalizedText) : SpeechTextProcessor.resolveSelfCorrection(transcription.normalizedText)
             let resolvedText: String
             switch correction {
             case .unchanged(let t): resolvedText = t

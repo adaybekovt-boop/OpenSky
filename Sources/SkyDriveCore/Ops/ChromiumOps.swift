@@ -5,6 +5,7 @@ struct ChromiumOps: OperationHandler {
     let ops = [
         "br.window", "br.window.close", "br.tab.new", "br.tab.close", "br.tabs.close", "br.tab.goto", "br.tab.step",
         "br.tab.pin", "br.tab.restore", "br.tab.nav", "br.tab.duplicate", "br.tab.copy_url", "br.tabs.list",
+        "br.tabs.reopen",
     ]
 
     func tier(of op: OpCall) -> HandTier {
@@ -133,6 +134,13 @@ struct ChromiumOps: OperationHandler {
         }
     }
 
+    /// Opens exactly these tabs again, in the same browser.
+    static func reopenRecord(_ app: AppEntry, _ tabs: [TabInfo], title: String) -> UndoRecord? {
+        let urls = tabs.map(\.url).filter { !$0.isEmpty && $0 != "about:blank" }
+        guard !urls.isEmpty else { return nil }
+        return UndoRecord(title: title, inverse: [OpCall("br.tabs.reopen", ["browser": app.bundleID, "urls": urls.joined(separator: "\n")])])
+    }
+
     private func describe(_ op: OpCall) -> String {
         switch op.args["scope"] ?? "all" {
         case "all": return "все в окне"
@@ -182,6 +190,7 @@ struct ChromiumOps: OperationHandler {
             try await be.closeTabs(bundleID: app.bundleID, tabs: [active])
             ClosedTabStack.shared.push([active])
             return HandActionResult(tier: .appScript, summary: "Закрыта вкладка: \(active.title.prefix(50))")
+                .withUndo(Self.reopenRecord(app, [active], title: "Закрыта вкладка: \(active.title.prefix(40))"))
 
         case "br.tabs.close":
             try requireRunning(app, ctx)
@@ -197,6 +206,7 @@ struct ChromiumOps: OperationHandler {
             try await be.closeTabs(bundleID: app.bundleID, tabs: targets)
             ClosedTabStack.shared.push(targets)
             return HandActionResult(tier: .appScript, summary: "Закрыто вкладок: \(targets.count)", detail: targets.map(\.title).joined(separator: " | "))
+                .withUndo(Self.reopenRecord(app, targets, title: "Закрыто вкладок: \(targets.count)"))
 
         case "br.tab.goto":
             try requireRunning(app, ctx)
@@ -279,6 +289,20 @@ struct ChromiumOps: OperationHandler {
             try await be.closeTabs(bundleID: app.bundleID, tabs: tabs)
             ClosedTabStack.shared.push(tabs)
             return HandActionResult(tier: .appScript, summary: "Запрошено закрытие вкладок окна: \(tabs.count)")
+                .withUndo(Self.reopenRecord(app, tabs, title: "Закрыто окно: \(tabs.count) вкл."))
+
+        case "br.tabs.reopen":
+            // Undo of a close: exactly the tabs that were closed open again, in their order.
+            let urls = (op.args["urls"] ?? "").split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+            guard !urls.isEmpty else { throw HandError.actionFailed("Нечего открывать") }
+            if ctx.options.chromiumBackend == nil,
+               !NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).contains(where: { !$0.isTerminated }) {
+                _ = try await ctx.hands.url.openApp(app, activates: true, onFirstAction: ctx.onFirstAction)
+            }
+            ctx.markFirst()
+            for u in urls { try await be.openTab(bundleID: app.bundleID, url: u, windowID: nil) }
+            ClosedTabStack.shared.discard(urls: urls)
+            return HandActionResult(tier: .appScript, summary: "Вкладки возвращены: \(urls.count)")
 
         case "br.tab.pin":
             try requireRunning(app, ctx)

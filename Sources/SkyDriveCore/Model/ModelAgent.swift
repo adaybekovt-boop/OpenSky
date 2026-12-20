@@ -26,13 +26,27 @@ struct ToolMapper {
         switch call.name {
         case "run_command":
             guard let id = need("id") else { return fail("нет id команды") }
-            var slots: [String: String] = [:]
-            for (k, v) in args where k.hasPrefix("args.") { slots[String(k.dropFirst(5))] = v }
+            let slots = Self.slotArguments(call.input)
             switch library.invoke(id: id, args: slots, inputText: inputText, catalog: catalog) {
             case .failure(let why): return fail(why)
             case .plan(let plan):
                 let prefix = call.id + "#"
-                let steps = plan.steps.map { PlanStep(id: prefix + $0.id, action: $0.action, dependsOn: $0.dependsOn.map { prefix + $0 }, description: $0.description) }
+                var steps = plan.steps.map { PlanStep(id: prefix + $0.id, action: $0.action, dependsOn: $0.dependsOn.map { prefix + $0 }, description: $0.description) }
+                // The command's own declared risk travels with it: a forbidden one never runs, a risky one waits for
+                // one «да» (the gate step) before any of its steps starts, exactly as when the user says it.
+                if plan.declaredRisk == .forbidden { return fail("команда «\(plan.routeName)» запрещена политикой безопасности") }
+                if plan.declaredRisk == .requiresConfirmation, !steps.isEmpty {
+                    let gateID = prefix + "consent"
+                    let title = library.commands.first(where: { $0.id == id })?.title ?? plan.routeName
+                    let gate = PlanStep(id: gateID, action: .op(OpCall("agent.consent", [
+                        "action": title,
+                        "items": steps.map(\.description).joined(separator: "\n"),
+                        "steps": steps.map(\.id).joined(separator: "\n"),
+                    ])), description: title)
+                    steps = [gate] + steps.map { st in
+                        st.dependsOn.isEmpty ? PlanStep(id: st.id, action: st.action, dependsOn: [gateID], description: st.description) : st
+                    }
+                }
                 let interactive = steps.contains { s in
                     if case .op(let c) = s.action { return c.name.hasPrefix("keys.") || c.name.hasPrefix("menu.") || c.name.hasPrefix("win.") }
                     if case .clickElementRef = s.action { return true }
@@ -119,6 +133,34 @@ struct ToolMapper {
         default:
             return fail("неизвестный инструмент \(call.name)")
         }
+    }
+
+    /// `run_command.args` in any shape a model sends: an array of `{"slot","value"}` pairs (the schema, which every
+    /// validator accepts), an object of slot → value, or either one encoded as a JSON string.
+    static func slotArguments(_ input: JSONValue) -> [String: String] {
+        func pairs(_ v: JSONValue?) -> [String: String]? {
+            switch v {
+            case .array(let items)?:
+                var out: [String: String] = [:]
+                for item in items {
+                    guard let o = item.object else { continue }
+                    let key = (o["slot"] ?? o["name"] ?? o["key"])?.string ?? ""
+                    guard !key.isEmpty, let value = o["value"]?.string else { continue }
+                    out[key] = value
+                }
+                return out
+            case .object(let o)?:
+                var out: [String: String] = [:]
+                for (k, val) in o { if let s = val.string { out[k] = s } }
+                return out
+            case .string(let s)?:
+                guard let parsed = JSONValue.parse(s), parsed != .string(s) else { return nil }
+                return pairs(parsed)
+            default:
+                return nil
+            }
+        }
+        return pairs(input.object?["args"]) ?? [:]
     }
 
     private func one(_ call: ToolCall, _ action: StepAction, _ text: String, _ kind: MappedTool.Kind) -> MappedTool {
@@ -222,14 +264,17 @@ public final class ModelAgent: @unchecked Sendable {
 
     public func screenSnapshotIfRelevant(for text: String, axHand: AccessibilityHand) -> String? {
         guard ModelPrompt.isAboutScreen(text), axHand.isTrusted() else { return nil }
+        // A password manager or a system password sheet in front never goes to a model.
+        if SensitiveWindowShield.frontRefusal() != nil { return nil }
         guard let r = try? axHand.captureActiveWindow(maxElements: 300), let s = r.snapshot else { return nil }
         return s.formattedText
     }
 
     /// `alreadyDone`: the speculative steps and UI state from the voice loop (one data-only section of the user message).
-    public func run(text: String, snapshot: String? = nil, alreadyDone: String? = nil, session: TraceSession? = nil, events: (any AgentEventSink)? = nil) async -> ExecutionOutcome {
+    /// `untrusted`: third-party text already in the request besides the snapshot (tab titles read early, say).
+    public func run(text: String, snapshot: String? = nil, alreadyDone: String? = nil, untrusted: [String] = [], session: TraceSession? = nil, events: (any AgentEventSink)? = nil) async -> ExecutionOutcome {
         let session = session ?? TraceSession(inputText: text)
-        let task = Task { await self.drive(text: text, snapshot: snapshot, alreadyDone: alreadyDone, session: session, events: events) }
+        let task = Task { await self.drive(text: text, snapshot: snapshot, alreadyDone: alreadyDone, extraUntrusted: untrusted, session: session, events: events) }
         let id: Int = lock.withLock { runCounter += 1; current = (runCounter, task); return runCounter }
         let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         // Only our own request is cleared: a newer one may already be running, and «Стоп» must still reach it.
@@ -237,13 +282,17 @@ public final class ModelAgent: @unchecked Sendable {
         return outcome
     }
 
-    private func drive(text: String, snapshot: String?, alreadyDone: String?, session: TraceSession, events: (any AgentEventSink)?) async -> ExecutionOutcome {
+    private func drive(text: String, snapshot: String?, alreadyDone: String?, extraUntrusted: [String], session: TraceSession, events: (any AgentEventSink)?) async -> ExecutionOutcome {
         events?.emit(.phase(.thinking))
         let mapper = ToolMapper(catalog: catalog, library: library, inputText: text, memory: engine.conversation)
         let box = ResultBox()
         let (stream, cont) = AsyncThrowingStream<PlanStep, Error>.makeStream()
+        // A window read that rides along with the request is third-party text: the firewall is on from the start.
+        var untrusted = extraUntrusted
+        if let snapshot, !snapshot.isEmpty { untrusted.append("содержимое окна") }
+        let initialTaint = untrusted
         let engineTask = Task {
-            await self.engine.executeStreaming(text: text, session: session, steps: stream) { id, o in box.set(id, o) }
+            await self.engine.executeStreaming(text: text, session: session, steps: stream, untrusted: initialTaint) { id, o in box.set(id, o) }
         }
         // When the engine is done (finished, stopped, dropped), nobody waits for a result that will never come.
         let releaser = Task { _ = await engineTask.value; box.releaseAll() }

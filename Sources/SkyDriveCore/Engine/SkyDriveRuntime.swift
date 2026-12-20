@@ -182,6 +182,12 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         spec.mark(on: session)
 
         lastRunWasVoice = voice != nil
+        // «отмени», «верни как было» on their own: the last reversible command comes back the way it was.
+        // Only when there is one: otherwise the phrase keeps its old meaning (a withdrawn phrase, ⌘Z in the front app).
+        if wantsUndo(command) {
+            await undoLaunches(spec, keeping: { _ in false }, session: session)
+            if let outcome = await engine.undoLast() { return outcome }
+        }
         // «…нет, отмена»: the speaker took the command back. It stays local: no memory, no model, nothing runs.
         if case .aborted = SpeechTextProcessor.resolveSelfCorrection(command.trimmingCharacters(in: .whitespacesAndNewlines)) {
             await undoLaunches(spec, keeping: { _ in false }, session: session)
@@ -233,9 +239,30 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         // An early launch the final phrase no longer asks for (a corrected target) is taken back before the model starts.
         await undoLaunches(spec, keeping: { finalKeys.contains(SpeculativeKind.openApp($0).key) }, session: session)
         let note = spec.records.isEmpty ? nil : spec.modelNote(valid: valid, frontApp: NSWorkspace.shared.frontmostApplication?.localizedName)
-        let outcome = await agent.run(text: command, snapshot: snapshot, alreadyDone: note, session: session, events: eventSink)
+        // Tab titles read early go to the model as data: third-party text, so the firewall is on from the start.
+        let readTabs = valid.contains { if case .listTabs = $0.kind { return true } else { return false } }
+        let outcome = await agent.run(text: command, snapshot: snapshot, alreadyDone: note, untrusted: readTabs ? ["страницу браузера"] : [],
+                                      session: session, events: eventSink)
         if !judgement, let memory, !(await engine.runOptions.dryRun) { await memory.remember(command, plan: outcome.plan, outcome: outcome) }
         return outcome
+    }
+
+    // MARK: undo
+
+    /// The last reversible command, as the «↩ Отменить» button shows it; nil when there is nothing to take back.
+    public var undoTitle: String? { engine.undo.latest?.title }
+
+    /// The phrase asks to take back the last command, and there is one to take back.
+    public func wantsUndo(_ command: String) -> Bool {
+        UndoIntent.matches(command) && engine.undo.canUndo
+    }
+
+    /// «↩ Отменить», ⌘Z in the island, «отмени», «верни как было»: the last reversible command comes back.
+    /// nil: nothing to take back. An open question is not touched here: there «отмени» is «нет» (see the broker).
+    @discardableResult
+    public func undo() async -> ExecutionOutcome? {
+        modelAgent?.cancel()
+        return await engine.undoLast()
     }
 
     // MARK: speculation reconciliation

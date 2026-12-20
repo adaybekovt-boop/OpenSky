@@ -256,4 +256,11 @@ public final class ClosedTabStack: @unchecked Sendable {
         return stack.popLast()
     }
     public func clear() { lock.lock(); stack.removeAll(); lock.unlock() }
+    /// Tabs that came back another way (undo): «верни закрытую вкладку» must not open them a second time.
+    func discard(urls: [String]) {
+        lock.lock(); defer { lock.unlock() }
+        for u in urls.reversed() {
+            if let i = stack.lastIndex(where: { $0.url == u }) { stack.remove(at: i) }
+        }
+    }
 }

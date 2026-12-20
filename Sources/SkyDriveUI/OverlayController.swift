@@ -246,6 +246,8 @@ public final class OverlayController {
             stickers.place(text, near: near)
         case .stickersCleared:
             stickers.clear()
+        case .undoAvailable:
+            break
         }
     }
 

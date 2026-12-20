@@ -109,6 +109,48 @@ public actor ExecutionEngine {
     public let registry: OpRegistry
     /// The last minutes of the conversation and the texts written in it; the model sees them with every request.
     nonisolated public let conversation = ConversationMemory()
+    /// «Отмени» / «верни как было»: what the last reversible commands changed, and how to put it back.
+    nonisolated public let undo = UndoCenter()
+
+    // Per-run safety state. Runs are serialized by the run slot, so one set is enough.
+    /// Everything the user said «да» to in this run (see ConsentScope): a step outside it is asked about again.
+    private var runConsent = ConsentScope()
+    /// What this run read from third-party places (Untrusted Context Firewall).
+    private var runTaint = TaintState()
+    /// Inverse ops of the steps that finished well, in order (UndoCenter).
+    private var runUndo: [UndoRecord] = []
+    /// The run takes back an earlier command: its own steps are not recorded for undo.
+    private var runIsUndo = false
+    /// Steps of a library command the model ran, approved together by its `agent.consent` gate.
+    private var runApprovedSteps: Set<String> = []
+    /// Tests put a fake front app here; nil ⇒ the real one (and none at all while the hands are intercepted).
+    private var frontResolver: (@Sendable () -> FrontApp?)?
+    public func setFrontAppResolver(_ r: (@Sendable () -> FrontApp?)?) { frontResolver = r }
+
+    private func front() -> FrontApp? {
+        if let frontResolver { return frontResolver() }
+        guard urlHand.interceptor == nil else { return nil }
+        return SensitiveWindowShield.systemFrontApp()
+    }
+
+    /// Why the window in front is off limits for this step (password managers, system password sheets), or nil.
+    private func shieldRefusal(for action: StepAction) -> String? {
+        guard SensitiveWindowShield.guards(action) else { return nil }
+        if let frontResolver {
+            let f = frontResolver()
+            return SensitiveWindowShield.reason(bundleID: f?.bundleID, appName: f?.name)
+        }
+        guard urlHand.interceptor == nil else { return nil }
+        return SensitiveWindowShield.frontRefusal()
+    }
+
+    private func resetRunState(isUndo: Bool, untrusted: [String] = []) {
+        runConsent = ConsentScope()
+        runTaint = TaintState(sources: untrusted)
+        runUndo = []
+        runIsUndo = isUndo
+        runApprovedSteps = []
+    }
 
     public private(set) var catalog: AppCatalog
     public private(set) var tables: LibraryTables
@@ -296,6 +338,7 @@ public actor ExecutionEngine {
         guard await claimRun() else { return await dropStale(traceSession, plan: plan) }
         traceSession.setSource(plan.source)
         stopRequested = false
+        resetRunState(isUndo: plan.routeName == Self.undoRoute)
         lastPlan = plan
         activeSession = traceSession
         reusable = Dictionary(reusing.map { (Self.reuseKey($0.kind), $0) }, uniquingKeysWith: { _, b in b })
@@ -308,7 +351,7 @@ public actor ExecutionEngine {
         reusable = [:]
         releaseRunSlot()
         let wasDryRun = options.dryRun
-        let isMeta = plan.steps.contains { step in
+        let isMeta = plan.routeName == Self.undoRoute || plan.steps.contains { step in
             if case .op(let c) = step.action { return ["agent.repeat", "agent.stop", "agent.help", "reply"].contains(c.name) }
             return false
         }
@@ -323,6 +366,12 @@ public actor ExecutionEngine {
     ) async -> ExecutionOutcome {
         let trace = session.finish(status: status, summary: summary, error: error)
         await persist(trace)
+        // What finished well can be taken back as one command, even when a later step failed.
+        if !runUndo.isEmpty, !runIsUndo, !runOptions.dryRun {
+            let entry = undo.record(steps: runUndo)
+            events?.emit(.undoAvailable(entry?.title))
+        }
+        runUndo = []
         let reply = results.last(where: { $0.reply != nil })?.reply ?? (status == .succeeded ? plan?.say : nil)
         if let reply, status == .succeeded { events?.emit(.reply(reply)) }
         let outcome = ExecutionOutcome(trace: trace, plan: plan, stepResults: results, snapshot: snapshot, reply: reply)
@@ -370,19 +419,21 @@ public actor ExecutionEngine {
         }
 
         events?.emit(.phase(.acting))
-        var planConfirmed = false
-        if needsConfirmation {
-            let gated = plan.steps.last(where: { riskPolicy.classify($0.action) == .requiresConfirmation }) ?? plan.steps.last
+        // Every risky step goes on one card, each with its target; the «да» covers exactly those steps (ConsentScope).
+        let (items, scope) = consentPlan(plan, declared: plan.declaredRisk == .requiresConfirmation)
+        if needsConfirmation || !items.isEmpty {
+            let gated = plan.steps.first(where: { st in items.contains { $0.stepID == st.id } }) ?? plan.steps.last
             guard confirmation != nil else {
                 if let gated { await logStep(gated, session: traceSession, result: "needs_yes", summary: gated.description, ms: 0) }
                 return await finish(traceSession, plan: plan, status: .requiresConfirmation, summary: plan.steps.last?.description ?? plan.routeName)
             }
-            let request = ConfirmationRequest(action: gated?.description ?? plan.routeName)
-            if !(await askConfirmation(request, session: traceSession)) {
+            let card = ConsentCard.text(for: items, fallback: plan.steps.last?.description ?? plan.routeName)
+            let request = ConfirmationRequest(action: card.action, recipient: card.recipient, items: card.items)
+            if !(await askConfirmation(request, session: traceSession, scope: scope)) {
                 if let gated { await logStep(gated, session: traceSession, result: "declined", summary: gated.description, ms: 0) }
                 return await finish(traceSession, plan: plan, status: .cancelled, summary: EngineError.declined(request.oneLine).localizedDescription)
             }
-            planConfirmed = true
+            runConsent.formUnion(scope)
         }
 
         var collectedResults: [HandActionResult] = []
@@ -392,7 +443,7 @@ public actor ExecutionEngine {
         do {
             for wave in waves {
                 try checkStop()
-                let waveResults = try await executeWave(wave, total: plan.steps.count, indexOf: indexOf, planConfirmed: planConfirmed, session: traceSession)
+                let waveResults = try await executeWave(wave, total: plan.steps.count, indexOf: indexOf, session: traceSession)
                 collectedResults.append(contentsOf: waveResults)
                 for res in waveResults { if let snap = res.snapshot { latestSnap = snap } }
             }
@@ -421,11 +472,13 @@ public actor ExecutionEngine {
         text: String,
         session: TraceSession,
         steps: AsyncThrowingStream<PlanStep, Error>,
+        untrusted: [String] = [],
         onResult: @escaping @Sendable (String, StepOutcome) -> Void
     ) async -> ExecutionOutcome {
         guard await claimRun() else { return await dropStale(session, plan: nil) }
         session.setSource(.model)
         stopRequested = false
+        resetRunState(isUndo: false, untrusted: untrusted)
         activeSession = session
         let options = runOptions
         let task = Task { await self.runStreaming(text: text, session: session, steps: steps, options: options, onResult: onResult) }
@@ -494,7 +547,7 @@ public actor ExecutionEngine {
                             return StreamReport(step: step, outcome: o)
                         }
                         do {
-                            let r = try await self.runStep(step, index: index, total: index + 1, planConfirmed: false, session: session)
+                            let r = try await self.runStep(step, index: index, total: index + 1, session: session)
                             await board.complete(step.id, ok: true)
                             onResult(step.id, .done(r))
                             return StreamReport(step: step, outcome: .done(r))
@@ -594,9 +647,11 @@ public actor ExecutionEngine {
         if stopRequested || Task.isCancelled { throw CancellationError() }
     }
 
-    private func askConfirmation(_ request: ConfirmationRequest, session: TraceSession) async -> Bool {
+    private func askConfirmation(_ request: ConfirmationRequest, session: TraceSession, scope: ConsentScope? = nil) async -> Bool {
         guard let provider = confirmation else { return false }
-        session.mark(.confirmationAsked, detail: request.oneLine)
+        // The trace keeps what the «да» is bound to as fingerprints only, never the arguments.
+        let bound = scope.map { " consent=\($0.digests.joined(separator: ","))" } ?? ""
+        session.mark(.confirmationAsked, detail: request.oneLine + bound)
         events?.emit(.phase(.awaitingConfirmation))
         events?.emit(.confirmation(request))
         let ok = await provider.confirm(request)
@@ -610,17 +665,17 @@ public actor ExecutionEngine {
     }
 
     private func executeWave(
-        _ wave: [PlanStep], total: Int, indexOf: [String: Int], planConfirmed: Bool, session: TraceSession
+        _ wave: [PlanStep], total: Int, indexOf: [String: Int], session: TraceSession
     ) async throws -> [HandActionResult] {
         if wave.count == 1 {
-            let res = try await runStep(wave[0], index: indexOf[wave[0].id] ?? 0, total: total, planConfirmed: planConfirmed, session: session)
+            let res = try await runStep(wave[0], index: indexOf[wave[0].id] ?? 0, total: total, session: session)
             return [res]
         }
 
         return try await withThrowingTaskGroup(of: (Int, HandActionResult).self) { group in
             for (index, step) in wave.enumerated() {
                 group.addTask {
-                    let result = try await self.runStep(step, index: indexOf[step.id] ?? index, total: total, planConfirmed: planConfirmed, session: session)
+                    let result = try await self.runStep(step, index: indexOf[step.id] ?? index, total: total, session: session)
                     return (index, result)
                 }
             }
@@ -670,9 +725,32 @@ public actor ExecutionEngine {
         }
     }
 
-    private func runStep(_ step: PlanStep, index: Int, total: Int, planConfirmed: Bool, session: TraceSession) async throws -> HandActionResult {
+    private func runStep(_ step: PlanStep, index: Int, total: Int, session: TraceSession) async throws -> HandActionResult {
         try checkStop()
         try await pauseWhileUserActive(session: session)
+        // Sensitive Window Shield: a password manager or a system password sheet in front is never read or typed into.
+        if let why = shieldRefusal(for: step.action) {
+            session.mark(.stepFinished, detail: "\(index + 1)/\(total) shielded")
+            await logStep(step, session: session, result: "shielded", summary: why, ms: 0)
+            throw EngineError.refused(why)
+        }
+        // Untrusted Context Firewall: after reading third-party text, anything that carries data out asks first,
+        // with the exact place and text on the card. The «да» covers this one step.
+        if runTaint.isTainted, let egress = UntrustedContextFirewall.egress(step.action, composed: runTaint.composedText) {
+            let card = egress.card(reason: runTaint.reasonLine)
+            let request = ConfirmationRequest(action: card.action, recipient: card.recipient, detail: card.detail)
+            let scope = consentScope(for: [step])
+            guard confirmation != nil else {
+                await logStep(step, session: session, result: "needs_yes", summary: "untrusted: " + step.description, ms: 0)
+                throw EngineError.requiresConfirmation(request.oneLine)
+            }
+            guard await askConfirmation(request, session: session, scope: scope) else {
+                await logStep(step, session: session, result: "declined", summary: "untrusted: " + step.description, ms: 0)
+                throw EngineError.declined(request.oneLine)
+            }
+            try checkStop()
+            runConsent.formUnion(scope)
+        }
         session.mark(.stepStarted, detail: "\(index + 1)/\(total) \(step.description)")
         events?.emit(.stepStarted(index: index, total: total, caption: step.description, target: targetPoint(of: step)))
         if let show = visibleActions, !Self.selfPresenting(step),
@@ -695,10 +773,13 @@ public actor ExecutionEngine {
             session.mark(.stepFinished, detail: "\(index + 1)/\(total) ok \(result.summary)")
             events?.emit(.stepFinished(index: index, ok: true, target: result.target))
             await logStep(step, session: session, result: "ok", summary: "speculative: " + result.summary, ms: 0)
+            runTaint.observe(step.action)
             return result
         }
         do {
-            let result = try await perform(step, planConfirmed: planConfirmed, session: session)
+            let result = try await perform(step, session: session)
+            runTaint.observe(step.action)
+            if let u = result.undo, !runIsUndo, !runOptions.dryRun { runUndo.append(u) }
             // More steps follow a page that is still loading: the next one would act on a blank tab.
             if case .openURL = step.action, index + 1 < total, urlHand.interceptor == nil, !runOptions.dryRun {
                 await PageLoad.waitIfBrowser(script: scriptHand)
@@ -727,7 +808,7 @@ public actor ExecutionEngine {
         }
     }
 
-    private func perform(_ step: PlanStep, planConfirmed: Bool, session: TraceSession) async throws -> HandActionResult {
+    private func perform(_ step: PlanStep, session: TraceSession) async throws -> HandActionResult {
         let ctx = makeContext(session: session, step: step)
         let markFirst = ctx.onFirstAction
 
@@ -759,18 +840,18 @@ public actor ExecutionEngine {
             return res
 
         case .clickElementRef(let ref):
-            try await confirmRiskyClick(label: axHand.elementTitle(ref: ref) ?? "", planConfirmed: planConfirmed, session: session)
+            try await confirmRiskyClick(label: axHand.elementTitle(ref: ref) ?? "", step: step, session: session)
             return try axHand.click(ref: ref, onFirstAction: markFirst)
 
         case .clickElementByName(let query, let preferredRole):
-            try await confirmRiskyClick(label: query, planConfirmed: planConfirmed, session: session)
+            try await confirmRiskyClick(label: query, step: step, session: session)
             do {
                 return try axHand.clickByName(query, preferredRole: preferredRole, onFirstAction: markFirst)
             } catch HandError.elementNotFound(let what) {
                 // Tier 3 found no such button: many buttons have a shortcut, and tier 4 presses it (the risk table still looks at it).
                 guard let combo = FallbackTable.shortcut(forLabel: query) else { throw HandError.elementNotFound(what) }
                 session.mark(.stepStarted, detail: "fallback tier 4: \(combo) вместо «\(query)»")
-                return try await performOp(OpCall("keys.press", ["combo": combo]), step: step, ctx: ctx, planConfirmed: planConfirmed, session: session)
+                return try await performOp(OpCall("keys.press", ["combo": combo]), step: step, ctx: ctx, session: session)
             }
 
         case .blockedAction(let reason):
@@ -780,12 +861,12 @@ public actor ExecutionEngine {
             throw EngineError.requiresConfirmation(summary)
 
         case .op(let call):
-            return try await performOp(call, step: step, ctx: ctx, planConfirmed: planConfirmed, session: session)
+            return try await performOp(call, step: step, ctx: ctx, session: session)
         }
     }
 
     private func performOp(
-        _ call: OpCall, step: PlanStep, ctx baseCtx: ExecContext, planConfirmed: Bool, session: TraceSession
+        _ call: OpCall, step: PlanStep, ctx baseCtx: ExecContext, session: TraceSession
     ) async throws -> HandActionResult {
         var ctx = baseCtx
         switch call.name {
@@ -804,6 +885,18 @@ public actor ExecutionEngine {
         case "agent.stop":
             ctx.markFirst()
             return HandActionResult(tier: .urlAndWorkspace, summary: "Остановлено")
+        case "agent.consent":
+            // A library command that declares its own risk, run by the model: one «да» for its steps (named in `steps`),
+            // asked before any of them starts. Its steps depend on this one, so «нет» skips them all.
+            let lines = (call.args["items"] ?? "").split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+            let request = ConfirmationRequest(action: call.args["action"] ?? step.description, recipient: call.args["recipient"], items: lines)
+            let ids = (call.args["steps"] ?? "").split(separator: "\n").map(String.init)
+            guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
+            guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
+            try checkStop()
+            // The steps come from the same library command with fixed arguments: approved by id.
+            runApprovedSteps.formUnion(ids)
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Подтверждено: \(request.action)", detail: "yes")
         case "agent.ask":
             // The model asks the user before something it is unsure about; the answer goes back to the model.
             guard confirmation != nil else { return HandActionResult(tier: .urlAndWorkspace, summary: "Подтверждение недоступно", detail: "no") }
@@ -827,31 +920,38 @@ public actor ExecutionEngine {
             // A prior approval belongs only to that run. A declared risk may exceed the individual steps.
             if prev.declaredRisk == .requiresConfirmation {
                 let request = ConfirmationRequest(action: prev.steps.map(\.description).joined(separator: ", "))
+                let scope = consentScope(for: prev.steps)
                 guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
-                guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
+                guard await askConfirmation(request, session: session, scope: scope) else { throw EngineError.declined(request.oneLine) }
+                runConsent.formUnion(scope)
             }
             var results: [HandActionResult] = []
-            for st in prev.steps {
+            for (i, st) in prev.steps.enumerated() {
                 try checkStop()
                 try await pauseWhileUserActive(session: session)
                 let risk = riskPolicy.classify(st.action)
                 if risk == .forbidden { throw EngineError.forbidden(st.description) }
+                if let why = shieldRefusal(for: st.action) { throw EngineError.refused(why) }
                 if risk == .requiresConfirmation, prev.declaredRisk != .requiresConfirmation {
                     let request = ConfirmationRequest(action: st.description)
+                    let scope = ConsentScope(consentTokens(for: st, index: i, in: prev.steps))
                     guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
-                    guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
+                    guard await askConfirmation(request, session: session, scope: scope) else { throw EngineError.declined(request.oneLine) }
                     try checkStop()
+                    runConsent.formUnion(scope)
                 }
-                results.append(try await perform(st, planConfirmed: risk == .requiresConfirmation, session: session))
+                let r = try await perform(st, session: session)
+                if let u = r.undo, !runIsUndo, !runOptions.dryRun { runUndo.append(u) }
+                results.append(r)
             }
             return HandActionResult(tier: .urlAndWorkspace, summary: "Повторено: " + prev.routeName, reply: results.last(where: { $0.reply != nil })?.reply)
         case "ax.snapshot":
-            return try await perform(PlanStep(id: step.id, action: .captureWindowSnapshot(maxElements: Int(call.args["max"] ?? "") ?? 300), description: step.description), planConfirmed: planConfirmed, session: session)
+            return try await perform(PlanStep(id: step.id, action: .captureWindowSnapshot(maxElements: Int(call.args["max"] ?? "") ?? 300), description: step.description), session: session)
         case "ax.click_ref":
             guard let r = Int(call.args["ref"] ?? "") else { throw HandError.actionFailed("Нет номера элемента") }
-            return try await perform(PlanStep(id: step.id, action: .clickElementRef(r), description: step.description), planConfirmed: planConfirmed, session: session)
+            return try await perform(PlanStep(id: step.id, action: .clickElementRef(r), description: step.description), session: session)
         case "ax.click_name":
-            return try await perform(PlanStep(id: step.id, action: .clickElementByName(call.args["name"] ?? "", preferredRole: call.args["role"]), description: step.description), planConfirmed: planConfirmed, session: session)
+            return try await perform(PlanStep(id: step.id, action: .clickElementByName(call.args["name"] ?? "", preferredRole: call.args["role"]), description: step.description), session: session)
         default:
             break
         }
@@ -869,7 +969,11 @@ public actor ExecutionEngine {
         if request == nil, RiskTable.classify(call) == .requiresConfirmation {
             request = ConfirmationRequest(action: step.description)
         }
-        if let request, !planConfirmed || request.reviewedTargets != nil {
+        // Already on the card the user said «да» to: exactly this step, these arguments, the same app in front.
+        // A reviewed list (tabs, windows) is always shown again: the «да» is bound to the exact items on it.
+        let covered = request?.reviewedTargets == nil
+            && (runApprovedSteps.contains(step.id) || runConsent.covers(stepID: step.id, action: call.name, args: call.args, front: front()))
+        if let request, !covered {
             guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
             guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
             try checkStop()
@@ -882,11 +986,135 @@ public actor ExecutionEngine {
     private var repeatablePlan: ExecutionPlan?
 
     /// Sending, paying, deleting: the label of the button decides, not the model or the library.
-    private func confirmRiskyClick(label: String, planConfirmed: Bool, session: TraceSession) async throws {
-        guard let request = RiskTable.clickRequest(label: label), !planConfirmed else { return }
+    private func confirmRiskyClick(label: String, step: PlanStep, session: TraceSession) async throws {
+        guard let request = RiskTable.clickRequest(label: label) else { return }
+        if runApprovedSteps.contains(step.id) || runConsent.covers(stepID: step.id, action: Self.clickConsentAction, args: ["label": label], front: front()) { return }
         guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
         guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
         try checkStop()
+    }
+
+    // MARK: consent: what one «да» covers
+
+    static let clickConsentAction = "ax.click"
+    public static let undoRoute = "agent.undo"
+
+    /// The label a click step will be judged by (RiskTable.clickRequest), when it is known before the step runs.
+    private func clickLabel(_ action: StepAction) -> String? {
+        switch action {
+        case .clickElementRef(let ref): return axHand.elementTitle(ref: ref)
+        case .clickElementByName(let q, _): return q
+        case .op(let c) where c.name == "ax.click_ref": return Int(c.args["ref"] ?? "").flatMap { axHand.elementTitle(ref: $0) }
+        case .op(let c) where c.name == "ax.click_name": return c.args["name"]
+        case .op(let c) where c.name == "ax.click_find": return c.args["query"]
+        default: return nil
+        }
+    }
+
+    /// Steps that act on whatever is in front: keys, a paste, a click, the front app's menu.
+    static func aimsAtFront(_ action: StepAction) -> Bool {
+        switch action {
+        case .clickElementRef, .clickElementByName: return true
+        case .op(let c):
+            if c.name == "menu.click" || c.name == "win.action" || c.name == "win.close_all" { return (c.args["app"] ?? "front") == "front" }
+            return ["keys.press", "keys.type", "keys.click_at", "text.paste", "ax.click_ref", "ax.click_name", "ax.click_find",
+                    "sel.replace", "sel.append"].contains(c.name)
+        default: return false
+        }
+    }
+
+    /// The app a front-aimed step at `index` will meet: the one an earlier step brings forward, or the one in front now.
+    private func consentTarget(index: Int, in steps: [PlanStep]) -> ConsentTarget {
+        guard steps.indices.contains(index), Self.aimsAtFront(steps[index].action) else { return .none }
+        for st in steps[..<index].reversed() {
+            switch st.action {
+            case .openApp(let a): return .bundle(a.bundleID)
+            case .openURL(_, let a):
+                // A link opens in some browser: which one is in front afterwards cannot be told here.
+                if let a { return .bundle(a.bundleID) }
+                return .none
+            case .op(let c) where ["app.open", "app.activate"].contains(c.name):
+                let raw = c.args["app"] ?? ""
+                if let a = catalog.app(bundleID: raw) ?? catalog.bestMatch(for: raw, threshold: 0.8)?.app { return .bundle(a.bundleID) }
+                return .none
+            case .op(let c) where c.name.hasPrefix("br.") || c.name == "url.open" || c.name == "fs.open_named":
+                return .none
+            default:
+                continue
+            }
+        }
+        return front().map { .process($0.pid) } ?? .none
+    }
+
+    /// Every check a step can meet (its op, its click label), bound to the app it will act on.
+    private func consentTokens(for step: PlanStep, index: Int, in steps: [PlanStep]) -> [ConsentToken] {
+        let target = consentTarget(index: index, in: steps)
+        let (name, args) = Self.describe(step.action)
+        var out = [ConsentToken(stepID: step.id, action: name, args: args, target: target)]
+        if let label = clickLabel(step.action) {
+            out.append(ConsentToken(stepID: step.id, action: Self.clickConsentAction, args: ["label": label], target: target))
+        }
+        return out
+    }
+
+    private func consentScope(for steps: [PlanStep]) -> ConsentScope {
+        ConsentScope(steps.enumerated().flatMap { i, st in consentTokens(for: st, index: i, in: steps) })
+    }
+
+    /// The card lines for every risky step of a plan, and what the «да» covers. A declared plan risk covers all steps.
+    private func consentPlan(_ plan: ExecutionPlan, declared: Bool) -> (items: [ConsentItem], scope: ConsentScope) {
+        var items: [ConsentItem] = []
+        var scope = ConsentScope()
+        for (i, st) in plan.steps.enumerated() {
+            var risky = false
+            if riskPolicy.classify(st.action) == .requiresConfirmation {
+                risky = true
+                items.append(ConsentItem(stepID: st.id, description: st.description, target: humanTarget(st, index: i, in: plan.steps)))
+            }
+            if let label = clickLabel(st.action), let req = RiskTable.clickRequest(label: label) {
+                risky = true
+                items.append(ConsentItem(stepID: st.id, description: req.action, target: humanTarget(st, index: i, in: plan.steps)))
+            }
+            if risky || declared {
+                for t in consentTokens(for: st, index: i, in: plan.steps) { scope.insert(t) }
+            }
+        }
+        if declared && items.isEmpty {
+            items = plan.steps.enumerated().map { i, st in ConsentItem(stepID: st.id, description: st.description, target: humanTarget(st, index: i, in: plan.steps)) }
+        }
+        return (items, scope)
+    }
+
+    /// Who or what a step is aimed at, in words, for the card.
+    private func humanTarget(_ step: PlanStep, index: Int, in steps: [PlanStep]) -> String? {
+        switch step.action {
+        case .openURL(let u, _): return u.host
+        case .op(let c):
+            if let to = c.args["to"], !to.isEmpty { return to }
+            if let url = c.args["url"].flatMap(URL.init(string:)), let h = url.host { return h }
+        default: break
+        }
+        switch consentTarget(index: index, in: steps) {
+        case .bundle(let id): return catalog.app(bundleID: id)?.displayName ?? id
+        case .process: return front()?.name
+        case .none: return nil
+        }
+    }
+
+    // MARK: undo
+
+    /// Takes back the last reversible command (UndoCenter) through the same engine, risk table and hands.
+    /// nil: nothing to take back.
+    public func undoLast() async -> ExecutionOutcome? {
+        guard let entry = undo.pop() else { return nil }
+        let steps = entry.inverse.enumerated().map { i, call in
+            PlanStep(id: "undo\(i)", action: .op(call), dependsOn: i == 0 ? [] : ["undo\(i - 1)"], description: "Возвращаю: \(entry.title)")
+        }
+        let plan = ExecutionPlan(inputText: "отмени", routeName: Self.undoRoute, confidence: 1, steps: steps,
+                                 say: "Вернул как было: \(entry.title)", source: .reflex)
+        let outcome = await execute(plan: plan)
+        events?.emit(.undoAvailable(undo.latest?.title))
+        return outcome
     }
 
     private func topologicalWaves(_ steps: [PlanStep]) -> [[PlanStep]]? {
@@ -977,6 +1205,8 @@ public actor ExecutionEngine {
                     return record(false, error.localizedDescription)
                 }
             case .readWindow, .findElement:
+                // A password manager in front is never read, not even early.
+                guard self.shieldRefusal(for: .captureWindowSnapshot(maxElements: 300)) == nil else { return nil }
                 guard self.axHand.isTrusted(), allowed() else { return nil }
                 do {
                     // Kept aside: the live ref table (what @N, clicks and the label risk check use) is not replaced.
