@@ -79,6 +79,8 @@ enum OpenAIWire {
 struct ThinkTagFilter {
     private var buffer = ""
     private var inside = false
+    /// A line break after `</think>` is not part of the answer, even when it arrives in a later chunk.
+    private var swallowNewlines = false
 
     mutating func feed(_ chunk: String) -> String {
         buffer += chunk
@@ -92,9 +94,13 @@ struct ThinkTagFilter {
                 }
                 buffer.removeSubrange(buffer.startIndex..<r.upperBound)
                 inside = false
-                // A line break the model puts after the thought is not part of the answer.
-                while buffer.first == "\n" { buffer.removeFirst() }
+                swallowNewlines = true
             } else {
+                if swallowNewlines {
+                    while buffer.first == "\n" { buffer.removeFirst() }
+                    if buffer.isEmpty { return out }
+                    swallowNewlines = false
+                }
                 guard let r = buffer.range(of: "<think>") else {
                     let k = Self.keep(buffer, tag: "<think>")
                     out += buffer.dropLast(k)
