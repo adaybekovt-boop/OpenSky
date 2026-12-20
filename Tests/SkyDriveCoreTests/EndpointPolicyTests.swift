@@ -28,4 +28,14 @@ struct EndpointPolicyTests {
         #expect(EndpointPolicy.interimIntervalMs(bufferSeconds: 8, base: 300) == 600)
         #expect(EndpointPolicy.interimIntervalMs(bufferSeconds: 14, base: 300) == 800)
     }
+
+    @Test("barge-in: a phrase made only of stop words stops the task, «напиши слово стоп» does not")
+    func bargeStop() {
+        for s in ["стоп", "Стоп!", "хватит уже", "нет, отмена", "подожди", "стоп агент"] {
+            #expect(VoiceSessionController.isBargeStop(s), "\(s)")
+        }
+        for s in ["напиши слово стоп", "открой стопку документов", "отмени подписку на сервис", ""] {
+            #expect(!VoiceSessionController.isBargeStop(s), "\(s)")
+        }
+    }
 }
