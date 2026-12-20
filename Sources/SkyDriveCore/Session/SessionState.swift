@@ -139,6 +139,10 @@ public struct SessionMachine: Sendable, Equatable {
                 n.state = .executing(thinking: false)
             case (.awaitingConfirmation, .routing), (.awaitingConfirmation, .executing):
                 n.state = .awaitingConfirmation(listening: false)
+            case (.awaitingConfirmation, .startingMic), (.awaitingConfirmation, .listening):
+                // The run asks while the microphone is already open for the next phrase: that phrase may be the
+                // answer («да» goes to the question, any other command closes it), so the question is not lost.
+                n.state = .awaitingConfirmation(listening: true)
             case (.awaitingConfirmation, .awaitingConfirmation):
                 return nil
             default:

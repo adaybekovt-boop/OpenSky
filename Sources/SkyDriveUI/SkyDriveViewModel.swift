@@ -256,6 +256,12 @@ public final class SkyDriveViewModel: ObservableObject {
         }
         send(.micRequested(mode))
         guard machine.state.isMicOn else { return }
+        if mode != .pushToTalk { releasePending = false }     // a release left over from a held key that never got a microphone
+        // A held key that answers a question: the «да» ends on a pause as well, so a key let go before the microphone
+        // was up cannot leave it open for ever.
+        var answering = false
+        if case .awaitingConfirmation = machine.state { answering = true }
+        let held = mode == .pushToTalk && !answering
         starting = Task {
             defer {
                 if !Task.isCancelled {
@@ -279,13 +285,14 @@ public final class SkyDriveViewModel: ObservableObject {
             interimTranscript = ""
             interimRoutePreview = ""
             do {
-                _ = try await vc.startListening(pushToTalk: mode == .pushToTalk)
+                _ = try await vc.startListening(pushToTalk: held)
                 guard !Task.isCancelled else { return }
                 send(.micStarted)
-                statusMessage = mode == .pushToTalk ? "Слушаю, пока держите клавишу" : "Слушаю…"
+                statusMessage = held ? "Слушаю, пока держите клавишу" : "Слушаю…"
                 if releasePending {
+                    // The key was let go while the microphone was starting: the phrase ends now.
                     releasePending = false
-                    endPushToTalk()
+                    Task { await vc.finishNow() }      // not awaited here: the phrase's run must not be this task's child
                 }
             } catch {
                 if !Task.isCancelled { voiceFailed(error.localizedDescription) }
@@ -330,8 +337,10 @@ public final class SkyDriveViewModel: ObservableObject {
         switch machine.state {
         case .startingMic(.pushToTalk):
             releasePending = true
-        case .listening(.pushToTalk):
-            if let vc = voiceController { Task { await vc.finishNow() } }
+        case .listening(.pushToTalk), .awaitingConfirmation(listening: true):
+            // An answer to a question is listened to as well (its state does not keep the mode): let go ends it.
+            if starting != nil { releasePending = true }
+            else if let vc = voiceController { Task { await vc.finishNow() } }
         default:
             break
         }
