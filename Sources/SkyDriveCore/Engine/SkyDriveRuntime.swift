@@ -99,17 +99,18 @@ public final class SkyDriveRuntime: @unchecked Sendable {
     // MARK: model
 
     /// Builds the model path from the saved settings and the Keychain; returns false when there is no key to use.
+    /// With a second service set up, the two work as one: the second takes over on a limit or an outage.
     @discardableResult
     public func configureModel(settings: ModelSettings = .load()) -> Bool {
         guard settings.providerEnabled, library != nil else { modelAgent?.cancel(); modelAgent = nil; router.policy.simpleOnly = false; return false }
-        let key = settings.apiKey()
-        if key == nil && !settings.keyIsOptional { modelAgent = nil; router.policy.simpleOnly = false; return false }
+        let first = settings.primary.makeProvider()
+        let second = settings.secondary?.makeProvider()
         let provider: any ModelProvider
-        switch settings.kind {
-        case .anthropic:
-            provider = AnthropicProvider(apiKey: key ?? "", model: settings.model, baseURL: settings.baseURL)
-        case .openAICompatible:
-            provider = OpenAICompatibleProvider(apiKey: key, model: settings.model, baseURL: settings.baseURL)
+        switch (first, second) {
+        case (let a?, let b?): provider = FallbackProvider(primary: a, secondary: b)
+        case (let a?, nil): provider = a
+        case (nil, let b?): provider = b      // only the second has a key: it works alone
+        case (nil, nil): modelAgent = nil; router.policy.simpleOnly = false; return false
         }
         useModel(provider: provider, speed: settings.speed)
         return true

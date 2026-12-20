@@ -183,21 +183,3 @@ public protocol ModelProvider: Sendable {
 public extension ModelProvider {
     var capabilities: ProviderCapabilities { .default }
 }
-
-// MARK: - secrets never reach logs
-
-public enum Secrets {
-    /// Replaces every known secret and every key-shaped token in `text`.
-    public static func redact(_ text: String, secrets: [String] = []) -> String {
-        var out = text
-        for s in secrets where s.count >= 8 { out = out.replacingOccurrences(of: s, with: "«ключ»") }
-        // sk-ant-…, sk-…, Bearer …
-        let patterns = ["sk-ant-[A-Za-z0-9_\\-]{8,}", "sk-[A-Za-z0-9_\\-]{16,}", "Bearer\\s+[A-Za-z0-9._\\-]{12,}"]
-        for p in patterns {
-            if let re = try? NSRegularExpression(pattern: p) {
-                out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "«ключ»")
-            }
-        }
-        return out
-    }
-}
