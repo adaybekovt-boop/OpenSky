@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import AVFoundation
 import QuartzCore
@@ -125,9 +126,11 @@ struct LaunchTests {
             cursor.setThinking(true)
             cursor.fly(to: CGPoint(x: 810, y: 120), speed: .normal)
             cursor.click()
-            #expect(count("breath", in: cursor.holder) == 2)
-            #expect(count("spin", in: cursor.holder) == 1)
-            #expect(count("ripple", in: cursor.holder) == 1)
+            // With Reduce Motion on (as on some build machines) the cursor animates nothing, by design.
+            let on = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 1
+            #expect(count("breath", in: cursor.holder) == 2 * on)
+            #expect(count("spin", in: cursor.holder) == on)
+            #expect(count("ripple", in: cursor.holder) == on)
             cursor.cancelFlight()
             cursor.removeAllAnimations()
             for key in ["breath", "spin", "fly", "squeeze", "ripple"] {
