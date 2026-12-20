@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import Testing
 @testable import SkyDriveCore
@@ -194,12 +195,14 @@ struct ModelTests {
         ])
         let (agent, _) = makeAgent(provider: stub, handler: handler)
         let outcome = await agent.run(text: "нажми на кнопку")
-        // Accessibility is not granted in the test process, so the snapshot step fails and the model is told so.
+        // Without Accessibility (a usual test process) the snapshot fails and the model is told so; where it is granted
+        // (the GitHub runner) the model gets the window instead. Either way it earns the second turn.
         #expect(stub.requests.count == 2)
         #expect(outcome.trace.modelCalls == 2)
         let last = try #require(stub.requests.last?.messages.last)
         guard case .toolResult(let id, let content, let isErr) = last.blocks[0] else { Issue.record("no tool_result"); return }
-        #expect(id == "s" && isErr && content.hasPrefix("error:"))
+        #expect(id == "s")
+        if !AXIsProcessTrusted() { #expect(isErr && content.hasPrefix("error:")) }
         #expect(outcome.reply == "Не вижу окна")
     }
 
