@@ -16,7 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private let overlay = OverlayController()
     private let stopMonitor = StopMonitor()
     private var monitorOffWork: DispatchWorkItem?
-    private var pill: NotchPill!
+    private var pill: NotchPill?
     private var settingsWindow: NSWindow?
     private var settingsModel: SettingsModel?
     private var firstRunModel: FirstRunModel?
@@ -24,23 +24,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var journalWindow: NSWindow?
     private var dryRunItem: NSMenuItem?
     private var commandItem: NSMenuItem?
+    private var stopItem: NSMenuItem?
+    private var spaceObserver: NSObjectProtocol?
+    private var activateObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         PermissionCenter.promptsEnabled = true
+        AppActivationTracker.shared.start()
         setupMainMenu()
         setupStatusItem()
-        pill = NotchPill(viewModel: viewModel)
-        pill.onLayoutChange = { [weak self] in self?.overlay.layoutChanged() }
-        pill.onToggleMic = { [weak self] in self?.viewModel.toggleVoiceListening() }
-        pill.onClosed = { [weak self] in self?.viewModel.inputClosed() }
-        overlay.onScreensChanged = { [weak self] in self?.pill.reposition() }
+        let p = NotchPill(viewModel: viewModel)
+        p.onLayoutChange = { [weak self] in self?.overlay.layoutChanged() }
+        p.onToggleMic = { [weak self] in self?.viewModel.toggleVoiceListening() }
+        p.onExpandFromIdle = { [weak self] in self?.openPill(startVoice: true) }
+        p.onClosed = { [weak self] in self?.viewModel.inputClosed() }
+        pill = p
+        overlay.onScreensChanged = { [weak self] in self?.pill?.reposition() }
         applyHotkey()
+
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        spaceObserver = wsCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pill?.applyIdleMode() }
+        }
+        activateObserver = wsCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pill?.applyIdleMode() }
+        }
 
         viewModel.onStateChanged = { [weak self] state in
             guard let self else { return }
             self.refreshStatusIcon()
-            if state == .listening { self.pill.phaseChanged(.listening) }
+            if state == .listening { self.pill?.phaseChanged(.listening) }
             if state == .error { self.overlay.showNote([String(self.viewModel.statusMessage.prefix(140))], seconds: 5) }
         }
         connectRuntime()
@@ -59,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
 
         Task { await viewModel.bootstrap() }
-        if !FirstRunModel.isDone { showFirstRun() }
+        if !FirstRunModel.isDone { showFirstRun() } else { pill?.showIdleIfNeeded() }
     }
 
     /// Everything that needs the runtime, as soon as it exists.
@@ -141,7 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func phaseChanged(_ phase: AgentPhase) {
         viewModel.agentPhase = phase
         refreshStatusIcon()
-        pill.phaseChanged(phase)
+        pill?.phaseChanged(phase)
         switch phase {
         case .thinking, .acting, .awaitingConfirmation:
             monitorOffWork?.cancel(); monitorOffWork = nil
@@ -160,14 +174,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: "SkyDrive")
+        item.button?.image = statusSymbol("waveform")
         let menu = NSMenu()
         menu.delegate = self
-        let command = NSMenuItem(title: "Команда", action: #selector(togglePill), keyEquivalent: "")
+        menu.autoenablesItems = false
+        let command = NSMenuItem(title: "Команда", action: #selector(togglePill), keyEquivalent: " ")
         command.target = self
         commandItem = command
         let stop = NSMenuItem(title: "Остановить", action: #selector(stopAll), keyEquivalent: "")
         stop.target = self
+        stopItem = stop
         let dry = NSMenuItem(title: "Пробный запуск", action: #selector(toggleDryRun), keyEquivalent: "")
         dry.target = self
         dryRunItem = dry
@@ -182,8 +198,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        commandItem?.title = hotKey?.isRegistered == true ? "Команда  \(HotKeyPreset.stored.title)" : "Команда"
+        let preset = HotKeyPreset.stored
+        commandItem?.keyEquivalent = hotKey?.isRegistered == true ? " " : ""
+        commandItem?.keyEquivalentModifierMask = hotKey?.isRegistered == true ? preset.menuModifiers : []
+        stopItem?.isEnabled = viewModel.uiState == .running || viewModel.agentPhase != .idle
         dryRunItem?.state = UserDefaults.standard.bool(forKey: "skydrive.dryRun") ? .on : .off
+    }
+
+    private func statusSymbol(_ name: String) -> NSImage? {
+        let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
+        let img = NSImage(systemSymbolName: name, accessibilityDescription: "SkyDrive")?.withSymbolConfiguration(cfg)
+        img?.isTemplate = true
+        return img
     }
 
     /// The icon says what the agent is doing: listening, thinking, acting, waiting for «да».
@@ -197,9 +223,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         case .idle:
             if viewModel.isListening { name = "mic.fill" }
             else if viewModel.uiState == .error { name = "exclamationmark.triangle.fill" }
-            else { name = "bolt.fill" }
+            else { name = "waveform" }
         }
-        statusItem?.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: "SkyDrive")
+        statusItem?.button?.image = statusSymbol(name)
     }
 
     /// Text fields in the settings window need ⌘V / ⌘C; an accessory app has no menu bar of its own, so this is only for the shortcuts.
@@ -232,25 +258,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     @objc private func togglePill() {
-        if pill.isVisible {
-            pill.hide()
+        if pill?.isVisible == true {
+            pill?.hide()
             return
         }
+        openPill(startVoice: true)
+    }
+
+    private func openPill(startVoice: Bool) {
         viewModel.capturePreviousFrontApp()
         viewModel.refreshPermissions()
-        pill.show()
+        pill?.show()
         viewModel.runtime?.warmUp()         // connection and prompt cache get ready while the user speaks
-        // The hotkey flips warm recording on at once.
-        viewModel.requestListening()
+        if startVoice { viewModel.requestListening() }
     }
 
     @objc private func stopAll() { viewModel.stopExecution() }
 
     @objc private func toggleDryRun() {
         let on = !UserDefaults.standard.bool(forKey: "skydrive.dryRun")
-        Task { await viewModel.runtime?.setDryRun(on) }
-        UserDefaults.standard.set(on, forKey: "skydrive.dryRun")
-        settingsModel?.dryRun = on
+        if let settingsModel {
+            settingsModel.dryRun = on
+        } else {
+            UserDefaults.standard.set(on, forKey: "skydrive.dryRun")
+            Task { await viewModel.runtime?.setDryRun(on, persist: false) }
+        }
     }
 
     // MARK: windows
@@ -259,16 +291,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if settingsWindow == nil {
             let model = SettingsModel(viewModel: viewModel)
             model.onHotkeyChanged = { [weak self] in self?.applyHotkey() }
+            model.onPillModeChanged = { [weak self] in self?.pill?.applyIdleMode() }
             settingsModel = model
             let host = NSHostingController(rootView: SettingsView(model: model))
             let w = NSWindow(contentViewController: host)
             w.title = "Настройки"
             w.styleMask = [.titled, .closable]
             w.isReleasedWhenClosed = false
+            w.delegate = self
             w.center()
             settingsWindow = w
         }
-        settingsModel?.refresh()
+        settingsModel?.startWatching()
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
@@ -284,12 +318,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let host = NSHostingController(rootView: FirstRunView(model: model))
         let w = NSWindow(contentViewController: host)
         w.title = "SkyDrive"
+        w.titleVisibility = .hidden
         w.styleMask = [.titled, .closable, .fullSizeContentView]
         w.titlebarAppearsTransparent = true
         w.isReleasedWhenClosed = false
         w.center()
         w.delegate = self
-        model.onFinish = { [weak w] in w?.close() }
+        model.onFinish = { [weak self, weak w] in
+            w?.close()
+            self?.pill?.showIdleIfNeeded()
+        }
         model.onMicPromptReturned = { [weak self, weak w] in
             guard let self, let w, self.firstRunWindow === w else { return }
             self.viewModel.refreshPermissions()
@@ -301,15 +339,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func windowWillClose(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow, window === firstRunWindow else { return }
-        firstRunModel?.close()
-        firstRunModel = nil
-        firstRunWindow = nil
+        guard let window = notification.object as? NSWindow else { return }
+        if window === firstRunWindow {
+            firstRunModel?.close()
+            firstRunModel = nil
+            firstRunWindow = nil
+            pill?.showIdleIfNeeded()
+        } else if window === settingsWindow {
+            settingsModel?.stopWatching()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !FirstRunModel.isDone { showFirstRun() }
-        else { pill.show() }
+        else { openPill(startVoice: false) }
         return true
     }
 

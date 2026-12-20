@@ -115,8 +115,9 @@ struct FileOps: OperationHandler {
 
         case "fs.toggle_hidden":
             ctx.markFirst()
-            let cur = try await SystemOps.runProcess("/usr/bin/defaults", ["read", "com.apple.finder", "AppShowAllFiles"])
-            let show = cur.stdout.trimmingCharacters(in: .whitespacesAndNewlines) != "1"
+            let cur = try await SystemOps.runProcess("/usr/bin/defaults", ["read", "com.apple.finder", "AppleShowAllFiles"])
+            let val = cur.stdout.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let show = !(val == "1" || val == "true" || val == "yes")
             _ = try await SystemOps.runProcess("/usr/bin/defaults", ["write", "com.apple.finder", "AppleShowAllFiles", "-bool", show ? "true" : "false"])
             _ = try await SystemOps.runProcess("/usr/bin/killall", ["Finder"])
             return HandActionResult(tier: .urlAndWorkspace, summary: show ? "Скрытые файлы показаны" : "Скрытые файлы спрятаны")

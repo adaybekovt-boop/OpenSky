@@ -76,15 +76,27 @@ final class StopPanel {
     }
 }
 
-/// Capsule label «Стоп» with a small square, no other decoration.
+/// Capsule label «Стоп» with a small square, hover and press feedback.
 final class StopButton: NSView {
     var onPress: (() -> Void)?
+    private var hovered = false { didSet { needsDisplay = true } }
     private var pressed = false { didSet { needsDisplay = true } }
+    private var tracking: NSTrackingArea?
 
     override var acceptsFirstResponder: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false; pressed = false }
     override func mouseDown(with event: NSEvent) { pressed = true }
     override func mouseUp(with event: NSEvent) {
         pressed = false
@@ -92,12 +104,14 @@ final class StopButton: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if pressed {
-            NSColor.black.withAlphaComponent(0.12).setFill()
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if pressed || hovered {
+            let tint = isDark ? NSColor.white : NSColor.black
+            tint.withAlphaComponent(pressed ? 0.16 : 0.08).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
         }
         let text = NSAttributedString(string: "Стоп", attributes: [
-            .font: NSFont.systemFont(ofSize: 14, weight: .semibold),
+            .font: NSFont.systemFont(ofSize: 13.5, weight: .semibold),
             .foregroundColor: NSColor.labelColor,
         ])
         let ts = text.size()
@@ -105,7 +119,7 @@ final class StopButton: NSView {
         let total = sq + gap + ts.width
         let x = (bounds.width - total) / 2
         let sqRect = NSRect(x: x, y: (bounds.height - sq) / 2, width: sq, height: sq)
-        NSColor(srgbRed: 1.0, green: 0.27, blue: 0.23, alpha: 1).setFill()
+        (isDark ? NSColor(srgbRed: 1.0, green: 0.27, blue: 0.23, alpha: 1) : NSColor(srgbRed: 1.0, green: 0.23, blue: 0.19, alpha: 1)).setFill()
         NSBezierPath(roundedRect: sqRect, xRadius: 2.5, yRadius: 2.5).fill()
         text.draw(at: NSPoint(x: x + sq + gap, y: (bounds.height - ts.height) / 2))
     }

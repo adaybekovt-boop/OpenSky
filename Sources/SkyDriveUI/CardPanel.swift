@@ -1,14 +1,19 @@
 import AppKit
+import QuartzCore
 import SkyDriveCore
+import SwiftUI
 
-/// One small glass card under the notch. It asks («Да» / «Нет»), says a permission is missing, shows a reply or a dry-run plan.
-/// Return is «Да», Esc is «Нет»; Return in the first moments after it appears is ignored, so a key typed for another app cannot confirm anything.
+/// Glass card under the notch island: asks («Да» / «Нет»), shows a missing permission, a reply or a dry-run plan.
+/// Return = primary, Esc = secondary. Return within the first 0.45 s is ignored so stray typing cannot confirm.
 @MainActor
 final class CardPanel {
     enum Kind { case question, permission, note }
 
     var onAnswer: (@MainActor (Bool) -> Void)?
     var onOpenPermission: (@MainActor (String) -> Void)?
+
+    static let width: CGFloat = 420
+    static let minNoteWidth: CGFloat = 180
 
     private var panel: CardWindow?
     private var kind: Kind = .note
@@ -19,8 +24,16 @@ final class CardPanel {
     private(set) var isShowingQuestion = false
 
     private final class CardWindow: NSPanel {
+        var onReturn: (() -> Void)?
+        var onEscape: (() -> Void)?
         override var canBecomeKey: Bool { true }
         override var canBecomeMain: Bool { false }
+        override func cancelOperation(_ sender: Any?) { onEscape?() }
+        override func keyDown(with event: NSEvent) {
+            if event.keyCode == 36 || event.keyCode == 76 { onReturn?(); return }
+            if event.keyCode == 53 { onEscape?(); return }
+            super.keyDown(with: event)
+        }
     }
 
     // MARK: kinds
@@ -29,7 +42,7 @@ final class CardPanel {
         var lines = [r.action]
         if let who = r.recipient, !who.isEmpty { lines.append(who) }
         if let d = r.detail, !d.isEmpty { lines.append(d) }
-        lines.append(contentsOf: r.items.prefix(5))
+        lines.append(contentsOf: r.items.prefix(5).map { "· \($0)" })
         present(kind: .question, lines: lines, primary: "Да", secondary: "Нет", autoHide: nil)
     }
 
@@ -39,18 +52,24 @@ final class CardPanel {
     }
 
     func showNote(_ lines: [String], seconds: TimeInterval) {
-        guard !isShowingQuestion, !(kind == .permission && hideWork != nil) else { return }          // a question is never covered by a reply
+        guard !isShowingQuestion, !(kind == .permission && hideWork != nil) else { return }
         present(kind: .note, lines: lines, primary: nil, secondary: nil, autoHide: seconds)
     }
 
-    /// The question was answered somewhere else (voice): the card goes away without answering again.
     func dismiss() {
         hideWork?.cancel(); hideWork = nil
         isShowingQuestion = false
         guard let p = panel, p.isVisible else { return }
         let id = presentationID
-        NSAnimationContext.runAnimationGroup({ $0.duration = 0.16; p.animator().alphaValue = 0 }, completionHandler: {
-            MainActor.assumeIsolated { if self.presentationID == id { p.orderOut(nil) } }
+        var endOrigin = p.frame.origin
+        endOrigin.y += 6
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            p.animator().alphaValue = 0
+            p.animator().setFrameOrigin(endOrigin)
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated { if self?.presentationID == id { p.orderOut(nil) } }
         })
     }
 
@@ -63,21 +82,21 @@ final class CardPanel {
         isShowingQuestion = kind == .question
         armedAt = Date().addingTimeInterval(0.45)
 
-        let width = Self.width
-        let stack = buildStack(lines: lines, primary: primary, secondary: secondary)
-        stack.widthAnchor.constraint(equalToConstant: width).isActive = true
-        stack.layoutSubtreeIfNeeded()
-        let size = NSSize(width: width, height: max(48, stack.fittingSize.height))
-        stack.frame = NSRect(origin: .zero, size: size)
+        let targetWidth = preferredWidth(kind: kind, lines: lines)
+        let host = makeContentView(kind: kind, lines: lines, primary: primary, secondary: secondary, width: targetWidth)
+        let size = measuredSize(for: host, width: targetWidth)
+        host.frame = NSRect(origin: .zero, size: size)
 
+        let radius: CGFloat = (kind == .note && size.height <= 48) ? size.height / 2 : 22
         let p = panel ?? makeWindow()
         panel = p
-        let radius: CGFloat = 22
         let content: NSView
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView(frame: NSRect(origin: .zero, size: size))
+            glass.style = .regular
             glass.cornerRadius = radius
-            glass.contentView = stack
+            if #available(macOS 27.0, *) { glass.effectIsInteractive = primary != nil }
+            glass.contentView = host
             content = glass
         } else {
             let fx = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
@@ -86,17 +105,31 @@ final class CardPanel {
             fx.state = .active
             fx.wantsLayer = true
             fx.layer?.cornerRadius = radius
+            fx.layer?.cornerCurve = .continuous
             fx.layer?.masksToBounds = true
-            fx.addSubview(stack)
+            fx.layer?.borderWidth = 0.5
+            fx.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+            fx.addSubview(host)
             content = fx
         }
         p.contentView = content
         p.setContentSize(size)
-        place(p)
+
         let wasHidden = !p.isVisible
-        if wasHidden { p.alphaValue = 0 }
+        let destOrigin = origin(for: size)
+        if wasHidden {
+            p.setFrameOrigin(NSPoint(x: destOrigin.x, y: destOrigin.y + 8))
+            p.alphaValue = 0
+        } else {
+            p.setFrameOrigin(destOrigin)
+        }
         if kind == .question { p.makeKeyAndOrderFront(nil) } else { p.orderFrontRegardless() }
-        NSAnimationContext.runAnimationGroup { $0.duration = 0.2; p.animator().alphaValue = 1 }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.24
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            p.animator().alphaValue = 1
+            p.animator().setFrameOrigin(destOrigin)
+        }
 
         if let autoHide {
             let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.dismiss() } }
@@ -105,50 +138,37 @@ final class CardPanel {
         }
     }
 
-    static let width: CGFloat = 340
+    func preferredWidth(kind: Kind, lines: [String]) -> CGFloat {
+        guard kind == .note, lines.count == 1, let single = lines.first else { return Self.width }
+        let font = NSFont.systemFont(ofSize: 14.5, weight: .semibold)
+        let textW = ceil((single as NSString).size(withAttributes: [.font: font]).width)
+        return min(Self.width, max(Self.minNoteWidth, textW + 44))
+    }
 
-    /// The card's content (also used to draw the frames in docs/ui).
-    func buildStack(lines: [String], primary: String?, secondary: String?) -> NSStackView {
-        let width = Self.width
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 4
-        stack.edgeInsets = NSEdgeInsets(top: 14, left: 18, bottom: 14, right: 18)
+    func makeContentView(kind: Kind, lines: [String], primary: String?, secondary: String?, width: CGFloat) -> NSView {
+        let view = CardContentView(
+            kind: kind,
+            lines: lines,
+            primary: primary,
+            secondary: secondary,
+            width: width,
+            onPrimary: { [weak self] in self?.handlePrimary(fromKeyboard: false) },
+            onSecondary: { [weak self] in self?.handleSecondary() }
+        )
+        let host = NSHostingView(rootView: view)
+        host.frame = NSRect(x: 0, y: 0, width: width, height: 10)
+        return host
+    }
 
-        for (i, text) in lines.enumerated() {
-            let l = NSTextField(wrappingLabelWithString: text)
-            l.font = i == 0 ? .systemFont(ofSize: 14, weight: .semibold) : .systemFont(ofSize: 13, weight: .regular)
-            l.textColor = i == 0 ? .labelColor : .secondaryLabelColor
-            l.maximumNumberOfLines = 3
-            l.preferredMaxLayoutWidth = width - 36
-            l.isSelectable = false
-            stack.addArrangedSubview(l)
-        }
-        if let primary {
-            let row = NSStackView()
-            row.orientation = .horizontal
-            row.spacing = 8
-            row.alignment = .centerY
-            let spacer = NSView()
-            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            let no = button(secondary ?? "", action: #selector(pressedSecondary))
-            no.keyEquivalent = "\u{1b}"
-            let yes = button(primary, action: #selector(pressedPrimary))
-            yes.keyEquivalent = "\r"
-            if #unavailable(macOS 26.0) { yes.bezelColor = .controlAccentColor }
-            row.addArrangedSubview(spacer)
-            row.addArrangedSubview(no)
-            row.addArrangedSubview(yes)
-            stack.setCustomSpacing(10, after: stack.arrangedSubviews.last ?? row)
-            stack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalToConstant: width - 36).isActive = true
-        }
-        return stack
+    func measuredSize(for host: NSView, width: CGFloat) -> NSSize {
+        host.frame = NSRect(x: 0, y: 0, width: width, height: 10)
+        host.layoutSubtreeIfNeeded()
+        return NSSize(width: width, height: max(44, ceil(host.fittingSize.height)))
     }
 
     private func makeWindow() -> CardWindow {
-        let p = CardWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 80), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let p = CardWindow(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 80),
+                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
@@ -157,37 +177,30 @@ final class CardPanel {
         p.isReleasedWhenClosed = false
         p.hidesOnDeactivate = false
         p.sharingType = .none
+        p.onReturn = { [weak self] in self?.handlePrimary(fromKeyboard: true) }
+        p.onEscape = { [weak self] in self?.handleSecondary() }
         return p
     }
 
-    private func button(_ title: String, action: Selector) -> NSButton {
-        let b = NSButton(title: title, target: self, action: action)
-        if #available(macOS 26.0, *) { b.bezelStyle = .glass } else { b.bezelStyle = .rounded }
-        b.controlSize = .large
-        return b
+    private func origin(for size: NSSize) -> NSPoint {
+        guard let s = NotchLayout.screen else { return .zero }
+        return NSPoint(x: round(s.frame.midX - size.width / 2), y: round(NotchLayout.cardTop - size.height))
     }
 
-    /// Under the notch of the built-in display (under the oval while it is there); on a display without a notch, at the top centre.
-    private func place(_ p: NSPanel, animated: Bool = false) {
-        guard let s = NotchLayout.screen else { return }
-        let origin = NSPoint(x: s.frame.midX - p.frame.width / 2, y: NotchLayout.cardTop - p.frame.height)
-        if animated { p.animator().setFrameOrigin(origin) } else { p.setFrameOrigin(origin) }
-    }
-
-    /// The oval came or went: the card slides to its new place.
     func reposition() {
         guard let p = panel, p.isVisible else { return }
-        NSAnimationContext.runAnimationGroup { $0.duration = 0.22; self.place(p, animated: true) }
+        let target = origin(for: p.frame.size)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.24
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            p.animator().setFrameOrigin(target)
+        }
     }
 
     // MARK: answers
 
-    private var keyboardWithinGrace: Bool {
-        (NSApp.currentEvent?.type == .keyDown) && Date() < armedAt
-    }
-
-    @objc private func pressedPrimary() {
-        if keyboardWithinGrace { return }
+    private func handlePrimary(fromKeyboard: Bool) {
+        if fromKeyboard && Date() < armedAt { return }
         switch kind {
         case .question:
             finishQuestion(yes: true)
@@ -200,7 +213,7 @@ final class CardPanel {
         }
     }
 
-    @objc private func pressedSecondary() {
+    private func handleSecondary() {
         switch kind {
         case .question: finishQuestion(yes: false)
         default: dismiss()
@@ -211,5 +224,132 @@ final class CardPanel {
         isShowingQuestion = false
         dismiss()
         onAnswer?(yes)
+    }
+}
+
+// MARK: - SwiftUI card content
+
+private struct CardContentView: View {
+    let kind: CardPanel.Kind
+    let lines: [String]
+    let primary: String?
+    let secondary: String?
+    let width: CGFloat
+    let onPrimary: () -> Void
+    let onSecondary: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isSingleLineNote: Bool { kind == .note && primary == nil && lines.count == 1 }
+
+    var body: some View {
+        VStack(alignment: isSingleLineNote ? .center : .leading, spacing: 0) {
+            if let first = lines.first {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if kind == .question {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color(nsColor: .systemOrange))
+                    } else if kind == .permission {
+                        Image(systemName: "lock.shield.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    Text(first)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if lines.count > 1 {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(lines.dropFirst().enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.top, 5)
+                .padding(.leading, (kind == .question || kind == .permission) ? 22 : 0)
+            }
+
+            if let primary {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    if let secondary, !secondary.isEmpty {
+                        CardPillButton(title: secondary, prominent: false, action: onSecondary)
+                    }
+                    CardPillButton(title: primary, prominent: true, action: onPrimary)
+                }
+                .padding(.top, 14)
+            }
+        }
+        .padding(.top, isSingleLineNote ? 12 : 16)
+        .padding(.bottom, isSingleLineNote ? 12 : 14)
+        .padding(.horizontal, 18)
+        .frame(width: width, alignment: isSingleLineNote ? .center : .leading)
+    }
+}
+
+@MainActor
+private final class HoverModel: ObservableObject {
+    @Published var hovered = false
+}
+
+struct CardPillButton: View {
+    let title: String
+    let prominent: Bool
+    var disabled: Bool = false
+    var minWidth: CGFloat = 0
+    var height: CGFloat = 30
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @StateObject private var hover = HoverModel()
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: prominent ? .semibold : .medium))
+                .foregroundStyle(foreground)
+                .padding(.horizontal, prominent ? 16 : 14)
+                .frame(minWidth: minWidth, minHeight: height, maxHeight: height)
+                .background(background, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(borderColor, lineWidth: prominent ? 0 : 0.5)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .onHover { hover.hovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: hover.hovered)
+    }
+
+    private var foreground: Color {
+        if disabled { return prominent ? Color.white.opacity(0.55) : Color.secondary.opacity(0.6) }
+        return prominent ? .white : .primary
+    }
+
+    private var background: Color {
+        if prominent {
+            let base = Color.accentColor
+            if disabled { return base.opacity(0.40) }
+            return hover.hovered ? base.opacity(0.88) : base
+        } else {
+            if colorScheme == .dark {
+                return Color.white.opacity(hover.hovered ? 0.17 : 0.11)
+            } else {
+                return Color.black.opacity(hover.hovered ? 0.11 : 0.06)
+            }
+        }
+    }
+
+    private var borderColor: Color {
+        colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
     }
 }

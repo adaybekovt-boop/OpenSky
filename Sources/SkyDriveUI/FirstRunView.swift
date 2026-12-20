@@ -1,6 +1,6 @@
 import AppKit
-import SwiftUI
 import SkyDriveCore
+import SwiftUI
 
 public enum FirstRunStep: Int, CaseIterable {
     case key, microphone, accessibility, apps, test
@@ -64,7 +64,18 @@ public final class FirstRunModel: ObservableObject {
         let k = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         if !k.isEmpty {
             let s = ModelSettings.load()
-            if KeychainStore.save(k, account: s.keyAccount) { keyDraft = ""; viewModel.runtime?.configureModel(settings: s) }
+            if KeychainStore.save(k, account: s.keyAccount) {
+                keyDraft = ""
+                if let rt = viewModel.runtime {
+                    rt.configureModel(settings: s)
+                } else {
+                    // Runtime may still be bootstrapping; re-apply once ready so the key is never lost.
+                    Task { [weak viewModel] in
+                        await viewModel?.bootstrap()
+                        viewModel?.runtime?.configureModel(settings: s)
+                    }
+                }
+            }
         }
         next()
     }
@@ -110,9 +121,8 @@ public final class FirstRunModel: ObservableObject {
         Task {
             guard !closed else { return }
             await viewModel.bootstrap()
-            // The progress bar reaches the end before the next step opens.
-            try? await Task.sleep(for: .milliseconds(400))
-            if step == .apps { next() }
+            try? await Task.sleep(for: .milliseconds(350))
+            if !closed, step == .apps { next() }
         }
     }
 
@@ -123,6 +133,7 @@ public final class FirstRunModel: ObservableObject {
         Task {
             let t0 = ContinuousClock.now
             let out = await rt.run(command: Self.testCommand)
+            guard !closed else { return }
             let ms = t0.duration(to: .now)
             let total = Double(ms.components.seconds) * 1000 + Double(ms.components.attoseconds) / 1e15
             let line = out.reply ?? out.trace.outputSummary ?? out.trace.errorMessage ?? ""
@@ -135,6 +146,8 @@ public final class FirstRunModel: ObservableObject {
 public struct FirstRunView: View {
     @ObservedObject var model: FirstRunModel
     @ObservedObject var viewModel: SkyDriveViewModel
+    @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var keyFocused: Bool
 
     public init(model: FirstRunModel) {
         self.model = model
@@ -142,28 +155,77 @@ public struct FirstRunView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 8)
-            VStack(spacing: 18) {
-                Image(systemName: symbol)
-                    .font(.system(size: 52, weight: .regular))
-                    .foregroundStyle(Color.accentColor)
-                    .symbolRenderingMode(.hierarchical)
-                Text(title).font(.system(size: 22, weight: .semibold))
-                content
-            }
-            .id(model.step)
-            .transition(.opacity)
-            Spacer(minLength: 8)
-            HStack(spacing: 7) {
-                ForEach(FirstRunStep.allCases, id: \.rawValue) { s in
-                    Circle().fill(s.rawValue <= model.step.rawValue ? Color.accentColor : Color.secondary.opacity(0.3)).frame(width: 6, height: 6)
+        ZStack {
+            VisualEffectBackdrop(material: .underWindowBackground)
+                .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                Spacer(minLength: 20)
+                VStack(spacing: 18) {
+                    medallion
+                    Text(title)
+                        .font(.system(size: 20, weight: .semibold))
+                        .tracking(-0.2)
+                    content
                 }
+                .id(model.step)
+                .transition(.asymmetric(
+                    insertion: .move(edge: .trailing).combined(with: .opacity),
+                    removal: .move(edge: .leading).combined(with: .opacity)
+                ))
+                Spacer(minLength: 16)
+                stepDots
+                    .padding(.bottom, 20)
             }
-            .padding(.bottom, 18)
+            .padding(.horizontal, 28)
         }
-        .frame(width: 420, height: 380)
-        .animation(.easeOut(duration: 0.2), value: model.step)
+        .frame(width: 400, height: 360)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: model.step)
+    }
+
+    private var medallionTint: Color {
+        colorScheme == .dark ? Color(red: 0.25, green: 0.62, blue: 1.0) : Color.accentColor
+    }
+
+    private var medallion: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            medallionTint.opacity(colorScheme == .dark ? 0.26 : 0.16),
+                            medallionTint.opacity(colorScheme == .dark ? 0.10 : 0.05),
+                        ],
+                        center: .topLeading,
+                        startRadius: 4,
+                        endRadius: 64
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(medallionTint.opacity(colorScheme == .dark ? 0.32 : 0.22), lineWidth: 0.75)
+                )
+                .shadow(color: medallionTint.opacity(colorScheme == .dark ? 0.18 : 0.12), radius: 14, y: 6)
+
+            Image(systemName: symbol)
+                .font(.system(size: 28, weight: .medium))
+                .foregroundStyle(medallionTint)
+                .symbolRenderingMode(.monochrome)
+        }
+        .frame(width: 68, height: 68)
+    }
+
+    private var stepDots: some View {
+        HStack(spacing: 6) {
+            ForEach(FirstRunStep.allCases, id: \.rawValue) { s in
+                let isCurrent = s == model.step
+                let isPast = s.rawValue < model.step.rawValue
+                Capsule()
+                    .fill(isCurrent ? Color.accentColor : (isPast ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.16)))
+                    .frame(width: isCurrent ? 18 : 5, height: 5)
+            }
+        }
+        .animation(.spring(response: 0.30, dampingFraction: 0.82), value: model.step)
     }
 
     private var symbol: String {
@@ -189,55 +251,113 @@ public struct FirstRunView: View {
     @ViewBuilder private var content: some View {
         switch model.step {
         case .key:
-            VStack(spacing: 14) {
-                SecureField("", text: $model.keyDraft, prompt: Text("sk-…")).textFieldStyle(.roundedBorder).frame(width: 280)
-                HStack {
-                    Button("Пропустить") { model.next() }
-                    Button("Сохранить") { model.saveKeyAndNext() }.buttonStyle(.borderedProminent).disabled(model.keyDraft.isEmpty)
+            VStack(spacing: 16) {
+                SecureField("", text: $model.keyDraft, prompt: Text("sk-…"))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14))
+                    .focused($keyFocused)
+                    .onSubmit { if !model.keyDraft.isEmpty { model.saveKeyAndNext() } }
+                    .padding(.horizontal, 12)
+                    .frame(width: 276, height: 34)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color(nsColor: .textBackgroundColor).opacity(colorScheme == .dark ? 0.50 : 0.85))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(keyFocused ? Color.accentColor.opacity(0.8) : Color.primary.opacity(0.14), lineWidth: keyFocused ? 1.5 : 0.75)
+                    )
+                HStack(spacing: 10) {
+                    CardPillButton(title: "Пропустить", prominent: false, minWidth: 112, height: 32) { model.next() }
+                    CardPillButton(title: "Сохранить", prominent: true, disabled: model.keyDraft.isEmpty, minWidth: 112, height: 32) { model.saveKeyAndNext() }
                 }
             }
         case .microphone:
             VStack(spacing: 14) {
                 if model.microphoneGranted {
-                    Image(systemName: "checkmark.circle.fill").font(.system(size: 22)).foregroundStyle(.green)
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 24)).foregroundStyle(.green)
                 } else {
-                    HStack {
-                        Button("Пропустить") { model.next() }
-                        Button("Разрешить") { model.askMicrophone() }.buttonStyle(.borderedProminent)
+                    HStack(spacing: 10) {
+                        CardPillButton(title: "Пропустить", prominent: false, minWidth: 112, height: 32) { model.next() }
+                        CardPillButton(title: "Разрешить", prominent: true, minWidth: 112, height: 32) { model.askMicrophone() }
                     }
                 }
             }
         case .accessibility:
             VStack(spacing: 14) {
                 if model.accessibilityGranted {
-                    Image(systemName: "checkmark.circle.fill").font(.system(size: 22)).foregroundStyle(.green)
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 24)).foregroundStyle(.green)
                 } else {
-                    HStack {
-                        Button("Пропустить") { model.next() }
-                        Button("Открыть настройки") { model.askAccessibility() }.buttonStyle(.borderedProminent)
+                    HStack(spacing: 10) {
+                        CardPillButton(title: "Пропустить", prominent: false, minWidth: 112, height: 32) { model.next() }
+                        CardPillButton(title: "Открыть настройки", prominent: true, minWidth: 148, height: 32) { model.askAccessibility() }
                     }
                 }
             }
         case .apps:
             VStack(spacing: 10) {
                 if viewModel.scanTotal > 0 {
-                    ProgressView(value: Double(viewModel.scanDone), total: Double(max(1, viewModel.scanTotal))).frame(width: 260)
-                    Text("\(viewModel.scanDone) из \(viewModel.scanTotal)").font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
+                    ProgressView(value: Double(viewModel.scanDone), total: Double(max(1, viewModel.scanTotal)))
+                        .tint(.accentColor)
+                        .frame(width: 248)
+                    Text("\(viewModel.scanDone) из \(viewModel.scanTotal)")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
                 } else {
                     ProgressView().controlSize(.small)
                 }
             }
         case .test:
             VStack(spacing: 14) {
-                Text("«\(FirstRunModel.testCommand)»").font(.system(size: 15)).foregroundStyle(.secondary)
+                Text("«\(FirstRunModel.testCommand)»")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), in: Capsule())
+
                 if let r = model.testResult {
-                    Text(r).font(.system(size: 15, weight: .medium)).multilineTextAlignment(.center).frame(width: 320)
+                    Text(r)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(width: 300)
                 }
-                HStack {
-                    Button(model.testResult == nil ? "Выполнить" : "Ещё раз") { model.runTest() }.disabled(model.testRunning || viewModel.runtime == nil)
-                    Button("Готово") { model.finish() }.buttonStyle(.borderedProminent)
+
+                let ran = model.testResult != nil
+                HStack(spacing: 10) {
+                    CardPillButton(
+                        title: ran ? "Ещё раз" : "Выполнить",
+                        prominent: !ran,
+                        disabled: model.testRunning || viewModel.runtime == nil,
+                        minWidth: 112,
+                        height: 32
+                    ) { model.runTest() }
+
+                    CardPillButton(
+                        title: "Готово",
+                        prominent: ran,
+                        minWidth: 112,
+                        height: 32
+                    ) { model.finish() }
                 }
             }
         }
+    }
+}
+
+/// Native macOS translucent window material backdrop.
+struct VisualEffectBackdrop: NSViewRepresentable {
+    let material: NSVisualEffectView.Material
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = material
+        v.blendingMode = .behindWindow
+        v.state = .active
+        return v
+    }
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
     }
 }

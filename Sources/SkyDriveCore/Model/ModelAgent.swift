@@ -46,7 +46,7 @@ struct ToolMapper {
             return one(call, .openApp(app), "Открываю \(app.displayName)", .starter)
         case "open_url":
             guard let raw = need("url"), let url = URL(string: raw), let scheme = url.scheme?.lowercased() else { return fail("некорректный URL") }
-            guard !["javascript", "data", "file", "vbscript"].contains(scheme) else { return fail("схема \(scheme): не открываю") }
+            guard ["https", "http", "mailto"].contains(scheme) else { return fail("схема \(scheme): не открываю") }
             var app: AppEntry?
             if let a = need("app") { app = resolveApp(a); if app == nil { return fail("приложение «\(a)» не найдено") } }
             return one(call, .openURL(url, inApp: app), "Открываю \(url.host ?? raw)", .starter)

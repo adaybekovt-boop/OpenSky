@@ -228,7 +228,12 @@ public final class SkyDriveViewModel: ObservableObject {
             let asr = exec.trace.vadEndToTextReadyMs.map { String(format: "%.0f", $0) } ?? "-"
             let rest = exec.trace.textToFirstActionMs.map { String(format: "%.1f", $0) } ?? "-"
             self.statusMessage = "\(exec.trace.outputSummary ?? exec.trace.errorMessage ?? "")  [итого \(total) мс = VAD \(vad) + ASR \(asr) + ост \(rest)]"
-            self.setState(exec.trace.status == .succeeded ? .ready : .error)
+            switch exec.trace.status {
+            case .succeeded, .cancelled, .requiresConfirmation:
+                self.setState(.ready)
+            case .failed, .running:
+                self.setState(.error)
+            }
         } else {
             self.statusMessage = "Отменено самопоправкой: «\(outcome.rawTranscript)»"
             self.setState(.ready)
@@ -236,6 +241,20 @@ public final class SkyDriveViewModel: ObservableObject {
     }
 
     public func microphoneDenied() { voiceFailed(MicrophoneError.permissionDenied.localizedDescription) }
+
+    /// Applies a changed MicWarmPolicy immediately instead of waiting for the next recording.
+    public func applyMicWarmPolicy(_ policy: MicWarmPolicy) {
+        guard let vc = voiceController, !isListening, !isStartingVoice else { return }
+        Task {
+            let mic = await vc.microphone
+            switch policy {
+            case .auto:
+                if mic.isWarm && !mic.isRecording { mic.stopEngine() }
+            case .always:
+                if isMicAuthorized && !mic.isWarm { _ = try? mic.warmUp() }
+            }
+        }
+    }
 
     public func refreshPermissions() {
         isMicAuthorized = WarmMicrophone.authorizationStatus() == .authorized

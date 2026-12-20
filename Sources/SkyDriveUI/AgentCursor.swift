@@ -87,18 +87,18 @@ public final class AgentCursor {
         ring.opacity = 0
         visuals.addSublayer(ring)
 
-        // the pointer: a soft drop with its tip at the top-left, deliberately not an arrow silhouette from any system
+        // soft contact shadow under the glass drop (opacity=1 with nil fill so shadowPath renders crisply)
         let outline = Self.teardrop(tip: CGPoint(x: 5, y: 5), center: CGPoint(x: 19.5, y: 19.5), radius: 11.5, tipRadius: 3)
         shadowShape.bounds = CGRect(origin: .zero, size: box)
         place(shadowShape)
-        shadowShape.path = outline
-        shadowShape.fillColor = NSColor(white: 0.1, alpha: 0.9).cgColor
+        shadowShape.path = nil
+        shadowShape.fillColor = nil
         shadowShape.shadowPath = outline
         shadowShape.shadowColor = NSColor(srgbRed: 0.05, green: 0.06, blue: 0.2, alpha: 1).cgColor
-        shadowShape.shadowOpacity = 0.42
-        shadowShape.shadowRadius = 7
-        shadowShape.shadowOffset = CGSize(width: 0, height: -3)
-        shadowShape.opacity = 0.01   // only its shadow shows
+        shadowShape.shadowOpacity = 0.28
+        shadowShape.shadowRadius = 6
+        shadowShape.shadowOffset = CGSize(width: 0, height: -2)
+        shadowShape.opacity = 1
         body.addSublayer(shadowShape)
 
         // thin dark-blue contour outside the white rim: keeps the pointer readable on white
@@ -145,29 +145,26 @@ public final class AgentCursor {
         body.addSublayer(rim)
         visuals.addSublayer(body)
 
-        // caption pill
+        // caption pill (adapts to light/dark appearance)
         captionBox.cornerRadius = 12
-        captionBox.backgroundColor = NSColor(white: 0.07, alpha: 0.66).cgColor
-        captionBox.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
+        captionBox.cornerCurve = .continuous
         captionBox.borderWidth = 0.5
         captionBox.shadowColor = NSColor.black.cgColor
-        captionBox.shadowOpacity = 0.28
-        captionBox.shadowRadius = 8
         captionBox.shadowOffset = CGSize(width: 0, height: -2)
         captionBox.opacity = 0
-        captionSheen.colors = [NSColor.white.withAlphaComponent(0.20).cgColor, NSColor.white.withAlphaComponent(0).cgColor]
         captionSheen.startPoint = CGPoint(x: 0.5, y: 1)
         captionSheen.endPoint = CGPoint(x: 0.5, y: 0.35)
         captionSheen.cornerRadius = 12
+        captionSheen.cornerCurve = .continuous
         captionBox.addSublayer(captionSheen)
         captionText.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         captionText.fontSize = 12
-        captionText.foregroundColor = NSColor.white.cgColor
         captionText.alignmentMode = .left
         captionText.truncationMode = .end
-        captionText.contentsScale = 2
+        captionText.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
         captionBox.addSublayer(captionText)
         holder.addSublayer(captionBox)
+        applyCaptionAppearance(dark: Self.isDarkAppearance)
     }
 
     // MARK: geometry helpers
@@ -314,11 +311,35 @@ public final class AgentCursor {
 
     // MARK: caption
 
-    public func setCaption(_ text: String?, flipLeft: Bool) {
+    private static var isDarkAppearance: Bool {
+        NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    public func applyCaptionAppearance(dark: Bool, scale: CGFloat? = nil) {
+        if let scale { captionText.contentsScale = scale }
+        if dark {
+            captionBox.backgroundColor = NSColor(white: 0.12, alpha: 0.84).cgColor
+            captionBox.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+            captionBox.shadowOpacity = 0.36
+            captionBox.shadowRadius = 10
+            captionSheen.colors = [NSColor.white.withAlphaComponent(0.14).cgColor, NSColor.white.withAlphaComponent(0).cgColor]
+            captionText.foregroundColor = NSColor.white.cgColor
+        } else {
+            captionBox.backgroundColor = NSColor(white: 0.98, alpha: 0.90).cgColor
+            captionBox.borderColor = NSColor.black.withAlphaComponent(0.10).cgColor
+            captionBox.shadowOpacity = 0.16
+            captionBox.shadowRadius = 8
+            captionSheen.colors = [NSColor.white.withAlphaComponent(0.55).cgColor, NSColor.white.withAlphaComponent(0).cgColor]
+            captionText.foregroundColor = NSColor(white: 0.10, alpha: 1).cgColor
+        }
+    }
+
+    public func setCaption(_ text: String?, flipLeft: Bool, dark: Bool? = nil, scale: CGFloat? = nil) {
         guard let text, !text.isEmpty, CursorSpeed.stored != .off else {
             fadeCaption(to: 0)
             return
         }
+        applyCaptionAppearance(dark: dark ?? Self.isDarkAppearance, scale: scale)
         let shown = text.count > 46 ? String(text.prefix(45)) + "…" : text
         let font = NSFont.systemFont(ofSize: 12, weight: .medium)
         let w = ceil((shown as NSString).size(withAttributes: [.font: font]).width)

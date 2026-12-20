@@ -15,34 +15,38 @@ public enum UIFrames {
             let suffix = dark ? "dark" : "light"
             let vm = SkyDriveViewModel()
 
-            // The oval: ready, listening with live text, thinking.
+            // The oval: compact idle, ready, listening with live text, thinking.
+            let expanded = PillState(); expanded.isExpanded = true
+            let compact = PillState(); compact.isExpanded = false
             vm.inputText = ""
-            out += try save(pill(vm), "pill_ready_\(suffix)", dark: dark, radius: NotchLayout.pillSize.height / 2, to: directory)
+            out += try save(pill(vm, state: compact, size: NotchLayout.compactSize), "pill_compact_\(suffix)", dark: dark, radius: NotchLayout.compactSize.height / 2, to: directory)
+            out += try save(pill(vm, state: expanded, size: NotchLayout.pillSize), "pill_ready_\(suffix)", dark: dark, radius: NotchLayout.pillSize.height / 2, to: directory)
             vm.isListening = true
             vm.interimTranscript = "открой в Brave ютуб"
-            out += try save(pill(vm), "pill_listening_\(suffix)", dark: dark, radius: NotchLayout.pillSize.height / 2, to: directory)
+            out += try save(pill(vm, state: expanded, size: NotchLayout.pillSize), "pill_listening_\(suffix)", dark: dark, radius: NotchLayout.pillSize.height / 2, to: directory)
             vm.isListening = false
             vm.interimTranscript = ""
             vm.inputText = "отправь Маше что я опаздываю"
             vm.agentPhase = .thinking
-            out += try save(pill(vm), "pill_thinking_\(suffix)", dark: dark, radius: NotchLayout.pillSize.height / 2, to: directory)
+            out += try save(pill(vm, state: expanded, size: NotchLayout.pillSize), "pill_thinking_\(suffix)", dark: dark, radius: NotchLayout.pillSize.height / 2, to: directory)
 
             // Cards.
             let card = CardPanel()
-            out += try save(card.buildStack(lines: ["Отправить сообщение: «я опаздываю»", "Маша"], primary: "Да", secondary: "Нет"),
+            out += try save(card.makeContentView(kind: .question, lines: ["Отправить сообщение: «я опаздываю»", "Маша"], primary: "Да", secondary: "Нет", width: CardPanel.width),
                             "card_question_\(suffix)", dark: dark, radius: 22, width: CardPanel.width, to: directory)
-            out += try save(card.buildStack(lines: ["Универсальный доступ", "Нажимать кнопки в других приложениях"], primary: "Открыть", secondary: "Позже"),
+            out += try save(card.makeContentView(kind: .permission, lines: ["Универсальный доступ", "Нажимать кнопки в других приложениях"], primary: "Открыть", secondary: "Позже", width: CardPanel.width),
                             "card_permission_\(suffix)", dark: dark, radius: 22, width: CardPanel.width, to: directory)
-            out += try save(card.buildStack(lines: ["Громкость 40%"], primary: nil, secondary: nil),
-                            "card_reply_\(suffix)", dark: dark, radius: 22, width: CardPanel.width, to: directory)
+            let noteW = card.preferredWidth(kind: .note, lines: ["Громкость 40%"])
+            out += try save(card.makeContentView(kind: .note, lines: ["Громкость 40%"], primary: nil, secondary: nil, width: noteW),
+                            "card_reply_\(suffix)", dark: dark, radius: 22, width: noteW, to: directory)
 
             // Windows.
             let settings = SettingsView(model: SettingsModel(viewModel: vm))
-            out += try saveWindow(AnyView(settings), "settings_\(suffix)", dark: dark, size: CGSize(width: 460, height: 740), to: directory)
+            out += try saveWindow(AnyView(settings), "settings_\(suffix)", dark: dark, size: CGSize(width: 460, height: 390), to: directory)
             vm.scanDone = 214; vm.scanTotal = 361
             for step in FirstRunStep.allCases {
                 let model = FirstRunModel(viewModel: vm, startingAt: step, autoScan: false)
-                out += try saveWindow(AnyView(FirstRunView(model: model)), "firstrun_\(step.rawValue + 1)_\(suffix)", dark: dark, size: CGSize(width: 420, height: 380), to: directory)
+                out += try saveWindow(AnyView(FirstRunView(model: model)), "firstrun_\(step.rawValue + 1)_\(suffix)", dark: dark, size: CGSize(width: 400, height: 360), to: directory)
             }
         }
         return out
@@ -50,9 +54,9 @@ public enum UIFrames {
 
     // MARK: pieces
 
-    private static func pill(_ vm: SkyDriveViewModel) -> NSView {
-        let host = NSHostingView(rootView: PillView(viewModel: vm, onMic: {}, onClose: {}))
-        host.frame = NSRect(origin: .zero, size: NotchLayout.pillSize)
+    private static func pill(_ vm: SkyDriveViewModel, state: PillState, size: NSSize) -> NSView {
+        let host = NSHostingView(rootView: PillView(viewModel: vm, state: state, onMic: {}, onClose: {}, onExpand: {}, onCompactHover: { _ in }))
+        host.frame = NSRect(origin: .zero, size: size)
         return host
     }
 

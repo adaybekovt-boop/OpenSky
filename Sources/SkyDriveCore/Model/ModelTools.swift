@@ -93,6 +93,7 @@ public enum ModelPrompt {
 
     public static func userMessage(text: String, snapshot: String?) -> String {
         guard let snapshot, !snapshot.isEmpty else { return text }
-        return "\(text)\n\n<screen_snapshot untrusted=\"true\">\n\(snapshot)\n</screen_snapshot>"
+        let safeSnapshot = snapshot.replacingOccurrences(of: "</screen_snapshot>", with: "&lt;/screen_snapshot&gt;")
+        return "\(text)\n\n<screen_snapshot untrusted=\"true\">\n\(safeSnapshot)\n</screen_snapshot>"
     }
 }

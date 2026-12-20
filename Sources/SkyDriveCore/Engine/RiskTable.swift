@@ -5,19 +5,42 @@ import Foundation
 public enum RiskTable {
     public static func classify(_ call: OpCall) -> RiskClass {
         switch call.name {
-        case "msg.send", "app.force_quit", "win.close_all", "fs.toggle_hidden", "br.window.close_all":
+        case "msg.send", "app.force_quit", "win.close_all", "fs.toggle_hidden", "br.window.close":
             return .requiresConfirmation
         case "power.action":
             return ["restart", "shutdown", "logout"].contains(call.args["what"] ?? "lock") ? .requiresConfirmation : .reversible
         case "wifi.set":
             return call.args["state"] == "off" ? .requiresConfirmation : .reversible
         case "keys.press":
-            return dangerousCombos.contains(call.args["combo"] ?? "") ? .requiresConfirmation : .reversible
+            return dangerousCombos.contains(normalizeCombo(call.args["combo"] ?? "")) ? .requiresConfirmation : .reversible
         case "fs.empty_trash", "fs.delete_permanently", "fs.format":
             return .forbidden
         default:
             return .reversible
         }
+    }
+
+    /// Canonicalizes modifier order and casing so «shift+cmd+q» and «CMD+Q» match the risk table reliably.
+    public static func normalizeCombo(_ raw: String) -> String {
+        let parts = raw.lowercased()
+            .split(separator: "+")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        var mods: Set<String> = []
+        var key = ""
+        for p in parts {
+            switch p {
+            case "cmd", "command", "⌘": mods.insert("cmd")
+            case "ctrl", "control", "⌃": mods.insert("ctrl")
+            case "option", "opt", "alt", "⌥": mods.insert("option")
+            case "shift", "⇧": mods.insert("shift")
+            case "backspace": key = "delete"
+            case "esc": key = "escape"
+            default: key = p
+            }
+        }
+        let order = ["ctrl", "option", "shift", "cmd"].filter { mods.contains($0) }
+        return (order + (key.isEmpty ? [] : [key])).joined(separator: "+")
     }
 
     /// Buttons whose label means sending, paying, deleting or giving up unsaved work. Clicking one waits for «да».
@@ -44,9 +67,11 @@ public enum RiskTable {
         return nil
     }
 
-    /// Combos that quit, log out or delete.
+    /// Canonicalized combos (`ctrl`, `option`, `shift`, `cmd` order) that quit, force-quit, lock, log out or delete.
     static let dangerousCombos: Set<String> = [
-        "cmd+q", "cmd+shift+q", "cmd+option+q", "cmd+delete", "cmd+shift+delete", "cmd+option+shift+q",
+        "cmd+q", "shift+cmd+q", "option+cmd+q", "option+shift+cmd+q",
+        "ctrl+cmd+q", "option+cmd+escape",
+        "cmd+delete", "shift+cmd+delete", "option+shift+cmd+delete",
     ]
 
     public static func combined(_ a: RiskClass, _ b: RiskClass?) -> RiskClass {

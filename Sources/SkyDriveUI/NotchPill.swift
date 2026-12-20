@@ -1,111 +1,224 @@
 import AppKit
-import SwiftUI
+import QuartzCore
 import SkyDriveCore
+import SwiftUI
 
-/// Where things sit under the notch (or at the top centre of a display without one).
-@MainActor
-public enum NotchLayout {
-    static let pillSize = NSSize(width: 404, height: 48)
-    static let gap: CGFloat = 8
-    static var pillVisible = false
+/// Whether the notch island rests as a small capsule at the top of the screen or appears only on hotkey.
+public enum PillIdleMode: String, CaseIterable, Identifiable, Sendable {
+    case compact
+    case onDemand
 
-    static var screen: NSScreen? {
-        NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main ?? NSScreen.screens.first
+    public var id: String { rawValue }
+    public static let defaultsKey = "skydrive.pillIdleMode"
+    public static var stored: PillIdleMode {
+        get { PillIdleMode(rawValue: UserDefaults.standard.string(forKey: defaultsKey) ?? "") ?? .compact }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: defaultsKey) }
     }
-
-    /// The first free line under the menu bar.
-    static var belowBarTop: CGFloat {
-        guard let s = screen else { return 0 }
-        return min(s.visibleFrame.maxY, s.frame.maxY - max(s.safeAreaInsets.top, 0))
+    public var title: String {
+        switch self {
+        case .compact: return "Компактный"
+        case .onDemand: return "По клавише"
+        }
     }
-
-    static func pillOrigin() -> NSPoint {
-        guard let s = screen else { return .zero }
-        return NSPoint(x: s.frame.midX - pillSize.width / 2, y: belowBarTop - gap - pillSize.height)
-    }
-
-    /// Top edge of the cards: under the pill while it is there.
-    static var cardTop: CGFloat { belowBarTop - gap - (pillVisible ? pillSize.height + gap : 0) }
 }
 
-/// The glass oval under the notch: a microphone and a text field, nothing else. The text field has no placeholder;
-/// what is being said appears in it live. Return runs, Esc closes.
+/// Geometry for the notch island and cards directly beneath it.
+@MainActor
+public enum NotchLayout {
+    static let compactSize = NSSize(width: 76, height: 26)
+    static let compactHoverSize = NSSize(width: 92, height: 28)
+    static let pillSize = NSSize(width: 420, height: 48)
+    static let gap: CGFloat = 8
+    static let compactGap: CGFloat = 6
+
+    /// Currently occupied top bar offset (compact or expanded) so cards slide cleanly underneath.
+    static var occupiedHeight: CGFloat = 0
+    static var pillExpanded = false
+    static var pillVisible: Bool { occupiedHeight > 0 }
+    static var activeScreenOverride: NSScreen?
+
+    static var screen: NSScreen? {
+        if let s = activeScreenOverride, NSScreen.screens.contains(s) { return s }
+        return NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main ?? NSScreen.screens.first
+    }
+
+    static var pointerScreen: NSScreen? {
+        let mouse = NSEvent.mouseLocation
+        return NSScreen.screens.first { $0.frame.contains(mouse) } ?? screen
+    }
+
+    /// The first free line under the menu bar / notch.
+    static func belowBarTop(on s: NSScreen) -> CGFloat {
+        min(s.visibleFrame.maxY, s.frame.maxY - max(s.safeAreaInsets.top, 0))
+    }
+
+    static var belowBarTop: CGFloat {
+        guard let s = screen else { return 0 }
+        return belowBarTop(on: s)
+    }
+
+    static func origin(for size: NSSize, gap: CGFloat, on s: NSScreen? = nil) -> NSPoint {
+        guard let s = s ?? screen else { return .zero }
+        return NSPoint(x: round(s.frame.midX - size.width / 2), y: round(belowBarTop(on: s) - gap - size.height))
+    }
+
+    static func pillOrigin() -> NSPoint { origin(for: pillSize, gap: gap) }
+
+    /// Top edge of the cards: directly under the island (whether compact or expanded).
+    static var cardTop: CGFloat {
+        let offset = occupiedHeight > 0 ? occupiedHeight + gap : 0
+        return belowBarTop - gap - offset
+    }
+
+    static var shouldHideCompactForFullscreen: Bool {
+        !NSMenu.menuBarVisible()
+    }
+}
+
+@MainActor
+final class PillState: ObservableObject {
+    @Published var isExpanded = false
+    @Published var focusTrigger = 0
+    @Published var hoverMic = false
+    @Published var hoverTrailing = false
+    @Published var hoverCompact = false
+}
+
+/// Morphing Liquid Glass island under the notch: rests as a compact 76×26 capsule (optional),
+/// smoothly expands to 420×48 on click or hotkey without recreating its view hierarchy.
 @MainActor
 public final class NotchPill {
     public var onLayoutChange: (@MainActor () -> Void)?
     public var onToggleMic: (@MainActor () -> Void)?
+    public var onExpandFromIdle: (@MainActor () -> Void)?
     public var onClosed: (@MainActor () -> Void)?
-    public private(set) var isVisible = false
+    public var isVisible: Bool { state.isExpanded }
 
     private let viewModel: SkyDriveViewModel
+    private let state = PillState()
     private var panel: PillWindow?
     private var glassHolder: NSView?
     private var hideWork: DispatchWorkItem?
     private var hadWork = false
     private var presentationID = 0
+    private var hoveringCompact = false
 
     private final class PillWindow: NSPanel {
         var onEscape: (() -> Void)?
-        override var canBecomeKey: Bool { true }
+        var allowKey = false
+        override var canBecomeKey: Bool { allowKey }
         override var canBecomeMain: Bool { false }
         override func cancelOperation(_ sender: Any?) { onEscape?() }
     }
 
     public init(viewModel: SkyDriveViewModel) { self.viewModel = viewModel }
 
-    // MARK: show / hide
+    // MARK: idle / show / hide
 
     public func toggle() { isVisible ? hide() : show() }
 
+    public func showIdleIfNeeded() {
+        guard !state.isExpanded else { return }
+        if PillIdleMode.stored == .compact && !NotchLayout.shouldHideCompactForFullscreen {
+            presentCompact(animated: false)
+        } else {
+            dismissCompletely(animated: false)
+        }
+    }
+
+    public func applyIdleMode() {
+        if state.isExpanded {
+            reposition()
+            return
+        }
+        if PillIdleMode.stored == .compact && !NotchLayout.shouldHideCompactForFullscreen {
+            presentCompact(animated: true)
+        } else {
+            dismissCompletely(animated: true)
+        }
+    }
+
     public func reposition() {
-        guard isVisible else { return }
-        panel?.setFrameOrigin(NotchLayout.pillOrigin())
+        guard let p = panel, p.isVisible else { return }
+        if state.isExpanded {
+            p.setFrame(NSRect(origin: NotchLayout.origin(for: NotchLayout.pillSize, gap: NotchLayout.gap), size: NotchLayout.pillSize), display: true)
+        } else if PillIdleMode.stored == .compact && !NotchLayout.shouldHideCompactForFullscreen {
+            let sz = hoveringCompact ? NotchLayout.compactHoverSize : NotchLayout.compactSize
+            p.setFrame(NSRect(origin: NotchLayout.origin(for: sz, gap: NotchLayout.compactGap), size: sz), display: true)
+        } else {
+            dismissCompletely(animated: false)
+        }
     }
 
     public func show() {
         presentationID += 1
         hideWork?.cancel(); hideWork = nil
         hadWork = false
-        let p = panel ?? makePanel()
-        panel = p
-        rebuildContent(in: p)
-        p.setFrame(NSRect(origin: NotchLayout.pillOrigin(), size: NotchLayout.pillSize), display: false)
-        let wasVisible = isVisible
-        isVisible = true
-        NotchLayout.pillVisible = true
+        NotchLayout.activeScreenOverride = NotchLayout.pointerScreen
+
+        let p = ensurePanel()
+        let wasAlreadyOnScreen = p.isVisible
+        let wasExpanded = state.isExpanded
+
+        state.isExpanded = true
+        state.focusTrigger += 1
+        p.allowKey = true
+        NotchLayout.pillExpanded = true
+        NotchLayout.occupiedHeight = NotchLayout.pillSize.height
         onLayoutChange?()
-        p.makeKeyAndOrderFront(nil)
-        if !wasVisible { animateIn(p) } else { p.alphaValue = 1 }
+
+        let targetFrame = NSRect(origin: NotchLayout.origin(for: NotchLayout.pillSize, gap: NotchLayout.gap), size: NotchLayout.pillSize)
+        updateGlassAppearance(phase: viewModel.agentPhase, listening: viewModel.isListening)
+
+        if !wasAlreadyOnScreen {
+            // Start slightly smaller & closer to the notch so the expansion springs smoothly from top-center.
+            let startSize = NSSize(width: NotchLayout.pillSize.width * 0.86, height: NotchLayout.pillSize.height * 0.84)
+            let startOrigin = NotchLayout.origin(for: startSize, gap: max(0, NotchLayout.gap - 6))
+            p.setFrame(NSRect(origin: startOrigin, size: startSize), display: false)
+            p.alphaValue = 0
+            p.makeKeyAndOrderFront(nil)
+            animateFrame(p, to: targetFrame, cornerRadius: NotchLayout.pillSize.height / 2, alpha: 1, duration: 0.28)
+        } else if !wasExpanded {
+            p.makeKeyAndOrderFront(nil)
+            animateFrame(p, to: targetFrame, cornerRadius: NotchLayout.pillSize.height / 2, alpha: 1, duration: 0.28)
+        } else {
+            p.setFrame(targetFrame, display: true)
+            p.alphaValue = 1
+            p.makeKeyAndOrderFront(nil)
+        }
     }
 
     public func hide() {
         hideWork?.cancel(); hideWork = nil
-        guard isVisible, let p = panel else { return }
-        isVisible = false
-        let id = presentationID
+        guard state.isExpanded, let p = panel else { return }
+        state.isExpanded = false
+        hoveringCompact = false
+        p.allowKey = false
+        p.resignKey()
+        NotchLayout.pillExpanded = false
         onClosed?()
-        NotchLayout.pillVisible = false
-        onLayoutChange?()
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.18
-            p.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, !self.isVisible, self.presentationID == id else { return }
-                p.orderOut(nil)
+
+        if PillIdleMode.stored == .compact && !NotchLayout.shouldHideCompactForFullscreen {
+            NotchLayout.activeScreenOverride = nil
+            NotchLayout.occupiedHeight = NotchLayout.compactSize.height
+            onLayoutChange?()
+            updateGlassAppearance(phase: .idle, listening: false)
+            let target = NSRect(origin: NotchLayout.origin(for: NotchLayout.compactSize, gap: NotchLayout.compactGap), size: NotchLayout.compactSize)
+            let id = presentationID
+            animateFrame(p, to: target, cornerRadius: NotchLayout.compactSize.height / 2, alpha: 0.84, duration: 0.24) { [weak self] in
+                guard let self, !self.state.isExpanded, self.presentationID == id else { return }
                 self.viewModel.inputText = ""
             }
-        })
-        if let layer = p.contentView?.layer {
-            let a = CABasicAnimation(keyPath: "transform.scale")
-            a.fromValue = 1; a.toValue = 0.9; a.duration = 0.18
-            layer.add(a, forKey: "out")
+        } else {
+            NotchLayout.activeScreenOverride = nil
+            dismissCompletely(animated: true, clearInput: true)
         }
     }
 
-    /// A run began or ended: after one that ended, the oval folds away by itself.
+    /// A run began or ended: after one that ended, the oval folds back to compact (or hides).
     public func phaseChanged(_ phase: AgentPhase) {
-        guard isVisible else { return }
+        updateGlassAppearance(phase: phase, listening: viewModel.isListening)
+        guard state.isExpanded else { return }
         switch phase {
         case .thinking, .acting, .awaitingConfirmation:
             hadWork = true
@@ -123,83 +236,202 @@ public final class NotchPill {
                 }
             }
             hideWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: work)
         }
     }
 
-    // MARK: building
+    // MARK: compact helpers
 
-    private func makePanel() -> PillWindow {
-        let p = PillWindow(contentRect: NSRect(origin: .zero, size: NotchLayout.pillSize), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    private func presentCompact(animated: Bool) {
+        NotchLayout.activeScreenOverride = nil
+        let p = ensurePanel()
+        p.allowKey = false
+        state.isExpanded = false
+        NotchLayout.pillExpanded = false
+        let sz = hoveringCompact ? NotchLayout.compactHoverSize : NotchLayout.compactSize
+        NotchLayout.occupiedHeight = sz.height
+        onLayoutChange?()
+
+        let frame = NSRect(origin: NotchLayout.origin(for: sz, gap: NotchLayout.compactGap), size: sz)
+        let alpha: CGFloat = hoveringCompact ? 1.0 : 0.84
+        updateGlassAppearance(phase: viewModel.agentPhase, listening: false)
+
+        if !p.isVisible {
+            p.setFrame(frame, display: false)
+            setCornerRadius(sz.height / 2)
+            p.alphaValue = animated ? 0 : alpha
+            p.orderFrontRegardless()
+            if animated {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.22
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                    p.animator().alphaValue = alpha
+                }
+            }
+        } else if animated {
+            animateFrame(p, to: frame, cornerRadius: sz.height / 2, alpha: alpha, duration: 0.22)
+        } else {
+            p.setFrame(frame, display: true)
+            setCornerRadius(sz.height / 2)
+            p.alphaValue = alpha
+        }
+    }
+
+    private func dismissCompletely(animated: Bool, clearInput: Bool = false) {
+        NotchLayout.pillExpanded = false
+        NotchLayout.occupiedHeight = 0
+        onLayoutChange?()
+        guard let p = panel, p.isVisible else {
+            if clearInput { viewModel.inputText = "" }
+            return
+        }
+        let id = presentationID
+        if !animated {
+            p.orderOut(nil)
+            if clearInput { viewModel.inputText = "" }
+            return
+        }
+        let endSize = NSSize(width: p.frame.width * 0.94, height: p.frame.height * 0.92)
+        let endFrame = NSRect(origin: NotchLayout.origin(for: endSize, gap: max(0, NotchLayout.gap - 5)), size: endSize)
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            p.animator().alphaValue = 0
+            p.animator().setFrame(endFrame, display: true)
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.state.isExpanded, self.presentationID == id else { return }
+                p.orderOut(nil)
+                if clearInput { self.viewModel.inputText = "" }
+            }
+        })
+    }
+
+    private func setCompactHover(_ hovering: Bool) {
+        guard !state.isExpanded, hoveringCompact != hovering else { return }
+        hoveringCompact = hovering
+        presentCompact(animated: true)
+    }
+
+    // MARK: panel & glass building (created once)
+
+    private func ensurePanel() -> PillWindow {
+        if let panel { return panel }
+        let initialSize = PillIdleMode.stored == .compact ? NotchLayout.compactSize : NotchLayout.pillSize
+        let p = PillWindow(contentRect: NSRect(origin: .zero, size: initialSize),
+                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
-        p.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 2)
+        p.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 2)
         p.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         p.isReleasedWhenClosed = false
         p.hidesOnDeactivate = false
         p.sharingType = .none
         p.onEscape = { [weak self] in self?.hide() }
-        return p
-    }
 
-    /// A fresh SwiftUI tree on every show: the field takes focus the moment it appears.
-    private func rebuildContent(in p: PillWindow) {
-        let size = NotchLayout.pillSize
-        let host = NSHostingView(rootView: PillView(viewModel: viewModel, onMic: { [weak self] in self?.onToggleMic?() }, onClose: { [weak self] in self?.hide() }))
-        host.frame = NSRect(origin: .zero, size: size)
+        let root = PillView(
+            viewModel: viewModel,
+            state: state,
+            onMic: { [weak self] in self?.onToggleMic?() },
+            onClose: { [weak self] in self?.hide() },
+            onExpand: { [weak self] in
+                if let cb = self?.onExpandFromIdle { cb() } else { self?.show() }
+            },
+            onCompactHover: { [weak self] hovering in self?.setCompactHover(hovering) }
+        )
+        let host = NSHostingView(rootView: root)
+        host.frame = NSRect(origin: .zero, size: initialSize)
         host.autoresizingMask = [.width, .height]
+
         let content: NSView
         if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView(frame: NSRect(origin: .zero, size: size))
-            glass.cornerRadius = size.height / 2
+            let glass = NSGlassEffectView(frame: NSRect(origin: .zero, size: initialSize))
+            glass.style = .regular
+            glass.cornerRadius = initialSize.height / 2
+            if #available(macOS 27.0, *) { glass.effectIsInteractive = true }
             glass.contentView = host
             content = glass
         } else {
-            let fx = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+            let fx = NSVisualEffectView(frame: NSRect(origin: .zero, size: initialSize))
             fx.material = .hudWindow
             fx.blendingMode = .behindWindow
             fx.state = .active
             fx.wantsLayer = true
-            fx.layer?.cornerRadius = size.height / 2
+            fx.layer?.cornerRadius = initialSize.height / 2
+            fx.layer?.cornerCurve = .continuous
             fx.layer?.masksToBounds = true
+            fx.layer?.borderWidth = 0.5
+            fx.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
             fx.addSubview(host)
             content = fx
         }
         p.contentView = content
         glassHolder = content
+        panel = p
+        return p
     }
 
-    private func animateIn(_ p: NSPanel) {
-        p.alphaValue = 0
-        NSAnimationContext.runAnimationGroup { $0.duration = 0.16; p.animator().alphaValue = 1 }
-        guard let layer = p.contentView?.layer else { return }
-        let scale = CASpringAnimation(keyPath: "transform.scale")
-        scale.fromValue = 0.72; scale.toValue = 1
-        scale.damping = 15; scale.stiffness = 260; scale.mass = 0.9
-        scale.duration = scale.settlingDuration
-        let slide = CASpringAnimation(keyPath: "transform.translation.y")
-        slide.fromValue = 14; slide.toValue = 0
-        slide.damping = 16; slide.stiffness = 260; slide.mass = 0.9
-        slide.duration = slide.settlingDuration
-        let g = CAAnimationGroup()
-        g.animations = [scale, slide]
-        g.duration = max(scale.duration, slide.duration)
-        layer.add(g, forKey: "in")
+    private func setCornerRadius(_ radius: CGFloat) {
+        if #available(macOS 26.0, *), let glass = glassHolder as? NSGlassEffectView {
+            glass.cornerRadius = radius
+        } else {
+            glassHolder?.layer?.cornerRadius = radius
+        }
+    }
+
+    private func updateGlassAppearance(phase: AgentPhase, listening: Bool) {
+        guard #available(macOS 26.0, *), let glass = glassHolder as? NSGlassEffectView else { return }
+        let dark = (panel?.effectiveAppearance ?? NSApp.effectiveAppearance).bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if listening || phase == .listening {
+            glass.tintColor = dark
+                ? NSColor(srgbRed: 0.25, green: 0.56, blue: 1.0, alpha: 0.18)
+                : NSColor.systemBlue.withAlphaComponent(0.10)
+        } else if phase == .awaitingConfirmation {
+            glass.tintColor = NSColor.systemOrange.withAlphaComponent(dark ? 0.16 : 0.10)
+        } else {
+            glass.tintColor = nil
+        }
+    }
+
+    private func animateFrame(_ p: NSPanel, to frame: NSRect, cornerRadius: CGFloat, alpha: CGFloat, duration: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
+        setCornerRadius(cornerRadius)
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = duration
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            p.animator().setFrame(frame, display: true)
+            p.animator().alphaValue = alpha
+        }, completionHandler: {
+            if let completion { MainActor.assumeIsolated { completion() } }
+        })
     }
 }
 
-// MARK: - content
+// MARK: - SwiftUI content
 
 struct PillView: View {
     @ObservedObject var viewModel: SkyDriveViewModel
+    @ObservedObject var state: PillState
     let onMic: () -> Void
     let onClose: () -> Void
+    let onExpand: () -> Void
+    let onCompactHover: (Bool) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var focused: Bool
 
-    private var busy: Bool { viewModel.agentPhase == .thinking || viewModel.agentPhase == .acting || viewModel.agentPhase == .awaitingConfirmation || viewModel.uiState == .running }
+    private var busy: Bool {
+        viewModel.agentPhase == .thinking || viewModel.agentPhase == .acting
+            || viewModel.agentPhase == .awaitingConfirmation || viewModel.uiState == .running
+    }
 
-    private var editable: Bool { !busy && !(viewModel.isListening && !viewModel.interimTranscript.isEmpty) }
+    private var editable: Bool {
+        !busy && !(viewModel.isListening && !viewModel.interimTranscript.isEmpty)
+    }
+
+    private var canSubmit: Bool {
+        !busy && !viewModel.isListening && !viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     private var text: Binding<String> {
         Binding(
@@ -209,58 +441,223 @@ struct PillView: View {
     }
 
     var body: some View {
+        Group {
+            if state.isExpanded {
+                expandedBody
+            } else {
+                compactBody
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// Resting notch capsule (76×26): zero timers, zero continuous animations, ~0% CPU.
+    private var compactBody: some View {
+        Button(action: onExpand) {
+            HStack(spacing: 8) {
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(state.hoverCompact ? Color.primary : Color.secondary)
+                Circle()
+                    .fill(compactDotColor)
+                    .frame(width: 5, height: 5)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { h in
+            state.hoverCompact = h
+            onCompactHover(h)
+        }
+    }
+
+    private var compactDotColor: Color {
+        if viewModel.uiState == .error { return Color(nsColor: .systemOrange) }
+        if busy { return Color.accentColor }
+        return Color.primary.opacity(state.hoverCompact ? 0.55 : 0.28)
+    }
+
+    /// Expanded glass oval (420×48): concentric 32×32 circular controls (R=16 inside R=24, horizontal padding 8).
+    private var expandedBody: some View {
         HStack(spacing: 10) {
-            Button(action: onMic) { leading }
-                .buttonStyle(.plain)
-                .frame(width: 32, height: 32)
-                .contentShape(Rectangle())
+            Button(action: onMic) {
+                ZStack {
+                    Circle()
+                        .fill(leadingBadgeFill)
+                        .frame(width: 32, height: 32)
+                    leadingIcon
+                }
+            }
+            .buttonStyle(.plain)
+            .frame(width: 32, height: 32)
+            .contentShape(Circle())
+            .onHover { state.hoverMic = $0 }
+
             if editable {
                 TextField("", text: text)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 16, weight: .regular))
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(.primary)
                     .focused($focused)
                     .onSubmit { viewModel.executeCurrentInput() }
                     .onExitCommand(perform: onClose)
             } else {
-                // While it listens or works, the words are shown, not edited (the live text has no selection to flicker).
                 Text(text.wrappedValue)
-                    .font(.system(size: 16, weight: .regular))
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.head)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+
             if busy {
                 Button(action: { viewModel.stopExecution() }) {
-                    Image(systemName: "stop.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                    ZStack {
+                        Circle()
+                            .fill(Color.red.opacity(state.hoverTrailing ? 0.24 : 0.14))
+                            .frame(width: 28, height: 28)
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(colorScheme == .dark ? Color(red: 1.0, green: 0.27, blue: 0.23) : Color(red: 1.0, green: 0.23, blue: 0.19))
+                    }
                 }
                 .buttonStyle(.plain)
-                .frame(width: 26, height: 26)
-                .contentShape(Rectangle())
-                .transition(.opacity)
+                .frame(width: 32, height: 32)
+                .contentShape(Circle())
+                .onHover { state.hoverTrailing = $0 }
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
+            } else if canSubmit {
+                Button(action: { viewModel.executeCurrentInput() }) {
+                    ZStack {
+                        Circle()
+                            .fill(Color.accentColor.opacity(state.hoverTrailing ? 1.0 : 0.92))
+                            .frame(width: 28, height: 28)
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .buttonStyle(.plain)
+                .frame(width: 32, height: 32)
+                .contentShape(Circle())
+                .onHover { state.hoverTrailing = $0 }
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
             }
         }
-        .padding(.horizontal, 14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 8)
         .animation(.easeOut(duration: 0.15), value: busy)
-        .onChange(of: editable) { _, now in if now { focused = true } }
-        .onAppear {
+        .animation(.easeOut(duration: 0.15), value: canSubmit)
+        .animation(.easeOut(duration: 0.12), value: state.hoverMic)
+        .onChange(of: editable) { _, now in if now && state.isExpanded { focused = true } }
+        .onChange(of: state.focusTrigger) { _, _ in
             focused = true
             DispatchQueue.main.async { focused = true }
         }
+        .onAppear {
+            if state.isExpanded {
+                focused = true
+                DispatchQueue.main.async { focused = true }
+            }
+        }
     }
 
-    @ViewBuilder private var leading: some View {
-        if busy || viewModel.isStartingVoice {
-            ProgressView().controlSize(.small).frame(width: 20, height: 20)
+    private var listeningTint: Color {
+        colorScheme == .dark
+            ? Color(red: 0.35, green: 0.78, blue: 1.0) // high contrast cyan-blue on dark glass
+            : Color(red: 0.0, green: 0.40, blue: 0.84)
+    }
+
+    private var amberTint: Color {
+        colorScheme == .dark
+            ? Color(red: 1.0, green: 0.62, blue: 0.04)
+            : Color(red: 0.90, green: 0.50, blue: 0.0)
+    }
+
+    private var leadingBadgeFill: Color {
+        if viewModel.agentPhase == .awaitingConfirmation {
+            return amberTint.opacity(colorScheme == .dark ? 0.22 : 0.14)
+        }
+        if viewModel.isListening {
+            return listeningTint.opacity(colorScheme == .dark ? 0.22 : 0.14)
+        }
+        if viewModel.agentPhase == .thinking || viewModel.agentPhase == .acting || viewModel.isStartingVoice {
+            return listeningTint.opacity(colorScheme == .dark ? 0.18 : 0.12)
+        }
+        return Color.primary.opacity(state.hoverMic ? 0.11 : 0.06)
+    }
+
+    @ViewBuilder private var leadingIcon: some View {
+        if viewModel.agentPhase == .awaitingConfirmation {
+            Image(systemName: "hand.raised.fill")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(amberTint)
+        } else if viewModel.agentPhase == .thinking {
+            Image(systemName: "sparkle")
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundStyle(listeningTint)
+                .symbolEffect(.pulse.byLayer, isActive: true)
+        } else if viewModel.agentPhase == .acting || viewModel.uiState == .running {
+            Image(systemName: "cursorarrow.motionlines")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(listeningTint)
+                .symbolEffect(.pulse, isActive: true)
+        } else if viewModel.isStartingVoice {
+            SpinningRing(color: NSColor(listeningTint))
+                .frame(width: 15, height: 15)
         } else if viewModel.isListening {
             Image(systemName: "waveform")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(listeningTint)
                 .symbolEffect(.variableColor.iterative.reversing, isActive: true)
         } else {
             Image(systemName: "mic.fill")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(state.hoverMic ? Color.primary : Color.primary.opacity(0.75))
+        }
+    }
+}
+
+/// Core Animation spinning ring (runs in render server, zero main-thread CPU, no @State macro needed on CLT).
+private struct SpinningRing: NSViewRepresentable {
+    let color: NSColor
+
+    func makeNSView(context: Context) -> RingView {
+        RingView(color: color)
+    }
+
+    func updateNSView(_ nsView: RingView, context: Context) {
+        nsView.strokeColor = color
+    }
+
+    final class RingView: NSView {
+        private let arc = CAShapeLayer()
+        var strokeColor: NSColor { didSet { arc.strokeColor = strokeColor.cgColor } }
+
+        init(color: NSColor) {
+            self.strokeColor = color
+            super.init(frame: NSRect(x: 0, y: 0, width: 15, height: 15))
+            wantsLayer = true
+            arc.fillColor = nil
+            arc.strokeColor = color.cgColor
+            arc.lineWidth = 2
+            arc.lineCap = .round
+            arc.strokeStart = 0.08
+            arc.strokeEnd = 0.72
+            layer?.addSublayer(arc)
+        }
+
+        @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+        override func layout() {
+            super.layout()
+            arc.frame = bounds
+            arc.path = CGPath(ellipseIn: bounds.insetBy(dx: 1.5, dy: 1.5), transform: nil)
+            if arc.animation(forKey: "spin") == nil {
+                let r = CABasicAnimation(keyPath: "transform.rotation.z")
+                r.fromValue = 0; r.toValue = -2 * Double.pi; r.duration = 0.85; r.repeatCount = .infinity
+                arc.add(r, forKey: "spin")
+            }
         }
     }
 }

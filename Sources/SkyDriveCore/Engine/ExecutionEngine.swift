@@ -115,6 +115,7 @@ public actor ExecutionEngine {
     public private(set) var activityGate: UserActivityGate?
     public private(set) var stepLog: StepLog?
     public private(set) var lastPlan: ExecutionPlan?
+    public var onModelSpeedChanged: (@Sendable (ModelSpeed) -> Void)?
 
     private var activeTask: Task<ExecutionOutcome, Never>?
     private var activeSession: TraceSession?
@@ -186,6 +187,8 @@ public actor ExecutionEngine {
     }
 
     public func setOptions(_ options: RunOptions) { runOptions = options }
+
+    public func setModeHandler(_ handler: (@Sendable (ModelSpeed) -> Void)?) { onModelSpeedChanged = handler }
 
     /// Instant stop: no new step starts after this returns, the running one is cancelled.
     public func stop() {
@@ -501,9 +504,18 @@ public actor ExecutionEngine {
         guard let stepLog else { return }
         let (op, args) = Self.describe(step.action)
         await stepLog.record(StepRecord(
-            session: session.id.uuidString, phrase: session.inputText, route: session.routeName,
-            tier: step.action.tier.rawValue, step: step.description, op: op, args: StepRecord.sanitized(args),
-            risk: riskPolicy.classify(step.action).rawValue, result: result, summary: String(Secrets.redact(summary).prefix(200)), ms: ms, dryRun: dryRun))
+            session: session.id.uuidString,
+            phrase: StepRecord.safeText(session.inputText, op: op),
+            route: session.routeName,
+            tier: step.action.tier.rawValue,
+            step: StepRecord.safeText(step.description, op: op),
+            op: op,
+            args: StepRecord.sanitized(args),
+            risk: riskPolicy.classify(step.action).rawValue,
+            result: result,
+            summary: StepRecord.safeText(summary, op: op),
+            ms: ms,
+            dryRun: dryRun))
     }
 
     static func describe(_ a: StepAction) -> (String, [String: String]) {
@@ -546,9 +558,10 @@ public actor ExecutionEngine {
         events?.emit(.confirmation(request))
         let ok = await provider.confirm(request)
         session.mark(.confirmationResult, detail: ok ? "yes" : "no")
-        await stepLog?.record(StepRecord(session: session.id.uuidString, phrase: session.inputText, route: session.routeName, tier: 0,
-                                         step: request.oneLine, op: "confirm", args: [:], risk: "requires_confirmation",
-                                         result: ok ? "yes" : "no", summary: request.oneLine, ms: 0))
+        let safeConfirm = StepRecord.safeText(request.oneLine, op: session.routeName)
+        await stepLog?.record(StepRecord(session: session.id.uuidString, phrase: StepRecord.safeText(session.inputText, op: session.routeName), route: session.routeName, tier: 0,
+                                         step: safeConfirm, op: "confirm", args: [:], risk: "requires_confirmation",
+                                         result: ok ? "yes" : "no", summary: safeConfirm, ms: 0))
         events?.emit(.phase(.acting))
         return ok && !stopRequested
     }
@@ -719,9 +732,11 @@ public actor ExecutionEngine {
             return HandActionResult(tier: .urlAndWorkspace, summary: text, reply: text)
         case "agent.mode":
             ctx.markFirst()
-            let mode = call.args["mode"] ?? "fast"
-            UserDefaults.standard.set(mode, forKey: "skydrive.modelMode")
-            return HandActionResult(tier: .urlAndWorkspace, summary: mode == "accurate" ? "Режим: точный" : "Режим: быстрый", reply: mode == "accurate" ? "Режим: точный" : "Режим: быстрый")
+            let rawMode = call.args["mode"] ?? "fast"
+            let speed: ModelSpeed = rawMode == "accurate" ? .accurate : .fast
+            UserDefaults.standard.set(speed.rawValue, forKey: "skydrive.modelMode")
+            onModelSpeedChanged?(speed)
+            return HandActionResult(tier: .urlAndWorkspace, summary: speed == .accurate ? "Режим: точный" : "Режим: быстрый", reply: speed == .accurate ? "Режим: точный" : "Режим: быстрый")
         case "agent.repeat":
             ctx.markFirst()
             guard let prev = repeatablePlan else { throw HandError.actionFailed("Повторять нечего") }

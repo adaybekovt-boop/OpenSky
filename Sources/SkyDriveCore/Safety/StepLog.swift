@@ -23,15 +23,22 @@ public struct StepRecord: Codable, Sendable, Equatable {
         self.op = op; self.args = args; self.risk = risk; self.result = result; self.summary = summary; self.ms = ms; self.dryRun = dryRun
     }
 
-    static let contentKeys: Set<String> = ["text", "body", "content", "message", "password"]
+    static let contentKeys: Set<String> = ["text", "body", "content", "message", "password", "subject", "token", "secret", "api_key"]
+    static let contentOps: Set<String> = ["msg.send", "msg.compose", "mail.compose", "keys.type", "clip.set", "notes.new"]
 
     /// Arguments as they may be written down.
     public static func sanitized(_ args: [String: String]) -> [String: String] {
         var out: [String: String] = [:]
         for (k, v) in args {
-            out[k] = contentKeys.contains(k) ? "‹\(v.count) симв.›" : String(Secrets.redact(v).prefix(160))
+            out[k] = contentKeys.contains(k.lowercased()) ? "‹\(v.count) симв.›" : String(Secrets.redact(v).prefix(160))
         }
         return out
+    }
+
+    /// Removes message / typed payloads and redacts secrets from free-text fields before persisting to steps.jsonl.
+    public static func safeText(_ text: String, op: String) -> String {
+        if contentOps.contains(op) { return "‹\(op) · \(text.count) симв.›" }
+        return String(Secrets.redact(text).prefix(200))
     }
 }
 

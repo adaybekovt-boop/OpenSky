@@ -30,12 +30,12 @@ final class OverlayWindow: NSWindow {
             l.opacity = 0
             root.addSublayer(l)
         }
-        targetRing.strokeColor = AgentCursor.accent.withAlphaComponent(0.95).cgColor
-        targetRing.fillColor = AgentCursor.accent.withAlphaComponent(0.10).cgColor
+        targetRing.strokeColor = AgentCursor.accent.withAlphaComponent(0.85).cgColor
+        targetRing.fillColor = AgentCursor.accent.withAlphaComponent(0.06).cgColor
         targetRing.lineWidth = 1.5
         targetRing.shadowColor = AgentCursor.accent.cgColor
-        targetRing.shadowOpacity = 0.8
-        targetRing.shadowRadius = 8
+        targetRing.shadowOpacity = 0.35
+        targetRing.shadowRadius = 4
         targetRing.shadowOffset = .zero
         flash.fillColor = AgentCursor.accentSoft.withAlphaComponent(0.22).cgColor
         flash.strokeColor = NSColor.white.withAlphaComponent(0.9).cgColor
@@ -103,8 +103,11 @@ public final class OverlayController {
     public func dismissQuestion() { card.dismiss() }
     /// A short note under the notch (an error line, for instance).
     public func showNote(_ lines: [String], seconds: TimeInterval = 4) { card.showNote(lines, seconds: seconds) }
-    /// The oval under the notch appeared or went away: cards move with it.
-    public func layoutChanged() { card.reposition() }
+    /// The oval under the notch appeared or went away: cards move with it, and StopPanel avoids duplicating the oval's stop button.
+    public func layoutChanged() {
+        card.reposition()
+        syncStopPanelVisibility()
+    }
     public var isAskingQuestion: Bool { card.isShowingQuestion }
 
     private var windows: [CGDirectDisplayID: OverlayWindow] = [:]
@@ -143,10 +146,11 @@ public final class OverlayController {
             switch p {
             case .listening: break
             case .thinking:
-                show(); current?.cursor.setThinking(true); stopPanel.show()
+                show(); current?.cursor.setThinking(true); syncStopPanelVisibility()
             case .acting, .awaitingConfirmation:
-                show(); current?.cursor.setThinking(false); stopPanel.show()
+                show(); current?.cursor.setThinking(false); syncStopPanelVisibility()
             case .idle:
+                stopPanel.hide()
                 scheduleHide(after: 1.3)
             }
         case .stepStarted(_, _, let caption, let target):
@@ -363,15 +367,24 @@ public final class OverlayController {
     private var lastCaption: String?
     private var flipLeft = false
 
+    private func syncStopPanelVisibility() {
+        let active = phase == .thinking || phase == .acting || phase == .awaitingConfirmation
+        if active && !NotchLayout.pillExpanded {
+            stopPanel.show()
+        } else {
+            stopPanel.hide()
+        }
+    }
+
     private func setCaption(_ text: String?) {
         lastCaption = text
-        current?.cursor.setCaption(text, flipLeft: flipLeft)
+        current?.cursor.setCaption(text, flipLeft: flipLeft, scale: current?.backingScaleFactor)
     }
 
     private func flipCaption(_ flip: Bool) {
         guard flip != flipLeft else { return }
         flipLeft = flip
-        current?.cursor.setCaption(lastCaption, flipLeft: flip)
+        current?.cursor.setCaption(lastCaption, flipLeft: flip, scale: current?.backingScaleFactor)
     }
 }
 

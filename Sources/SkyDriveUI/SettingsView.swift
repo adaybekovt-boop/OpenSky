@@ -1,6 +1,6 @@
 import AppKit
-import SwiftUI
 import SkyDriveCore
+import SwiftUI
 
 public enum HotKeyPreset: String, CaseIterable, Identifiable, Sendable {
     case optionSpace, controlSpace, commandShiftSpace, optionShiftSpace
@@ -28,16 +28,51 @@ public enum HotKeyPreset: String, CaseIterable, Identifiable, Sendable {
         case .optionShiftSpace: return 2048 | 512
         }
     }
+    public var menuModifiers: NSEvent.ModifierFlags {
+        switch self {
+        case .optionSpace: return [.option]
+        case .controlSpace: return [.control]
+        case .commandShiftSpace: return [.command, .shift]
+        case .optionShiftSpace: return [.option, .shift]
+        }
+    }
 }
 
-/// The values behind the settings window. Every change is applied at once and kept in the user defaults; the key only goes to the Keychain.
+public enum SettingsTab: String, CaseIterable, Identifiable {
+    case general, model, permissions
+    public var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .general: return "Основные"
+        case .model: return "Модель"
+        case .permissions: return "Разрешения"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .general: return "slider.horizontal.3"
+        case .model: return "sparkles"
+        case .permissions: return "lock.shield"
+        }
+    }
+}
+
+/// The values behind the settings window. Every change is applied at once; the key only goes to the Keychain.
 @MainActor
 public final class SettingsModel: ObservableObject {
     public let viewModel: SkyDriveViewModel
     public var onHotkeyChanged: (@MainActor () -> Void)?
+    public var onPillModeChanged: (@MainActor () -> Void)?
 
+    @Published public var selectedTab: SettingsTab = .general
     @Published public var hotkey: HotKeyPreset { didSet { HotKeyPreset.stored = hotkey; onHotkeyChanged?() } }
-    @Published public var micWarm: MicWarmPolicy { didSet { UserDefaults.standard.set(micWarm.rawValue, forKey: "skydrive.micWarm") } }
+    @Published public var pillIdleMode: PillIdleMode { didSet { PillIdleMode.stored = pillIdleMode; onPillModeChanged?() } }
+    @Published public var micWarm: MicWarmPolicy {
+        didSet {
+            UserDefaults.standard.set(micWarm.rawValue, forKey: "skydrive.micWarm")
+            if !loading, micWarm != oldValue { viewModel.applyMicWarmPolicy(micWarm) }
+        }
+    }
     @Published public var cursorSpeed: CursorSpeed { didSet { CursorSpeed.stored = cursorSpeed } }
     @Published public var modelSpeed: ModelSpeed { didSet { saveModel() } }
     @Published public var kind: ProviderKind { didSet { if kind != oldValue { kindChanged() } } }
@@ -45,7 +80,14 @@ public final class SettingsModel: ObservableObject {
     @Published public var baseURL: String { didSet { saveModel() } }
     @Published public var keyDraft: String = ""
     @Published public private(set) var keySaved: Bool = false
-    @Published public var dryRun: Bool { didSet { if dryRun != oldValue { Task { await viewModel.runtime?.setDryRun(dryRun) } } } }
+    @Published public var dryRun: Bool {
+        didSet {
+            guard !loading, dryRun != oldValue else { return }
+            UserDefaults.standard.set(dryRun, forKey: "skydrive.dryRun")
+            let value = dryRun
+            Task { await viewModel.runtime?.setDryRun(value, persist: false) }
+        }
+    }
     @Published public private(set) var permissions: [(kind: PermissionKind, status: PermissionStatus)] = []
     @Published public private(set) var plansCount = 0
 
@@ -56,6 +98,7 @@ public final class SettingsModel: ObservableObject {
         self.viewModel = viewModel
         let m = ModelSettings.load()
         hotkey = HotKeyPreset.stored
+        pillIdleMode = PillIdleMode.stored
         micWarm = MicWarmPolicy.stored
         cursorSpeed = CursorSpeed.stored
         modelSpeed = m.speed
@@ -64,7 +107,7 @@ public final class SettingsModel: ObservableObject {
         baseURL = m.baseURL
         dryRun = UserDefaults.standard.bool(forKey: "skydrive.dryRun")
         loading = false
-        refresh()
+        refresh(includeKeychain: true)
     }
 
     // MARK: model
@@ -113,18 +156,21 @@ public final class SettingsModel: ObservableObject {
 
     // MARK: permissions and memory
 
-    public func refresh() {
-        keySaved = KeychainStore.load(account: current().keyAccount) != nil
-        permissions = [PermissionKind.microphone, .accessibility, .inputMonitoring, .screenRecording].map { ($0, PermissionCenter.shared.status($0)) }
+    public func refresh(includeKeychain: Bool = true) {
+        if includeKeychain {
+            keySaved = KeychainStore.load(account: current().keyAccount) != nil
+        }
+        permissions = [PermissionKind.microphone, .accessibility, .inputMonitoring, .screenRecording]
+            .map { ($0, PermissionCenter.shared.status($0)) }
         Task { plansCount = await viewModel.runtime?.memory?.count() ?? 0 }
     }
 
-    /// While the window is open, the permission list follows what is switched on in System Settings.
+    /// Watches permission toggles while the window is open without polling Keychain every tick.
     public func startWatching() {
         stopWatching()
-        refresh()
+        refresh(includeKeychain: true)
         timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+            MainActor.assumeIsolated { self?.refresh(includeKeychain: false) }
         }
     }
 
@@ -132,7 +178,7 @@ public final class SettingsModel: ObservableObject {
 
     public func open(_ kind: PermissionKind) {
         if kind == .microphone, PermissionCenter.shared.status(.microphone) == .notAsked {
-            Task { _ = await WarmMicrophone.requestPermission(); refresh() }
+            Task { _ = await WarmMicrophone.requestPermission(); refresh(includeKeychain: false) }
             return
         }
         PermissionCenter.shared.openSettings(kind)
@@ -149,37 +195,105 @@ public struct SettingsView: View {
     public init(model: SettingsModel) { self.model = model }
 
     public var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $model.selectedTab) {
+                ForEach(SettingsTab.allCases) { tab in
+                    Label(tab.title, systemImage: tab.symbol).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+            .padding(.bottom, 6)
+
+            Group {
+                switch model.selectedTab {
+                case .general: generalTab
+                case .model: modelTab
+                case .permissions: permissionsTab
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: 460, height: 390)
+        .onAppear { model.startWatching() }
+        .onDisappear { model.stopWatching() }
+    }
+
+    private var generalTab: some View {
         Form {
-            Section("Голос") {
+            Section {
                 Picker("Горячая клавиша", selection: $model.hotkey) {
                     ForEach(HotKeyPreset.allCases) { Text($0.title).tag($0) }
+                }
+                Picker("Островок", selection: $model.pillIdleMode) {
+                    ForEach(PillIdleMode.allCases) { Text($0.title).tag($0) }
                 }
                 Picker("Микрофон", selection: $model.micWarm) {
                     Text("Авто").tag(MicWarmPolicy.auto)
                     Text("Всегда готов").tag(MicWarmPolicy.always)
                 }
             }
-            Section("Модель") {
+            Section {
+                Picker("Курсор", selection: $model.cursorSpeed) {
+                    Text("Медленно").tag(CursorSpeed.slow)
+                    Text("Обычно").tag(CursorSpeed.normal)
+                    Text("Выкл").tag(CursorSpeed.off)
+                }
+                Toggle("Пробный запуск", isOn: $model.dryRun)
+                LabeledContent("Запомненные планы") {
+                    HStack(spacing: 10) {
+                        Text("\(model.plansCount)")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Button("Забыть", action: model.forgetPlans)
+                            .controlSize(.small)
+                            .disabled(model.plansCount == 0)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var modelTab: some View {
+        Form {
+            Section {
                 Picker("Провайдер", selection: $model.kind) {
                     Text("Anthropic").tag(ProviderKind.anthropic)
                     Text("OpenAI-совместимый").tag(ProviderKind.openAICompatible)
                 }
-                TextField("Модель", text: $model.modelName)
+                LabeledContent("Модель") {
+                    TextField("", text: $model.modelName)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 220)
+                }
                 if model.kind == .openAICompatible {
-                    TextField("Адрес", text: $model.baseURL)
+                    LabeledContent("Адрес") {
+                        TextField("", text: $model.baseURL)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 220)
+                    }
                 }
                 if model.keySaved {
                     LabeledContent("Ключ") {
-                        HStack {
+                        HStack(spacing: 10) {
                             Text("Сохранён").foregroundStyle(.secondary)
                             Button("Удалить", action: model.deleteKey)
+                                .controlSize(.small)
                         }
                     }
                 } else {
                     LabeledContent("Ключ") {
-                        HStack {
-                            SecureField("", text: $model.keyDraft, prompt: Text("sk-…")).frame(minWidth: 180)
-                            Button("Сохранить", action: model.saveKey).disabled(model.keyDraft.isEmpty)
+                        HStack(spacing: 8) {
+                            SecureField("", text: $model.keyDraft, prompt: Text("sk-…"))
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 152)
+                                .onSubmit { model.saveKey() }
+                            Button("Сохранить", action: model.saveKey)
+                                .controlSize(.small)
+                                .disabled(model.keyDraft.isEmpty)
                         }
                     }
                 }
@@ -188,35 +302,39 @@ public struct SettingsView: View {
                     Text("Точно").tag(ModelSpeed.accurate)
                 }
             }
-            Section("Агент") {
-                Picker("Курсор", selection: $model.cursorSpeed) {
-                    Text("Медленно").tag(CursorSpeed.slow)
-                    Text("Обычно").tag(CursorSpeed.normal)
-                    Text("Выкл").tag(CursorSpeed.off)
-                }
-                Toggle("Пробный запуск", isOn: $model.dryRun)
-                LabeledContent("Запомненные планы") {
-                    HStack {
-                        Text("\(model.plansCount)").foregroundStyle(.secondary)
-                        Button("Забыть", action: model.forgetPlans).disabled(model.plansCount == 0)
-                    }
-                }
-            }
-            Section("Разрешения") {
+        }
+        .formStyle(.grouped)
+    }
+
+    private var permissionsTab: some View {
+        Form {
+            Section {
                 ForEach(model.permissions, id: \.kind) { item in
-                    LabeledContent(item.kind.title) {
-                        HStack(spacing: 8) {
-                            Image(systemName: item.status == .granted ? "checkmark.circle.fill" : "circle.dashed")
-                                .foregroundStyle(item.status == .granted ? Color.green : Color.secondary)
-                            if item.status != .granted { Button("Открыть") { model.open(item.kind) } }
+                    LabeledContent {
+                        if item.status == .granted {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 15))
+                                .foregroundStyle(.green)
+                        } else {
+                            Button("Открыть") { model.open(item.kind) }
+                                .controlSize(.small)
                         }
+                    } label: {
+                        Label(item.kind.title, systemImage: permissionSymbol(item.kind))
                     }
                 }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 740)
-        .onAppear { model.startWatching() }
-        .onDisappear { model.stopWatching() }
+    }
+
+    private func permissionSymbol(_ kind: PermissionKind) -> String {
+        switch kind {
+        case .microphone: return "mic"
+        case .accessibility: return "accessibility"
+        case .inputMonitoring: return "keyboard"
+        case .screenRecording: return "rectangle.dashed.badge.record"
+        case .automation: return "gearshape.2"
+        }
     }
 }

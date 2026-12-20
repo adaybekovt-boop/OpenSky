@@ -117,7 +117,11 @@ public final class SkyDriveRuntime: @unchecked Sendable {
     /// Plugs any provider in (tests use the stub).
     public func useModel(provider: any ModelProvider, speed: ModelSpeed = .stored) {
         guard let library else { return }
-        modelAgent = ModelAgent(provider: provider, engine: engine, catalog: catalog, library: library, speed: speed)
+        let agent = ModelAgent(provider: provider, engine: engine, catalog: catalog, library: library, speed: speed)
+        modelAgent = agent
+        Task { [weak agent] in
+            await self.engine.setModeHandler { [weak agent] newSpeed in agent?.speed = newSpeed }
+        }
     }
 
     public func setEvents(_ sink: (any AgentEventSink)?) async {
