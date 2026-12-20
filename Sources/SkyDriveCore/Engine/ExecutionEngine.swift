@@ -307,6 +307,8 @@ public actor ExecutionEngine {
         if let reply, status == .succeeded { events?.emit(.reply(reply)) }
         let outcome = ExecutionOutcome(trace: trace, plan: plan, stepResults: results, snapshot: snapshot, reply: reply)
         if !runOptions.dryRun { conversation.record(outcome) }
+        // Learning from repeats only on the real Mac, never in tests that intercept the hands.
+        if !runOptions.dryRun, urlHand.interceptor == nil { EntityDictionary.shared.observe(outcome, catalog: catalog) }
         return outcome
     }
 

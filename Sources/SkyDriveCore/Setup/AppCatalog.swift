@@ -81,11 +81,15 @@ public struct AppCatalog: Sendable {
     /// The alias names as scalar arrays (the distance runs on these) and a table for exact hits: both built once.
     private let aliasScalars: [[UInt32]]
     private let exactIndex: [String: Int]
+    /// Phonetic key → apps with an alias that sounds like it (EntityDictionary.key). Built once.
+    private let phoneticIndex: [String: Set<Int>]
+    private let dictionary: EntityDictionary
     /// Router asks the same spans again and again (every pattern, every trimming attempt): the answer is kept.
     private let memo = MatchMemo()
 
-    public init(entries: [AppEntry]) {
+    public init(entries: [AppEntry], dictionary: EntityDictionary = .shared) {
         self.entries = entries
+        self.dictionary = dictionary
         var map: [String: AppEntry] = [:]
         var aliases: [(String, Int, String)] = []
 
@@ -105,6 +109,12 @@ public struct AppCatalog: Sendable {
         var exact: [String: Int] = [:]
         for (i, a) in aliases.enumerated() where exact[a.0] == nil { exact[a.0] = i }
         self.exactIndex = exact
+        var phonetic: [String: Set<Int>] = [:]
+        for a in aliases {
+            let k = EntityDictionary.key(a.2)
+            if k.count >= 3 { phonetic[k, default: []].insert(a.1) }
+        }
+        self.phoneticIndex = phonetic
     }
 
     public func app(bundleID: String) -> AppEntry? {
@@ -117,11 +127,27 @@ public struct AppCatalog: Sendable {
     }
 
     public func bestMatch(for query: String, threshold: Double = 0.72) -> AppMatch? {
+        // A correction the user taught wins, and is checked before the memo so it applies at once.
+        if EntityDictionary.learnedScore >= threshold, let id = dictionary.learnedBundleID(for: query), let app = app(bundleID: id) {
+            return AppMatch(app: app, matchedAlias: query, score: EntityDictionary.learnedScore)
+        }
         let key = "\(threshold)|\(query)"
         if let hit = memo.get(key) { return hit.value }
-        let found = computeBestMatch(query, threshold: threshold)
+        let found = computeBestMatch(query, threshold: threshold) ?? phoneticMatch(query, threshold: threshold)
         memo.set(key, found)
         return found
+    }
+
+    /// «прийв» → Brave: same consonants, one app only, a short name (one or two words), never for strict callers.
+    private func phoneticMatch(_ query: String, threshold: Double) -> AppMatch? {
+        guard EntityDictionary.phoneticScore >= threshold else { return nil }
+        let words = FuzzyMatcher.normalize(query).split(separator: " ")
+        // Every word must carry sound of its own: «Safari и» is not a name, «и» only vanished from the key.
+        guard (1...2).contains(words.count), words.allSatisfy({ EntityDictionary.key(String($0)).count >= 2 }),
+              !words.contains(where: { EntityDictionary.looksLikeRussianWord(String($0)) }) else { return nil }
+        let k = EntityDictionary.key(query)
+        guard k.count >= 3, let hits = phoneticIndex[k], hits.count == 1, let i = hits.first else { return nil }
+        return AppMatch(app: entries[i], matchedAlias: query, score: EntityDictionary.phoneticScore)
     }
 
     private func computeBestMatch(_ query: String, threshold: Double) -> AppMatch? {
