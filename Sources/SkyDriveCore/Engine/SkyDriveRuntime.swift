@@ -100,7 +100,7 @@ public final class SkyDriveRuntime: @unchecked Sendable {
     /// Builds the model path from the saved settings and the Keychain; returns false when there is no key to use.
     @discardableResult
     public func configureModel(settings: ModelSettings = .load()) -> Bool {
-        guard let library else { modelAgent = nil; return false }
+        guard settings.providerEnabled, library != nil else { modelAgent?.cancel(); modelAgent = nil; return false }
         let key = settings.apiKey()
         if key == nil && !settings.keyIsOptional { modelAgent = nil; return false }
         let provider: any ModelProvider
@@ -157,17 +157,22 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         public var vadPauseMs: Double
         public var asrMs: Double
         public var interimCount: Int
+        // Only live capture has physical clock anchors; replay can supply durations alone.
+        var capture: LiveVoiceMarks?
         public init(vadPauseMs: Double, asrMs: Double, interimCount: Int = 0) {
             self.vadPauseMs = vadPauseMs
             self.asrMs = asrMs
             self.interimCount = interimCount
+            self.capture = nil
         }
     }
 
     /// Router first: a confident library or reflex match runs as a script, with no model call. Anything else goes to the model.
     public func run(command: String, voice: VoiceTiming? = nil) async -> ExecutionOutcome {
         let session: TraceSession
-        if let v = voice { session = TraceSession(voiceInputText: command, vadPauseMs: v.vadPauseMs, asrMs: v.asrMs, interimCount: v.interimCount) }
+        if let v = voice, let capture = v.capture {
+            session = TraceSession(voiceInputText: command, capture: capture, interimCount: v.interimCount)
+        } else if let v = voice { session = TraceSession(voiceInputText: command, vadPauseMs: v.vadPauseMs, asrMs: v.asrMs, interimCount: v.interimCount) }
         else { session = TraceSession(inputText: command) }
 
         lastRunWasVoice = voice != nil
@@ -177,7 +182,7 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         }
         // «найди мне какой-нибудь видос»: the choice is left to the agent, so a template must not paste the words into a search box.
         let judgement = modelAgent != nil && JudgementGate.needsJudgement(command)
-        if !judgement, let plan = router.route(command) {
+        if let plan = (judgement ? router.localDialoguePlan(command) : router.route(command)) {
             session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
             session.mark(.planSelected, detail: "\(plan.routeName) (conf=\(String(format: "%.2f", plan.confidence)), steps=\(plan.steps.count))")
             return await engine.execute(plan: plan, session: session)
@@ -192,10 +197,8 @@ public final class SkyDriveRuntime: @unchecked Sendable {
             return outcome
         }
         guard let agent = modelAgent else {
-            if let v = voice {
-                return await engine.executeVoice(text: command, vadPauseMs: v.vadPauseMs, asrMs: v.asrMs, interimCount: v.interimCount, using: router)
-            }
-            return await engine.execute(text: command, using: router)
+            // Already routed above. Keep the original trace (including the cost of the miss).
+            return await engine.finishUnmatched(text: command, session: session)
         }
         let snapshot = agent.screenSnapshotIfRelevant(for: command, axHand: axHand)
         let outcome = await agent.run(text: command, snapshot: snapshot, session: session, events: eventSink)

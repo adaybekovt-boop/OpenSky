@@ -16,6 +16,14 @@ public enum SpeechTextProcessor {
         "отмена", "отмени", "отменить", "стоп", "не надо", "забудь", "отбой", "ничего", "cancel", "stop",
     ]
 
+    private static let standaloneAbort: Set<String> = [
+        "отмена", "отбой", "стоп", "не надо", "не нужно", "ничего не делай", "отмени команду",
+        "отмени эту команду", "я передумал", "я передумала", "стой", "стоп", "stop", "отмени", "cancel", "cancel that", "never mind", "nevermind",
+    ]
+
+    // Anchored cancellation with spoken restarts: never match markers inside a search/title.
+    private static let restatedAbort = try! NSRegularExpression(pattern: #"^(?:(?:ой|нет|ладно|погоди|подожди|пожалуйста)[,\s]+){0,3}(?:отмена|отбой|стоп|я\s+передумал[аи]?|cancel\s+that)(?:[,\s]+(?:ничего\s+не\s+(?:делай|открывай|запускай|меняй)|не\s+надо|пожалуйста|please))?[.!?…]*$"#, options: .caseInsensitive)
+
     /// Leading action verb prefixes that are inherited when a self-correction only replaces the target.
     /// Example: "открой Brave, нет, Safari" -> prefix "открой " + "Safari" = "открой Safari".
     private static let leadingVerbPatterns: [String] = [
@@ -54,6 +62,13 @@ public enum SpeechTextProcessor {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .unchanged(trimmed) }
 
+        // A whole-utterance withdrawal is not an unknown request to send to a model.
+        // Keep opaque payloads such as «найди слово отмена» untouched.
+        let stop = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: " .,!?…")).lowercased()
+        let first = stop.prefix { !$0.isWhitespace && $0 != "," }
+        let mayRestate = ["ой", "нет", "ладно", "погоди", "подожди", "пожалуйста", "отмена", "отбой", "стоп", "я", "cancel"].contains(String(first))
+        if standaloneAbort.contains(stop) || (mayRestate && restatedAbort.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil) { return .aborted(original: trimmed, marker: stop) }
+
         // Handle repeated self-corrections iteratively ("открой Brave, нет, Chrome, ой, Safari")
         var current = trimmed
         var lastMarker: String?
@@ -62,7 +77,8 @@ public enum SpeechTextProcessor {
             let ns = current as NSString
             let fullRange = NSRange(location: 0, length: ns.length)
 
-            if let match = correctionRegex.firstMatch(in: current, options: [], range: fullRange) {
+            if let match = correctionRegex.firstMatch(in: current, options: [], range: fullRange),
+               !quotedMarker(in: current, range: match.range(at: 2)) {
                 let before = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: CharacterSet(charactersIn: " ,.…!?-"))
                 let marker = ns.substring(with: match.range(at: 2)).lowercased()
                 let after = ns.substring(with: match.range(at: 3)).trimmingCharacters(in: CharacterSet(charactersIn: " ,.…!?-"))
@@ -93,7 +109,9 @@ public enum SpeechTextProcessor {
                 continue
             }
 
-            if let abortMatch = trailingAbortRegex.firstMatch(in: current, options: [], range: fullRange) {
+            if let abortMatch = trailingAbortRegex.firstMatch(in: current, options: [], range: fullRange),
+               !quotedMarker(in: current, range: abortMatch.range(at: 2)),
+               !namesWord(ns.substring(with: abortMatch.range(at: 1))) {
                 let marker = ns.substring(with: abortMatch.range(at: 2)).lowercased()
                 return .aborted(original: trimmed, marker: marker)
             }
@@ -104,6 +122,18 @@ public enum SpeechTextProcessor {
             return .corrected(original: trimmed, resolvedText: current, marker: marker)
         }
         return .unchanged(trimmed)
+    }
+
+    /// «найди слово отмена»: the marker is what is being searched or typed, not a withdrawal.
+    private static let wordNouns: Set<String> = ["слово", "словом", "слова", "фразу", "фраза", "фразой", "текст", "word", "phrase"]
+    private static func namesWord(_ before: String) -> Bool {
+        let last = before.lowercased().split(whereSeparator: { $0.isWhitespace || $0 == "," }).last.map(String.init) ?? ""
+        return wordNouns.contains(last)
+    }
+
+    private static func quotedMarker(in text: String, range: NSRange) -> Bool {
+        guard text.contains("«") || text.contains("“") || text.unicodeScalars.contains(where: { $0.value == 34 }) else { return false }
+        return Utterance(text).words.contains { $0.quoted && $0.start < NSMaxRange(range) && $0.end > range.location }
     }
 
     /// Detects whether an interim transcript is grammatically incomplete and must NOT trigger early execution.

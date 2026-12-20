@@ -12,13 +12,14 @@ final class CardPanel {
     var onAnswer: (@MainActor (Bool) -> Void)?
     var onOpenPermission: (@MainActor (String) -> Void)?
 
-    static let width: CGFloat = 420
+    static let width: CGFloat = 432
     static let minNoteWidth: CGFloat = 180
 
     private var panel: CardWindow?
     private var kind: Kind = .note
     private var armedAt = Date.distantFuture
     private var hideWork: DispatchWorkItem?
+    private var question: ConfirmationRequest?
     private var permissionTitle = ""
     private var presentationID = 0
     private(set) var isShowingQuestion = false
@@ -38,17 +39,21 @@ final class CardPanel {
 
     // MARK: kinds
 
-    func showQuestion(_ r: ConfirmationRequest) {
+    func showQuestion(_ r: ConfirmationRequest, expanded: Bool = false) {
+        question = r
         var lines = [r.action]
         if let who = r.recipient, !who.isEmpty { lines.append(who) }
         if let d = r.detail, !d.isEmpty { lines.append(d) }
-        lines.append(contentsOf: r.items.prefix(5).map { "· \($0)" })
-        present(kind: .question, lines: lines, primary: "Да", secondary: "Нет", autoHide: nil)
+        let first = r.action.split(whereSeparator: { $0.isWhitespace || $0 == ":" }).first.map(String.init) ?? ""
+        let verbs = ["Закрыть", "Удалить", "Отправить", "Открыть", "Показать", "Переместить", "Сохранить"]
+        present(kind: .question, lines: lines, primary: verbs.contains(first) ? first : "Подтвердить",
+                secondary: "Отмена", autoHide: nil, items: r.items, expanded: expanded)
     }
 
     func showPermission(title: String, reason: String) {
+        guard !isShowingQuestion else { return }
         permissionTitle = title
-        present(kind: .permission, lines: [title, reason], primary: "Открыть", secondary: "Позже", autoHide: 12)
+        present(kind: .permission, lines: [title, reason], primary: "Открыть настройки", secondary: "Не сейчас", autoHide: 12)
     }
 
     func showNote(_ lines: [String], seconds: TimeInterval) {
@@ -59,6 +64,7 @@ final class CardPanel {
     func dismiss() {
         hideWork?.cancel(); hideWork = nil
         isShowingQuestion = false
+        question = nil
         guard let p = panel, p.isVisible else { return }
         let id = presentationID
         var endOrigin = p.frame.origin
@@ -67,7 +73,7 @@ final class CardPanel {
             ctx.duration = 0.16
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             p.animator().alphaValue = 0
-            p.animator().setFrameOrigin(endOrigin)
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { p.animator().setFrameOrigin(endOrigin) }
         }, completionHandler: { [weak self] in
             MainActor.assumeIsolated { if self?.presentationID == id { p.orderOut(nil) } }
         })
@@ -75,7 +81,7 @@ final class CardPanel {
 
     // MARK: building
 
-    private func present(kind: Kind, lines: [String], primary: String?, secondary: String?, autoHide: TimeInterval?) {
+    private func present(kind: Kind, lines: [String], primary: String?, secondary: String?, autoHide: TimeInterval?, items: [String] = [], expanded: Bool = false) {
         hideWork?.cancel(); hideWork = nil
         presentationID += 1
         self.kind = kind
@@ -83,11 +89,15 @@ final class CardPanel {
         armedAt = Date().addingTimeInterval(0.45)
 
         let targetWidth = preferredWidth(kind: kind, lines: lines)
-        let host = makeContentView(kind: kind, lines: lines, primary: primary, secondary: secondary, width: targetWidth)
+        let id = presentationID
+        let host = makeContentView(kind: kind, lines: lines, primary: primary, secondary: secondary, width: targetWidth, items: items, expanded: expanded, onToggle: { [weak self] in
+            guard let self, self.presentationID == id, let request = self.question, self.isShowingQuestion else { return }
+            self.showQuestion(request, expanded: !expanded)
+        })
         let size = measuredSize(for: host, width: targetWidth)
         host.frame = NSRect(origin: .zero, size: size)
 
-        let radius: CGFloat = (kind == .note && size.height <= 48) ? size.height / 2 : 22
+        let radius: CGFloat = 24
         let p = panel ?? makeWindow()
         panel = p
         let content: NSView
@@ -118,7 +128,7 @@ final class CardPanel {
         let wasHidden = !p.isVisible
         let destOrigin = origin(for: size)
         if wasHidden {
-            p.setFrameOrigin(NSPoint(x: destOrigin.x, y: destOrigin.y + 8))
+            p.setFrameOrigin(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? destOrigin : NSPoint(x: destOrigin.x, y: destOrigin.y + 8))
             p.alphaValue = 0
         } else {
             p.setFrameOrigin(destOrigin)
@@ -139,19 +149,16 @@ final class CardPanel {
     }
 
     func preferredWidth(kind: Kind, lines: [String]) -> CGFloat {
-        guard kind == .note, lines.count == 1, let single = lines.first else { return Self.width }
-        let font = NSFont.systemFont(ofSize: 14.5, weight: .semibold)
-        let textW = ceil((single as NSString).size(withAttributes: [.font: font]).width)
-        return min(Self.width, max(Self.minNoteWidth, textW + 44))
+        Self.width
     }
 
-    func makeContentView(kind: Kind, lines: [String], primary: String?, secondary: String?, width: CGFloat) -> NSView {
+    func makeContentView(kind: Kind, lines: [String], primary: String?, secondary: String?, width: CGFloat, items: [String] = [], expanded: Bool = false, onToggle: @escaping () -> Void = {}) -> NSView {
         let view = CardContentView(
             kind: kind,
             lines: lines,
             primary: primary,
             secondary: secondary,
-            width: width,
+            width: width, items: items, expanded: expanded, onToggle: onToggle,
             onPrimary: { [weak self] in self?.handlePrimary(fromKeyboard: false) },
             onSecondary: { [weak self] in self?.handleSecondary() }
         )
@@ -193,7 +200,7 @@ final class CardPanel {
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.24
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-            p.animator().setFrameOrigin(target)
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { p.setFrameOrigin(target) } else { p.animator().setFrameOrigin(target) }
         }
     }
 
@@ -221,6 +228,7 @@ final class CardPanel {
     }
 
     private func finishQuestion(yes: Bool) {
+        guard isShowingQuestion else { return }
         isShowingQuestion = false
         dismiss()
         onAnswer?(yes)
@@ -235,6 +243,9 @@ private struct CardContentView: View {
     let primary: String?
     let secondary: String?
     let width: CGFloat
+    let items: [String]
+    let expanded: Bool
+    let onToggle: () -> Void
     let onPrimary: () -> Void
     let onSecondary: () -> Void
 
@@ -277,6 +288,30 @@ private struct CardContentView: View {
                 .padding(.leading, (kind == .question || kind == .permission) ? 22 : 0)
             }
 
+            if !items.isEmpty {
+                let count = expanded ? items.count : min(items.count, 5)
+                Text("Объектов: \(items.count)").font(.caption).foregroundStyle(.secondary).padding(.top, 10)
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(0..<count, id: \.self) { index in
+                            let title = items[index].isEmpty ? "(без названия)" : items[index]
+                            HStack(spacing: 8) {
+                                Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
+                                Text(title).lineLimit(1).truncationMode(.middle)
+                            }
+                            .font(.system(size: 12, design: .monospaced)).frame(height: 32)
+                            .help(title).accessibilityElement(children: .ignore)
+                            .accessibilityLabel("\(index + 1) из \(items.count): \(title)")
+                        }
+                    }
+                }
+                .frame(height: min(CGFloat(count) * 32, expanded ? 224 : 160))
+                if items.count > 5 {
+                    Button(expanded ? "Свернуть" : "Ещё \(items.count - 5)", action: onToggle)
+                        .buttonStyle(.link).padding(.top, 5)
+                }
+            }
+
             if let primary {
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
@@ -292,6 +327,7 @@ private struct CardContentView: View {
         .padding(.bottom, isSingleLineNote ? 12 : 14)
         .padding(.horizontal, 18)
         .frame(width: width, alignment: isSingleLineNote ? .center : .leading)
+        .frame(minHeight: kind == .permission ? 120 : (kind == .note ? 72 : 0))
     }
 }
 

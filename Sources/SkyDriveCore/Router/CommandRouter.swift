@@ -2,12 +2,14 @@ import Foundation
 
 public struct CommandRouter: Sendable {
     public let catalog: AppCatalog
+    let localDialogue: LocalAppDialogue
     public let confidenceThreshold: Double
     /// Data-driven command library (Commands/*.json). When nil only the legacy hard-coded matchers run.
     public let library: CommandLibrary?
 
     public init(catalog: AppCatalog, confidenceThreshold: Double = 0.72, library: CommandLibrary? = nil) {
         self.catalog = catalog
+        self.localDialogue = LocalAppDialogue(catalog)
         self.confidenceThreshold = confidenceThreshold
         self.library = library
     }
@@ -21,6 +23,46 @@ public struct CommandRouter: Sendable {
     }
 
     public func route(_ rawInput: String) -> ExecutionPlan? {
+        if let plan = localDialoguePlan(rawInput) { return plan }
+        return originalRoute(rawInput)
+    }
+
+    /// New speech forms reuse the canonical, risk-checked route. Validate its exact action and target;
+    /// never guess an app from an imperfect match or execute a partially understood pair of steps.
+    func localDialoguePlan(_ raw: String) -> ExecutionPlan? {
+        guard let decision = localDialogue.decision(raw) else { return nil }
+        if let forbidden = matchSafetyIntent(raw: raw, normalized: FuzzyMatcher.normalize(raw), phase: .forbidden) {
+            return forbidden
+        }
+        func reply(_ kind: String, _ text: String) -> ExecutionPlan {
+            ExecutionPlan(inputText: raw, routeName: "dialogue." + kind, confidence: 1,
+                          steps: [PlanStep(id: "reply", action: .op(OpCall("say", ["text": text])), description: text)])
+        }
+        switch decision {
+        case let .reply(kind, text): return reply(kind, text)
+        case .apps(let requests):
+            var steps: [PlanStep] = []
+            var risk: RiskClass?
+            var confidence = 1.0
+            for (i, request) in requests.enumerated() {
+                let (verb, app) = request
+                let expected: StepAction = verb == .open ? .openApp(app) : .hideApp(app)
+                let canonical = (verb == .open ? "открой " : "спрячь ") + app.englishName
+                guard let plan = originalRoute(canonical), plan.steps.count == 1, let step = plan.steps.first,
+                      step.action == expected, plan.routeName == verb.rawValue else {
+                    return reply("target", "Не удалось однозначно выбрать приложение. Укажи его полное название.")
+                }
+                if plan.declaredRisk == .forbidden { risk = .forbidden }
+                else if plan.declaredRisk == .requiresConfirmation, risk != .forbidden { risk = .requiresConfirmation }
+                confidence = min(confidence, plan.confidence)
+                steps.append(PlanStep(id: "app\(i)", action: step.action, dependsOn: i == 0 ? [] : ["app\(i-1)"], description: step.description))
+            }
+            return ExecutionPlan(inputText: raw, routeName: "dialogue." + requests.map { $0.0.rawValue }.joined(separator: "+"),
+                                 confidence: confidence, steps: steps, declaredRisk: risk)
+        }
+    }
+
+    private func originalRoute(_ rawInput: String) -> ExecutionPlan? {
         let initialTrimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !initialTrimmed.isEmpty else { return nil }
 

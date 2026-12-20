@@ -62,6 +62,8 @@ public actor VoiceSessionController {
 
     private var activeRecordingBuffer: [Float] = []
     private var recordingStartInstant: ContinuousClock.Instant?
+    private var captureTimeline = AudioCaptureTimeline()
+    private var previewMemo = InterimPreviewMemo<ExecutionPlan?>()
     private var lastSpeechInstant: ContinuousClock.Instant?
     private var interimTask: Task<Void, Never>?
     private var isListening = false
@@ -152,6 +154,8 @@ public actor VoiceSessionController {
         reuseContext = BatchWindowReuseContext()
         recordingStartInstant = ContinuousClock().now
         lastSpeechInstant = nil
+        captureTimeline.reset()
+        previewMemo.reset()
         // A single consumer preserves tap order across VAD awaits, including the pre-roll.
         let (stream, continuation) = AsyncStream<AudioChunk>.makeStream()
         let toggleMs = try start { chunk in continuation.yield(chunk) }
@@ -191,9 +195,11 @@ public actor VoiceSessionController {
     private func consume(_ chunk: AudioChunk, id: Int) async -> Bool {
         guard isListening, id == captureID else { return false }
         activeRecordingBuffer.append(contentsOf: chunk.samples)
+        captureTimeline.append(count: chunk.samples.count, capturedAt: chunk.capturedAt)
 
         do {
             let events = try await vad.process(samples: chunk.samples)
+            let vadReturned = ContinuousClock.now
             let speaking = await vad.isCurrentlySpeaking()
             guard isListening, id == captureID else { return false }
             if speaking { lastSpeechInstant = chunk.capturedAt }
@@ -204,13 +210,13 @@ public actor VoiceSessionController {
                 case .speechEnded(let lastSpeechSample, let detectedAtSample, let vadComputeMs):
                     let audioSamples = activeRecordingBuffer
                     let vadPauseMs = Double(detectedAtSample - lastSpeechSample) / 16.0
-                    let speechEndInstant = lastSpeechInstant ?? chunk.capturedAt
+                    let speechEndInstant = captureTimeline.instant(endSample: lastSpeechSample)
                     endCapture()
                     await finalizeUtterance(
                         id: id, samples: audioSamples,
                         vadPauseMs: vadPauseMs,
                         vadComputeMs: vadComputeMs,
-                        speechEndInstant: speechEndInstant
+                        speechEndInstant: speechEndInstant, vadDetected: vadReturned
                     )
                     return false
                 }
@@ -265,7 +271,11 @@ public actor VoiceSessionController {
         guard let transcription = try? await asr.transcribe(snapshotSamples, reuse: reuseContext) else { return }
         guard id == captureID, isListening, !Task.isCancelled, !transcription.normalizedText.isEmpty else { return }
 
-        let plan = runtime.router.route(transcription.normalizedText)
+        let router = runtime.router
+        // Only memoize a passive preview. If the user enabled early execution
+        // every candidate still takes the original full routing/safety path.
+        let plan = config.allowEarlyStart ? router.route(transcription.normalizedText)
+            : previewMemo.preview(transcription.normalizedText, using: router.route)
         let incomplete = SpeechTextProcessor.isLikelyIncomplete(transcription.normalizedText)
         let isReversible = plan.map { p in
             p.steps.allSatisfy { runtime.engine.riskPolicy.classify($0.action) == .reversible }
@@ -284,7 +294,7 @@ public actor VoiceSessionController {
         onInterimCallback?(update)
 
         // Optional early start: strictly reversible, complete, stable across consecutive interim passes
-        if config.allowEarlyStart, let plan, isReversible, !incomplete {
+        if config.allowEarlyStart, let plan, !plan.routeName.hasPrefix("dialogue."), isReversible, !incomplete {
             let key = "\(plan.routeName)::\(plan.steps.map(\.description).joined(separator: "|"))"
             if key == lastInterimRouteKey {
                 stableRouteStreak += 1
@@ -322,12 +332,14 @@ public actor VoiceSessionController {
         id: Int, samples: [Float],
         vadPauseMs: Double,
         vadComputeMs: Double,
-        speechEndInstant: ContinuousClock.Instant
+        speechEndInstant: ContinuousClock.Instant?, vadDetected: ContinuousClock.Instant
     ) async {
         guard !earlyStarted else { return }
         let epochAtStart = await runtime.engine.stopEpoch
         do {
+            let asrStarted = ContinuousClock.now
             let transcription = try await asr.transcribe(samples, reuse: reuseContext)
+            let textReady = ContinuousClock.now
             // «Стоп» pressed while the phrase was being recognised: the phrase is dropped, not run.
             guard id == captureID else { return }
             if await runtime.engine.stopEpoch != epochAtStart {
@@ -381,10 +393,11 @@ public actor VoiceSessionController {
             await beforeExecution?()
             let epoch = await runtime.engine.stopEpoch
             guard id == captureID, epoch == epochAtStart else { return }
-            let execOutcome = await runtime.run(
-                command: resolvedText,
-                voice: .init(vadPauseMs: vadPauseMs, asrMs: transcription.durationMs, interimCount: interimHistory.count)
-            )
+            var timing = SkyDriveRuntime.VoiceTiming(vadPauseMs: vadPauseMs, asrMs: transcription.durationMs,
+                                                  interimCount: interimHistory.count)
+            timing.capture = LiveVoiceMarks(speechEnd: speechEndInstant, vadDetected: vadDetected,
+                                            asrStarted: asrStarted, textReady: textReady)
+            let execOutcome = await runtime.run(command: resolvedText, voice: timing)
             let voiceOutcome = VoiceCommandOutcome(
                 rawTranscript: transcription.rawText,
                 finalTranscript: resolvedText,
@@ -535,7 +548,7 @@ public actor VoiceSessionController {
                     )
                     localInterims.append(upd)
 
-                    if config.allowEarlyStart, let plan, isReversible, !incomplete {
+                    if config.allowEarlyStart, let plan, !plan.routeName.hasPrefix("dialogue."), isReversible, !incomplete {
                         let key = "\(plan.routeName)::\(plan.steps.map(\.description).joined(separator: "|"))"
                         if key == localLastKey {
                             localStreak += 1

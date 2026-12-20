@@ -29,7 +29,7 @@ struct ClipboardOps: OperationHandler {
             let raw = (pb.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard let url = Self.extractURL(raw) else { throw HandError.actionFailed("В буфере нет ссылки") }
             let r = try await ctx.hands.url.openURL(url, inApp: nil, activates: true, onFirstAction: nil)
-            return HandActionResult(tier: .urlAndWorkspace, summary: "Открыто: \(url.absoluteString)", visibleConfirmed: r.visibleConfirmed)
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Открыто: \(url.absoluteString)", visibleConfirmed: r.visibleConfirmed, visualEvidence: r.visualEvidence)
         case "clip.search":
             // «переведи его на русский»: copy what is selected first, wait until the pasteboard really changed.
             if op.args["copy_selection"] == "1" {
@@ -50,7 +50,7 @@ struct ClipboardOps: OperationHandler {
             let q = CommandLibrary.percentEncode(String(text.prefix(300)))
             guard let url = URL(string: tpl.replacingOccurrences(of: "{q}", with: q).replacingOccurrences(of: "@Q@", with: q)) else { throw HandError.invalidURL(tpl) }
             let r = try await ctx.hands.url.openURL(url, inApp: nil, activates: true, onFirstAction: nil)
-            return HandActionResult(tier: .urlAndWorkspace, summary: "Поиск: \(text.prefix(40))", visibleConfirmed: r.visibleConfirmed)
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Поиск: \(text.prefix(40))", visibleConfirmed: r.visibleConfirmed, visualEvidence: r.visualEvidence)
         default:
             throw HandError.unsupported("Неизвестная операция \(op.name)")
         }

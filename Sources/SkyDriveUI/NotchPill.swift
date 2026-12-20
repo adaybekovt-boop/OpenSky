@@ -27,7 +27,7 @@ public enum PillIdleMode: String, CaseIterable, Identifiable, Sendable {
 public enum NotchLayout {
     static let compactSize = NSSize(width: 76, height: 26)
     static let compactHoverSize = NSSize(width: 92, height: 28)
-    static let pillSize = NSSize(width: 420, height: 48)
+    static let pillSize = NSSize(width: 432, height: 52)
     static let gap: CGFloat = 8
     static let compactGap: CGFloat = 6
 
@@ -39,7 +39,7 @@ public enum NotchLayout {
 
     static var screen: NSScreen? {
         if let s = activeScreenOverride, NSScreen.screens.contains(s) { return s }
-        return NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main ?? NSScreen.screens.first
+        return NSScreen.main ?? NSScreen.screens.first
     }
 
     static var pointerScreen: NSScreen? {
@@ -78,6 +78,7 @@ public enum NotchLayout {
 @MainActor
 final class PillState: ObservableObject {
     @Published var isExpanded = false
+    @Published var completed = false
     @Published var focusTrigger = 0
     @Published var hoverMic = false
     @Published var hoverTrailing = false
@@ -85,7 +86,7 @@ final class PillState: ObservableObject {
 }
 
 /// Morphing Liquid Glass island under the notch: rests as a compact 76×26 capsule (optional),
-/// smoothly expands to 420×48 on click or hotkey without recreating its view hierarchy.
+/// smoothly expands to 432×52 on click or hotkey without recreating its view hierarchy.
 @MainActor
 public final class NotchPill {
     public var onLayoutChange: (@MainActor () -> Void)?
@@ -154,6 +155,7 @@ public final class NotchPill {
         presentationID += 1
         hideWork?.cancel(); hideWork = nil
         hadWork = false
+        state.completed = false
         NotchLayout.activeScreenOverride = NotchLayout.pointerScreen
 
         let p = ensurePanel()
@@ -222,11 +224,13 @@ public final class NotchPill {
         switch phase {
         case .thinking, .acting, .awaitingConfirmation:
             hadWork = true
+            state.completed = false
             hideWork?.cancel(); hideWork = nil
         case .listening:
             hideWork?.cancel(); hideWork = nil
         case .idle:
             guard hadWork else { return }
+            state.completed = true
             hideWork?.cancel()
             let work = DispatchWorkItem { [weak self] in
                 MainActor.assumeIsolated {
@@ -297,7 +301,7 @@ public final class NotchPill {
             ctx.duration = 0.16
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             p.animator().alphaValue = 0
-            p.animator().setFrame(endFrame, display: true)
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { p.animator().setFrame(endFrame, display: true) }
         }, completionHandler: { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, !self.state.isExpanded, self.presentationID == id else { return }
@@ -397,9 +401,10 @@ public final class NotchPill {
     private func animateFrame(_ p: NSPanel, to frame: NSRect, cornerRadius: CGFloat, alpha: CGFloat, duration: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
         setCornerRadius(cornerRadius)
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = duration
+            let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            ctx.duration = reduced ? 0.2 : duration
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-            p.animator().setFrame(frame, display: true)
+            if reduced { p.setFrame(frame, display: true) } else { p.animator().setFrame(frame, display: true) }
             p.animator().alphaValue = alpha
         }, completionHandler: {
             if let completion { MainActor.assumeIsolated { completion() } }
@@ -466,6 +471,7 @@ struct PillView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Открыть SKYNT")
         .onHover { h in
             state.hoverCompact = h
             onCompactHover(h)
@@ -478,143 +484,84 @@ struct PillView: View {
         return Color.primary.opacity(state.hoverCompact ? 0.55 : 0.28)
     }
 
-    /// Expanded glass oval (420×48): concentric 32×32 circular controls (R=16 inside R=24, horizontal padding 8).
-    private var expandedBody: some View {
-        HStack(spacing: 10) {
-            Button(action: onMic) {
-                ZStack {
-                    Circle()
-                        .fill(leadingBadgeFill)
-                        .frame(width: 32, height: 32)
-                    leadingIcon
-                }
-            }
-            .buttonStyle(.plain)
-            .frame(width: 32, height: 32)
-            .contentShape(Circle())
-            .onHover { state.hoverMic = $0 }
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
 
-            if editable {
-                TextField("", text: text)
+    private var phaseLabel: String {
+        if viewModel.agentPhase == .awaitingConfirmation { return "Нужно подтверждение" }
+        if viewModel.agentPhase == .thinking { return "Думаю" }
+        if viewModel.agentPhase == .acting || viewModel.uiState == .running { return "Выполняю" }
+        if viewModel.isStartingVoice { return "Подготовка микрофона" }
+        if viewModel.isListening { return "Слушаю" }
+        if viewModel.uiState == .error { return "Не выполнено" }
+        if state.completed && viewModel.traces.first?.status == .succeeded { return "Готово" }
+        return "Готов к команде"
+    }
+
+    private var stateGlyph: String {
+        if viewModel.agentPhase == .awaitingConfirmation { return "hand.raised" }
+        if viewModel.agentPhase == .thinking { return "ellipsis" }
+        if busy { return "cursorarrow.motionlines" }
+        if viewModel.isStartingVoice { return "circle.dotted" }
+        if viewModel.isListening { return "waveform" }
+        if viewModel.uiState == .error { return "exclamationmark.circle" }
+        if state.completed && viewModel.traces.first?.status == .succeeded { return "checkmark" }
+        return "command"
+    }
+
+    private var expandedBody: some View {
+        HStack(spacing: 4) {
+            Image(systemName: stateGlyph)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(viewModel.uiState == .error ? Color(nsColor: .systemRed) : Color.accentColor)
+                .symbolEffect(.variableColor.iterative.reversing, isActive: viewModel.isListening && !reducedMotion && !busy)
+                .frame(width: 40, height: 40)
+                .accessibilityLabel(phaseLabel)
+
+            if editable && !viewModel.isStartingVoice && !viewModel.isListening {
+                TextField("Введите команду", text: text)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 15, weight: .regular))
-                    .foregroundStyle(.primary)
+                    .font(.system(size: 16))
+                    .accessibilityLabel("Команда")
                     .focused($focused)
-                    .onSubmit { viewModel.executeCurrentInput() }
+                    .onSubmit { guard canSubmit else { return }; viewModel.executeCurrentInput() }
                     .onExitCommand(perform: onClose)
             } else {
-                Text(text.wrappedValue)
-                    .font(.system(size: 15, weight: .regular))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.head)
+                Text(viewModel.isListening && !viewModel.interimTranscript.isEmpty ? viewModel.interimTranscript : phaseLabel)
+                    .font(.system(size: 16))
+                    .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             if busy {
-                Button(action: { viewModel.stopExecution() }) {
-                    ZStack {
-                        Circle()
-                            .fill(Color.red.opacity(state.hoverTrailing ? 0.24 : 0.14))
-                            .frame(width: 28, height: 28)
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(colorScheme == .dark ? Color(red: 1.0, green: 0.27, blue: 0.23) : Color(red: 1.0, green: 0.23, blue: 0.19))
-                    }
+                // Status only. The separate «Стоп» control remains visible throughout a run.
+                if reducedMotion || viewModel.agentPhase == .awaitingConfirmation {
+                    Image(systemName: viewModel.agentPhase == .awaitingConfirmation ? "pause.circle" : "ellipsis")
+                        .frame(width: 40, height: 40).accessibilityHidden(true)
+                } else {
+                    SpinningRing(color: .secondaryLabelColor).frame(width: 18, height: 18)
+                        .frame(width: 40, height: 40).accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
-                .frame(width: 32, height: 32)
-                .contentShape(Circle())
-                .onHover { state.hoverTrailing = $0 }
-                .transition(.scale(scale: 0.85).combined(with: .opacity))
-            } else if canSubmit {
+            } else if canSubmit && !viewModel.isStartingVoice {
                 Button(action: { viewModel.executeCurrentInput() }) {
-                    ZStack {
-                        Circle()
-                            .fill(Color.accentColor.opacity(state.hoverTrailing ? 1.0 : 0.92))
-                            .frame(width: 28, height: 28)
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
+                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 26))
+                        .foregroundStyle(Color.accentColor).frame(width: 40, height: 40)
                 }
-                .buttonStyle(.plain)
-                .frame(width: 32, height: 32)
-                .contentShape(Circle())
-                .onHover { state.hoverTrailing = $0 }
-                .transition(.scale(scale: 0.85).combined(with: .opacity))
+                .buttonStyle(.plain).accessibilityLabel("Выполнить команду")
+            } else {
+                Button(action: onMic) {
+                    Image(systemName: viewModel.isListening ? "mic.fill" : "mic")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(viewModel.isListening ? Color.accentColor : Color.primary)
+                        .frame(width: 40, height: 40).contentShape(Circle())
+                }
+                .disabled(viewModel.isStartingVoice).buttonStyle(.plain)
+                .accessibilityLabel(viewModel.isListening ? "Остановить диктовку" : "Начать диктовку")
             }
         }
-        .padding(.horizontal, 8)
-        .animation(.easeOut(duration: 0.15), value: busy)
-        .animation(.easeOut(duration: 0.15), value: canSubmit)
-        .animation(.easeOut(duration: 0.12), value: state.hoverMic)
+        .padding(.horizontal, 6)
         .onChange(of: editable) { _, now in if now && state.isExpanded { focused = true } }
-        .onChange(of: state.focusTrigger) { _, _ in
-            focused = true
-            DispatchQueue.main.async { focused = true }
-        }
-        .onAppear {
-            if state.isExpanded {
-                focused = true
-                DispatchQueue.main.async { focused = true }
-            }
-        }
-    }
-
-    private var listeningTint: Color {
-        colorScheme == .dark
-            ? Color(red: 0.35, green: 0.78, blue: 1.0) // high contrast cyan-blue on dark glass
-            : Color(red: 0.0, green: 0.40, blue: 0.84)
-    }
-
-    private var amberTint: Color {
-        colorScheme == .dark
-            ? Color(red: 1.0, green: 0.62, blue: 0.04)
-            : Color(red: 0.90, green: 0.50, blue: 0.0)
-    }
-
-    private var leadingBadgeFill: Color {
-        if viewModel.agentPhase == .awaitingConfirmation {
-            return amberTint.opacity(colorScheme == .dark ? 0.22 : 0.14)
-        }
-        if viewModel.isListening {
-            return listeningTint.opacity(colorScheme == .dark ? 0.22 : 0.14)
-        }
-        if viewModel.agentPhase == .thinking || viewModel.agentPhase == .acting || viewModel.isStartingVoice {
-            return listeningTint.opacity(colorScheme == .dark ? 0.18 : 0.12)
-        }
-        return Color.primary.opacity(state.hoverMic ? 0.11 : 0.06)
-    }
-
-    @ViewBuilder private var leadingIcon: some View {
-        if viewModel.agentPhase == .awaitingConfirmation {
-            Image(systemName: "hand.raised.fill")
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(amberTint)
-        } else if viewModel.agentPhase == .thinking {
-            Image(systemName: "sparkle")
-                .font(.system(size: 14.5, weight: .semibold))
-                .foregroundStyle(listeningTint)
-                .symbolEffect(.pulse.byLayer, isActive: true)
-        } else if viewModel.agentPhase == .acting || viewModel.uiState == .running {
-            Image(systemName: "cursorarrow.motionlines")
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(listeningTint)
-                .symbolEffect(.pulse, isActive: true)
-        } else if viewModel.isStartingVoice {
-            SpinningRing(color: NSColor(listeningTint))
-                .frame(width: 15, height: 15)
-        } else if viewModel.isListening {
-            Image(systemName: "waveform")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(listeningTint)
-                .symbolEffect(.variableColor.iterative.reversing, isActive: true)
-        } else {
-            Image(systemName: "mic.fill")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(state.hoverMic ? Color.primary : Color.primary.opacity(0.75))
-        }
+        .onChange(of: state.focusTrigger) { _, _ in focused = true }
+        .onAppear { if state.isExpanded { focused = true } }
     }
 }
 

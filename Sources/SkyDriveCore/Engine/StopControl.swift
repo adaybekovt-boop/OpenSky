@@ -6,7 +6,7 @@ public struct DoubleTapDetector: Sendable {
     public var interval: TimeInterval
     private var lastPress: TimeInterval?
 
-    public init(interval: TimeInterval = 0.45) { self.interval = interval }
+    public init(interval: TimeInterval = 0.65) { self.interval = interval }
 
     /// Feeds one press of the watched key. Returns true on the second press that follows the first fast enough.
     public mutating func press(at time: TimeInterval) -> Bool {

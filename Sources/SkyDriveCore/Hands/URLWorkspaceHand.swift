@@ -40,6 +40,7 @@ public final class URLWorkspaceHand: @unchecked Sendable {
                     tier: .urlAndWorkspace,
                     summary: "Активно: \(app.displayName)",
                     visibleConfirmed: true,
+                    visualEvidence: .targetActive,
                     detail: "already_frontmost pid=\(running.processIdentifier)"
                 )
             }
@@ -49,6 +50,7 @@ public final class URLWorkspaceHand: @unchecked Sendable {
                     tier: .urlAndWorkspace,
                     summary: "Открыто: \(app.displayName)",
                     visibleConfirmed: confirmed,
+                    visualEvidence: confirmed ? .targetActive : nil,
                     detail: "activated pid=\(running.processIdentifier)"
                 )
             } else {
@@ -82,6 +84,7 @@ public final class URLWorkspaceHand: @unchecked Sendable {
             tier: .urlAndWorkspace,
             summary: "Запущено: \(app.displayName)",
             visibleConfirmed: confirmed,
+            visualEvidence: activates && confirmed ? .targetActive : nil,
             detail: "launched pid=\(launched.processIdentifier)"
         )
     }
@@ -116,6 +119,7 @@ public final class URLWorkspaceHand: @unchecked Sendable {
                 tier: .urlAndWorkspace,
                 summary: "Открыт URL в \(app.displayName): \(url.absoluteString)",
                 visibleConfirmed: confirmed,
+                visualEvidence: activates && confirmed ? .targetActive : nil,
                 detail: "bundle=\(app.bundleID) pid=\(openedApp.processIdentifier)"
             )
         } else {
@@ -135,6 +139,7 @@ public final class URLWorkspaceHand: @unchecked Sendable {
                 tier: .urlAndWorkspace,
                 summary: "Открыт URL: \(url.absoluteString)",
                 visibleConfirmed: confirmed,
+                visualEvidence: activates && openedApp.bundleIdentifier != nil && confirmed ? .targetActive : nil,
                 detail: "handler=\(openedApp.bundleIdentifier ?? "unknown")"
             )
         }

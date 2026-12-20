@@ -74,6 +74,7 @@ public final class SettingsModel: ObservableObject {
         }
     }
     @Published public var cursorSpeed: CursorSpeed { didSet { CursorSpeed.stored = cursorSpeed } }
+    @Published public var providerEnabled: Bool { didSet { saveModel() } }
     @Published public var modelSpeed: ModelSpeed { didSet { saveModel() } }
     @Published public var kind: ProviderKind { didSet { if kind != oldValue { kindChanged() } } }
     @Published public var modelName: String { didSet { saveModel() } }
@@ -101,6 +102,7 @@ public final class SettingsModel: ObservableObject {
         pillIdleMode = PillIdleMode.stored
         micWarm = MicWarmPolicy.stored
         cursorSpeed = CursorSpeed.stored
+        providerEnabled = m.providerEnabled
         modelSpeed = m.speed
         kind = m.kind
         modelName = m.model
@@ -114,6 +116,7 @@ public final class SettingsModel: ObservableObject {
 
     private func current() -> ModelSettings {
         var s = ModelSettings()
+        s.providerEnabled = providerEnabled
         s.kind = kind; s.model = modelName; s.baseURL = baseURL; s.speed = modelSpeed
         return s
     }
@@ -216,7 +219,7 @@ public struct SettingsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 460, height: 390)
+        .frame(width: 560, height: 728)
         .onAppear { model.startWatching() }
         .onDisappear { model.stopWatching() }
     }
@@ -241,6 +244,8 @@ public struct SettingsView: View {
                     Text("Обычно").tag(CursorSpeed.normal)
                     Text("Выкл").tag(CursorSpeed.off)
                 }
+                Text("Указатель SKYNT показывает цель, но не двигает вашу мышь. Если элемент недоступен, потребуется ручное действие.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Пробный запуск", isOn: $model.dryRun)
                 LabeledContent("Запомненные планы") {
                     HStack(spacing: 10) {
@@ -260,6 +265,8 @@ public struct SettingsView: View {
     private var modelTab: some View {
         Form {
             Section {
+                Toggle("Разрешить внешнюю модель", isOn: $model.providerEnabled)
+                if !model.providerEnabled { Text("Только локальные команды. Внешние запросы модели выключены.").font(.caption).foregroundStyle(.secondary) }
                 Picker("Провайдер", selection: $model.kind) {
                     Text("Anthropic").tag(ProviderKind.anthropic)
                     Text("OpenAI-совместимый").tag(ProviderKind.openAICompatible)

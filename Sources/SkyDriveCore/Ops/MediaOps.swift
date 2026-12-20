@@ -78,7 +78,7 @@ struct MediaOps: OperationHandler {
             }
             guard let u = URL(string: url) else { throw HandError.invalidURL(url) }
             let r = try await ctx.hands.url.openURL(u, inApp: nil, activates: true, onFirstAction: ctx.onFirstAction)
-            return HandActionResult(tier: .urlAndWorkspace, summary: "Музыка: \(q)", visibleConfirmed: r.visibleConfirmed)
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Музыка: \(q)", visibleConfirmed: r.visibleConfirmed, visualEvidence: r.visualEvidence)
         default:
             throw HandError.unsupported("Неизвестная операция \(op.name)")
         }
@@ -167,7 +167,7 @@ struct PIMOps: OperationHandler {
             if !items.isEmpty { comps.queryItems = items }
             guard let url = comps.url else { throw HandError.invalidURL("mailto") }
             let r = try await ctx.hands.url.openURL(url, inApp: nil, activates: true, onFirstAction: ctx.onFirstAction)
-            return HandActionResult(tier: .urlAndWorkspace, summary: "Новое письмо", visibleConfirmed: r.visibleConfirmed)
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Новое письмо", visibleConfirmed: r.visibleConfirmed, visualEvidence: r.visualEvidence)
         case "msg.compose":
             let to = op.args["to"] ?? ""
             var comps = URLComponents()
@@ -176,7 +176,7 @@ struct PIMOps: OperationHandler {
             if let b = op.args["text"], !b.isEmpty { comps.queryItems = [URLQueryItem(name: "body", value: b)] }
             guard let url = comps.url else { throw HandError.invalidURL("sms") }
             let r = try await ctx.hands.url.openURL(url, inApp: nil, activates: true, onFirstAction: ctx.onFirstAction)
-            return HandActionResult(tier: .urlAndWorkspace, summary: "Новое сообщение", visibleConfirmed: r.visibleConfirmed)
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Новое сообщение", visibleConfirmed: r.visibleConfirmed, visualEvidence: r.visualEvidence)
         case "msg.send":
             let to = try OpArgs.string(op, "to"), text = try OpArgs.string(op, "text")
             if !ctx.confirmed { throw HandError.actionFailed("Отправка требует подтверждения") }

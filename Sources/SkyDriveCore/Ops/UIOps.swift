@@ -99,7 +99,14 @@ struct UIOps: OperationHandler {
     func preflight(_ op: OpCall, context ctx: ExecContext) async throws -> OpPreflight {
         if op.name == "menu.click", let item = op.args["item"], let req = RiskTable.clickRequest(label: item) { return .confirm(req) }
         if op.name == "win.close_all" {
-            return .confirm(ConfirmationRequest(action: "Закрыть все окна приложения", recipient: Self.targetApp(op, ctx)?.localizedName))
+            guard let app = Self.targetApp(op, ctx) else { return .refuse("Нет активного приложения") }
+            try AXMenuTools.requireTrust(for: app.processIdentifier)
+            let elements = Self.windows(AXUIElementCreateApplication(app.processIdentifier))
+            let titles = elements.map(Self.title)
+            guard !titles.isEmpty else { return .refuse("Нет доступных окон для закрытия") }
+            var review = ConfirmationRequest(action: "Закрыть все окна приложения", recipient: app.localizedName, items: titles)
+            review.reviewedTargets = .windows(WindowActionReview(pid: app.processIdentifier, elements: elements, titles: titles))
+            return .confirm(review)
         }
         return .proceed
     }
@@ -140,9 +147,15 @@ struct UIOps: OperationHandler {
             return HandActionResult(tier: .accessibility, summary: "Окон: \(wins.count)", reply: titles.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n"))
         case "win.close_all":
             try AXMenuTools.requireTrust(for: pid)
+            let fresh = Self.windows(AXUIElementCreateApplication(pid))
+            let review = WindowActionReview(pid: pid, elements: fresh, titles: fresh.map(Self.title))
+            guard ctx.confirmed, ctx.reviewedTargets == .windows(review) else {
+                throw HandError.actionFailed("Список окон изменился. Ничего не закрыто; повторите команду.")
+            }
             ctx.markFirst()
             var n = 0
-            for w in Self.windows(AXUIElementCreateApplication(pid)) {
+            for w in fresh {
+                try Task.checkCancellation()
                 if let b = Self.element(w, kAXCloseButtonAttribute as String), AXUIElementPerformAction(b, kAXPressAction as CFString) == .success { n += 1 }
             }
             return HandActionResult(tier: .accessibility, summary: "Закрыто окон: \(n)")

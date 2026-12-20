@@ -60,21 +60,34 @@ public final class FirstRunModel: ObservableObject {
 
     // MARK: steps
 
+    public func useLocalCommands() {
+        keyDraft = ""
+        var settings = ModelSettings.load()
+        settings.providerEnabled = false
+        settings.save()
+        viewModel.runtime?.configureModel(settings: settings)
+        next()
+    }
+
+    @Published public private(set) var keyError: String?
     public func saveKeyAndNext() {
         let k = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !k.isEmpty {
-            let s = ModelSettings.load()
-            if KeychainStore.save(k, account: s.keyAccount) {
-                keyDraft = ""
-                if let rt = viewModel.runtime {
-                    rt.configureModel(settings: s)
-                } else {
-                    // Runtime may still be bootstrapping; re-apply once ready so the key is never lost.
-                    Task { [weak viewModel] in
-                        await viewModel?.bootstrap()
-                        viewModel?.runtime?.configureModel(settings: s)
-                    }
-                }
+        guard !k.isEmpty else { return }
+        var s = ModelSettings.load()
+        guard KeychainStore.save(k, account: s.keyAccount) else {
+            keyError = "Не удалось сохранить ключ. Можно продолжить без него."
+            return
+        }
+        s.providerEnabled = true
+        s.save()
+        keyError = nil
+        keyDraft = ""
+        if let rt = viewModel.runtime {
+            rt.configureModel(settings: s)
+        } else {
+            Task { [weak viewModel] in
+                await viewModel?.bootstrap()
+                viewModel?.runtime?.configureModel(settings: .load())
             }
         }
         next()
@@ -147,6 +160,7 @@ public struct FirstRunView: View {
     @ObservedObject var model: FirstRunModel
     @ObservedObject var viewModel: SkyDriveViewModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @FocusState private var keyFocused: Bool
 
     public init(model: FirstRunModel) {
@@ -169,7 +183,7 @@ public struct FirstRunView: View {
                     content
                 }
                 .id(model.step)
-                .transition(.asymmetric(
+                .transition(reducedMotion ? .opacity : .asymmetric(
                     insertion: .move(edge: .trailing).combined(with: .opacity),
                     removal: .move(edge: .leading).combined(with: .opacity)
                 ))
@@ -179,8 +193,8 @@ public struct FirstRunView: View {
             }
             .padding(.horizontal, 28)
         }
-        .frame(width: 400, height: 360)
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: model.step)
+        .frame(width: 520, height: 420)
+        .animation(reducedMotion ? .easeOut(duration: 0.2) : .spring(response: 0.34, dampingFraction: 0.86), value: model.step)
     }
 
     private var medallionTint: Color {
@@ -225,7 +239,7 @@ public struct FirstRunView: View {
                     .frame(width: isCurrent ? 18 : 5, height: 5)
             }
         }
-        .animation(.spring(response: 0.30, dampingFraction: 0.82), value: model.step)
+        .animation(reducedMotion ? nil : .spring(response: 0.30, dampingFraction: 0.82), value: model.step)
     }
 
     private var symbol: String {
@@ -240,7 +254,7 @@ public struct FirstRunView: View {
 
     private var title: String {
         switch model.step {
-        case .key: return "Ключ модели"
+        case .key: return "Начните с локальных команд"
         case .microphone: return "Микрофон"
         case .accessibility: return "Универсальный доступ"
         case .apps: return "Приложения"
@@ -252,7 +266,12 @@ public struct FirstRunView: View {
         switch model.step {
         case .key:
             VStack(spacing: 16) {
-                SecureField("", text: $model.keyDraft, prompt: Text("sk-…"))
+                Text("Открывайте приложения и папки без ключа. Внешнюю модель можно подключить позже.")
+                    .font(.system(size: 14)).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center).frame(maxWidth: 352)
+                CardPillButton(title: "Попробовать без ключа", prominent: true, minWidth: 200, height: 36) { model.useLocalCommands() }
+                if let error = model.keyError { Text(error).foregroundStyle(.red) }
+                SecureField("Ключ внешней модели (необязательно)", text: $model.keyDraft, prompt: Text("sk-…"))
                     .textFieldStyle(.plain)
                     .font(.system(size: 14))
                     .focused($keyFocused)
@@ -268,8 +287,7 @@ public struct FirstRunView: View {
                             .strokeBorder(keyFocused ? Color.accentColor.opacity(0.8) : Color.primary.opacity(0.14), lineWidth: keyFocused ? 1.5 : 0.75)
                     )
                 HStack(spacing: 10) {
-                    CardPillButton(title: "Пропустить", prominent: false, minWidth: 112, height: 32) { model.next() }
-                    CardPillButton(title: "Сохранить", prominent: true, disabled: model.keyDraft.isEmpty, minWidth: 112, height: 32) { model.saveKeyAndNext() }
+                    CardPillButton(title: "Подключить модель", prominent: false, disabled: model.keyDraft.isEmpty, minWidth: 112, height: 32) { model.saveKeyAndNext() }
                 }
             }
         case .microphone:

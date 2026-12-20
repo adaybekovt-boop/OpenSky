@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import Foundation
 
@@ -19,12 +20,27 @@ public struct OpCall: Sendable, Equatable, Hashable, Codable {
     }
 }
 
+/// The immutable targets of a review. These are kept inside this run, not written to disk or shown as IDs.
+struct WindowActionReview: @unchecked Sendable, Equatable {
+    let pid: pid_t
+    let elements: [AXUIElement]
+    let titles: [String]
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.pid == rhs.pid && lhs.titles == rhs.titles && lhs.elements.count == rhs.elements.count &&
+        zip(lhs.elements, rhs.elements).allSatisfy { CFEqual($0.0, $0.1) }
+    }
+}
+enum ReviewedTargets: Sendable, Equatable {
+    case tabs(String, [TabInfo])
+    case windows(WindowActionReview)
+}
 /// What the user must say yes to.
 public struct ConfirmationRequest: Sendable, Equatable {
     public var action: String
     public var recipient: String?
     public var detail: String?
     public var items: [String]
+    var reviewedTargets: ReviewedTargets?
 
     public init(action: String, recipient: String? = nil, detail: String? = nil, items: [String] = []) {
         self.action = action
@@ -106,6 +122,7 @@ public struct ExecContext: Sendable {
     public var onFirstAction: (@Sendable () -> Void)?
     public var tables: LibraryTables
     /// True when the user already said «да» to this very step.
+    var reviewedTargets: ReviewedTargets?
     public var confirmed: Bool = false
 
     public init(catalog: AppCatalog, hands: HandSet, options: RunOptions = RunOptions(), events: (any AgentEventSink)? = nil, onFirstAction: (@Sendable () -> Void)? = nil, tables: LibraryTables = .empty) {

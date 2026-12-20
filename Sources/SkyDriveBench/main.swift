@@ -199,6 +199,7 @@ final class SelfWindowAXVerifier: NSObject {
 struct SkyDriveBenchMain {
     static func main() async {
         let args = CommandLine.arguments
+        if args.count > 1, args[1] == "dialogue-probe" { DialogueProbe.run(); return }
         if args.count > 1, args[1] == "setup-scan" {
             await SetupScan.run(args: Array(args.dropFirst(2)))
             return

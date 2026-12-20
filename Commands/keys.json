@@ -447,7 +447,7 @@
           "op": "keys.scroll",
           "args": {
             "dir": "down",
-            "amount": "12"
+            "unit": "page"
           },
           "caption": "Прокрутить вниз"
         }
@@ -481,7 +481,7 @@
           "op": "keys.scroll",
           "args": {
             "dir": "up",
-            "amount": "12"
+            "unit": "page"
           },
           "caption": "Прокрутить вверх"
         }

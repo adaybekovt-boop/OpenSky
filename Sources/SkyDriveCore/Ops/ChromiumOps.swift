@@ -112,20 +112,22 @@ struct ChromiumOps: OperationHandler {
             if targets.isEmpty { return .refuse("Нет подходящих вкладок") }
             if targets.count > 1 {
                 let what = describe(op)
-                return .confirm(ConfirmationRequest(
+                var review = ConfirmationRequest(
                     action: "Закрыть вкладки: \(targets.count) (\(what))", recipient: app.displayName,
-                    items: targets.prefix(8).map(\.title)
-                ))
+                    items: targets.map(\.title)
+                )
+                review.reviewedTargets = .tabs(app.bundleID, targets)
+                return .confirm(review)
             }
             return .proceed
         case "br.window.close":
             let app = try resolveBrowser(op, ctx)
             try requireRunning(app, ctx)
             let tabs = visibleTabs(try await backend(ctx).listTabs(bundleID: app.bundleID), ctx, frontOnly: true)
-            if tabs.count > 1 {
-                return .confirm(ConfirmationRequest(action: "Закрыть окно с вкладками: \(tabs.count)", recipient: app.displayName, items: tabs.prefix(8).map(\.title)))
-            }
-            return .proceed
+            guard !tabs.isEmpty else { return .refuse("Нет открытых вкладок") }
+            var review = ConfirmationRequest(action: "Закрыть окно с вкладками: \(tabs.count)", recipient: app.displayName, items: tabs.map(\.title))
+            review.reviewedTargets = .tabs(app.bundleID, tabs)
+            return .confirm(review)
         default:
             return .proceed
         }
@@ -187,7 +189,11 @@ struct ChromiumOps: OperationHandler {
             let tabs = try await be.listTabs(bundleID: app.bundleID)
             let targets = try selectTargets(op, ctx, all: tabs)
             if targets.isEmpty { throw HandError.actionFailed("Нет подходящих вкладок") }
-            if targets.count > 1, !ctx.confirmed { throw HandError.actionFailed("Закрытие нескольких вкладок требует подтверждения") }
+            if targets.count > 1 || ctx.reviewedTargets != nil {
+                guard ctx.confirmed, ctx.reviewedTargets == .tabs(app.bundleID, targets) else {
+                    throw HandError.actionFailed("Список вкладок изменился. Ничего не закрыто; повторите команду.")
+                }
+            }
             try await be.closeTabs(bundleID: app.bundleID, tabs: targets)
             ClosedTabStack.shared.push(targets)
             return HandActionResult(tier: .appScript, summary: "Закрыто вкладок: \(targets.count)", detail: targets.map(\.title).joined(separator: " | "))
@@ -265,11 +271,14 @@ struct ChromiumOps: OperationHandler {
         case "br.window.close":
             try requireRunning(app, ctx)
             let tabs = visibleTabs(try await be.listTabs(bundleID: app.bundleID), ctx, frontOnly: true)
-            guard let win = tabs.first?.windowID else { throw HandError.actionFailed("Нет открытых окон") }
-            if tabs.count > 1, !ctx.confirmed { throw HandError.actionFailed("Закрытие окна с несколькими вкладками требует подтверждения") }
+            guard !tabs.isEmpty, ctx.confirmed, ctx.reviewedTargets == .tabs(app.bundleID, tabs) else {
+                throw HandError.actionFailed("Состав окна изменился. Ничего не закрыто; повторите команду.")
+            }
             ctx.markFirst()
-            try await be.closeWindow(bundleID: app.bundleID, windowID: win)
-            return HandActionResult(tier: .appScript, summary: "Окно закрыто")
+            // Close only the displayed IDs, never a new tab that appeared after this final check.
+            try await be.closeTabs(bundleID: app.bundleID, tabs: tabs)
+            ClosedTabStack.shared.push(tabs)
+            return HandActionResult(tier: .appScript, summary: "Запрошено закрытие вкладок окна: \(tabs.count)")
 
         case "br.tab.pin":
             try requireRunning(app, ctx)

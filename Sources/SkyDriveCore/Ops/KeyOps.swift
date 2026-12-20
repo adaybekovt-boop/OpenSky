@@ -18,7 +18,7 @@ public enum SyntheticEvent {
 struct KeyOps: OperationHandler {
     let ops = ["keys.press", "keys.type", "keys.scroll", "keys.click_at"]
 
-    func tier(of op: OpCall) -> HandTier { .keyEvents }
+    func tier(of op: OpCall) -> HandTier { op.name == "keys.scroll" ? .accessibility : .keyEvents }
 
     static let keyCodes: [String: CGKeyCode] = [
         "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15,
@@ -51,6 +51,8 @@ struct KeyOps: OperationHandler {
     }
 
     func preflight(_ op: OpCall, context ctx: ExecContext) async throws -> OpPreflight {
+        if op.name == "keys.click_at" { return .refuse(Self.manualClick) }
+        if op.name == "keys.scroll", op.args["unit"] != "page" { return .refuse(Self.manualScroll) }
         if op.name == "keys.type", let text = op.args["text"] {
             if let why = TypedTextGuard.refusal(for: text) { return .refuse(why) }
         }
@@ -59,6 +61,9 @@ struct KeyOps: OperationHandler {
 
     func perform(_ op: OpCall, context ctx: ExecContext) async throws -> HandActionResult {
         try Task.checkCancellation()
+        // Reject before reading/activating any target, requesting posting access or touching input.
+        if op.name == "keys.click_at" { throw HandError.actionFailed(Self.manualClick) }
+        if op.name == "keys.scroll" { return try Self.scrollFocusedArea(op, context: ctx) }
         if let id = op.args["app"], !id.isEmpty, let r = NSRunningApplication.runningApplications(withBundleIdentifier: id).first, !r.isActive {
             r.activate(options: [])
             try await Task.sleep(for: .milliseconds(120))
@@ -83,7 +88,7 @@ struct KeyOps: OperationHandler {
             let effect = await AXEffectProbe.observe(pid: AXEffectProbe.targetPID(op), during: post)
             let pretty = SlotResolver.prettyCombo(combo)
             switch effect {
-            case .confirmed: return HandActionResult(tier: .keyEvents, summary: "Нажато: \(pretty)", visibleConfirmed: true)
+            case .confirmed: return HandActionResult(tier: .keyEvents, summary: "Нажато: \(pretty)", visibleConfirmed: true, visualEvidence: .accessibilityEvent)
             case .noEffect: return HandActionResult(tier: .keyEvents, summary: "Нажато: \(pretty) · приложение не ответило", visibleConfirmed: false)
             case .unverifiable: return HandActionResult(tier: .keyEvents, summary: "Нажато: \(pretty)", visibleConfirmed: false)
             }
@@ -110,30 +115,68 @@ struct KeyOps: OperationHandler {
                 count += 1
             }
             return HandActionResult(tier: .keyEvents, summary: "Напечатано: \(count) симв.")
-        case "keys.scroll":
-            let dir = op.args["dir"] ?? "down"
-            let amount = Int32(try OpArgs.int(op, "amount", default: 8))
-            let dy: Int32 = dir == "up" ? amount : (dir == "down" ? -amount : 0)
-            let dx: Int32 = dir == "left" ? amount : (dir == "right" ? -amount : 0)
-            guard let e = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) else { throw HandError.actionFailed("Не удалось создать прокрутку") }
-            SyntheticEvent.tag(e)
-            ctx.markFirst()
-            e.post(tap: .cghidEventTap)
-            return HandActionResult(tier: .keyEvents, summary: "Прокрутка: \(dir)")
-        case "keys.click_at":
-            guard let x = Double(op.args["x"] ?? ""), let y = Double(op.args["y"] ?? "") else { throw HandError.actionFailed("Нет координат") }
-            let p = CGPoint(x: x, y: y)
-            ctx.markFirst()
-            for (type, button) in [(CGEventType.mouseMoved, CGMouseButton.left), (.leftMouseDown, .left), (.leftMouseUp, .left)] {
-                guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: button) else { continue }
-                SyntheticEvent.tag(e)
-                e.post(tap: .cghidEventTap)
-            }
-            return HandActionResult(tier: .keyEvents, summary: "Клик (\(Int(x)), \(Int(y)))", target: CGRect(x: x - 12, y: y - 12, width: 24, height: 24))
         default:
             throw HandError.unsupported("Неизвестная операция \(op.name)")
         }
     }
+    static let manualClick = "У элемента нет доступного действия. Нажмите его вручную: SKYNT не перемещает вашу мышь."
+    static let manualScroll = "Эту прокрутку нельзя выполнить без вашей мыши. Прокрутите вручную."
+
+    /// Only an advertised page-scroll on the focused accessibility hierarchy.
+    /// No pointer hit-test, no synthetic wheel, no application activation.
+    private static func scrollFocusedArea(_ op: OpCall, context ctx: ExecContext) throws -> HandActionResult {
+        let names = ["up": "AXScrollUpByPage", "down": "AXScrollDownByPage",
+                     "left": "AXScrollLeftByPage", "right": "AXScrollRightByPage"]
+        guard op.args["unit"] == "page", let name = names[op.args["dir"] ?? "down"],
+              let app = NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier,
+              app.processIdentifier != getpid(), op.args["app"].map({ $0 == "front" || $0 == id }) ?? true else {
+            throw HandError.actionFailed(manualScroll)
+        }
+        let pid = app.processIdentifier
+        try AXMenuTools.requireTrust(for: pid)
+        let axApp = AXUIElementCreateApplication(pid)
+        func attribute(_ element: AXUIElement, _ key: CFString) -> CFTypeRef? {
+            var out: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, key, &out) == .success ? out : nil
+        }
+        func element(_ value: CFTypeRef?) -> AXUIElement? {
+            guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            return (value as! AXUIElement)
+        }
+        guard let window = element(attribute(axApp, kAXFocusedWindowAttribute as CFString)),
+              attribute(window, kAXSubroleAttribute as CFString) as? String == "AXStandardWindow",
+              var node = element(attribute(axApp, kAXFocusedUIElementAttribute as CFString)) else {
+            throw HandError.actionFailed(manualScroll)
+        }
+        var candidate: AXUIElement?
+        var reachedWindow = false
+        for _ in 0..<24 {
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(node, &owner) == .success, owner == pid,
+                  let role = attribute(node, kAXRoleAttribute as CFString) as? String else { break }
+            let subrole = attribute(node, kAXSubroleAttribute as CFString) as? String
+            if subrole == "AXSecureTextField" || ["AXSheet","AXDialog"].contains(role) { break }
+            if CFEqual(node, window) { reachedWindow = true; break }
+            if candidate == nil, ["AXScrollArea", "AXWebArea"].contains(role) {
+                var actions: CFArray?
+                if AXUIElementCopyActionNames(node, &actions) == .success,
+                   (actions as? [String])?.contains(name) == true { candidate = node }
+            }
+            guard let next = element(attribute(node, kAXParentAttribute as CFString)) else { break }
+            node = next
+        }
+        try Task.checkCancellation()
+        guard reachedWindow, let candidate,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let stillFocused = element(attribute(axApp, kAXFocusedWindowAttribute as CFString)), CFEqual(window, stillFocused)
+        else { throw HandError.actionFailed(manualScroll) }
+        ctx.markFirst()
+        guard AXUIElementPerformAction(candidate, name as CFString) == .success else {
+            throw HandError.actionFailed(manualScroll)
+        }
+        return HandActionResult(tier: .accessibility, summary: "Прокрутка на страницу")
+    }
+
 }
 
 /// The agent never types card numbers or into password fields.

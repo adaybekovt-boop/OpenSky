@@ -6,6 +6,8 @@ public final class TraceSession: @unchecked Sendable {
     private let startInstant: ContinuousClock.Instant
     private let baseOffsetMs: Double
     private var trace: CommandTrace
+    private var markedFirstAction = false
+    private var markedFirstEffect = false
 
     public init(inputText: String, includeSpeechEnd: Bool = false) {
         self.startInstant = clock.now
@@ -34,7 +36,7 @@ public final class TraceSession: @unchecked Sendable {
         let speechEndDate = nowDate.addingTimeInterval(-textReadyOffset / 1000.0)
         let vadEndDate = nowDate.addingTimeInterval(-max(0, asrMs) / 1000.0)
         let initialEvents: [TraceEvent] = [
-            TraceEvent(stage: .speechEnd, offsetMs: 0, timestamp: speechEndDate, detail: "voice"),
+            TraceEvent(stage: .speechEnd, offsetMs: 0, timestamp: speechEndDate, detail: "estimated_from_durations"),
             TraceEvent(stage: .vadPauseEnd, offsetMs: max(0, vadPauseMs), timestamp: vadEndDate, detail: String(format: "vad_pause=%.2fms", vadPauseMs)),
             TraceEvent(stage: .textReady, offsetMs: textReadyOffset, timestamp: nowDate, detail: String(format: "asr=%.2fms interims=%d chars=%d", asrMs, interimCount, voiceInputText.count)),
         ]
@@ -45,20 +47,41 @@ public final class TraceSession: @unchecked Sendable {
         )
     }
 
-    public var id: UUID { trace.id }
+    /// Capture callbacks and ASR use the same monotonic clock as the hands. Never
+    /// reconstruct this origin from transcription duration; doing so loses queue time.
+    init(voiceInputText: String, capture: LiveVoiceMarks, interimCount: Int) {
+        self.startInstant = capture.speechEnd
+        self.baseOffsetMs = 0
+        let now = ContinuousClock.now
+        let originDate = Date().addingTimeInterval(-LiveVoiceMarks.ms(capture.speechEnd, now) / 1000)
+        func event(_ stage: TraceStage, _ when: ContinuousClock.Instant, _ note: String? = nil) -> TraceEvent {
+            let offset = LiveVoiceMarks.ms(capture.speechEnd, when)
+            return TraceEvent(stage: stage, offsetMs: offset,
+                              timestamp: originDate.addingTimeInterval(offset / 1000), detail: note)
+        }
+        self.trace = CommandTrace(inputText: voiceInputText, startedAt: originDate, events: [
+            event(.speechEnd, capture.speechEnd, "last_speech_sample/capture_callback"),
+            event(.vadPauseEnd, capture.vadDetected, "detector_returned"),
+            event(.asrStarted, capture.asrStarted),
+            event(.textReady, capture.textReady, "interims=\(interimCount) chars=\(voiceInputText.count)")
+        ])
+    }
+
+    public var id: UUID { lock.lock(); defer { lock.unlock() }; return trace.id }
     public var inputText: String { lock.lock(); defer { lock.unlock() }; return trace.inputText }
     public var routeName: String { lock.lock(); defer { lock.unlock() }; return trace.routeName ?? "" }
 
     public func mark(_ stage: TraceStage, detail: String? = nil) {
-        let elapsed = elapsedMs()
-        let nowDate = Date()
         lock.lock()
         defer { lock.unlock() }
-        // Avoid duplicating firstAction if parallel steps mark it simultaneously; keep earliest.
-        if stage == .firstAction && trace.events.contains(where: { $0.stage == .firstAction }) {
-            return
+        if stage == .firstAction {
+            guard !markedFirstAction else { return }
+            markedFirstAction = true
+        } else if stage == .visibleResult {
+            guard !markedFirstEffect else { return }
+            markedFirstEffect = true
         }
-        trace.events.append(TraceEvent(stage: stage, offsetMs: elapsed, timestamp: nowDate, detail: detail))
+        trace.events.append(TraceEvent(stage: stage, offsetMs: elapsedMs(), timestamp: Date(), detail: detail))
     }
 
     public func setSource(_ source: PlanSource) {

@@ -10,7 +10,7 @@ final class StopPanel {
     private var shown = false
 
     private func build() -> NSPanel {
-        let size = NSSize(width: 104, height: 38)
+        let size = NSSize(width: 104, height: 44)
         let p = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.isOpaque = false
         p.backgroundColor = .clear
@@ -22,6 +22,9 @@ final class StopPanel {
         p.sharingType = .none
 
         let button = StopButton(frame: NSRect(origin: .zero, size: size))
+        button.setAccessibilityElement(true)
+        button.setAccessibilityRole(.button)
+        button.setAccessibilityLabel("Остановить выполнение")
         button.onPress = { [weak self] in self?.onStop?() }
 
         let content: NSView
@@ -57,8 +60,8 @@ final class StopPanel {
     }
 
     func reposition() {
-        guard shown, let p = panel, let f = (NSScreen.screens.first ?? NSScreen.main)?.visibleFrame else { return }
-        p.setFrameOrigin(NSPoint(x: f.midX - p.frame.width / 2, y: f.minY + 28))
+        guard shown, let p = panel, let f = NotchLayout.screen?.visibleFrame else { return }
+        p.setFrameOrigin(NSPoint(x: f.midX - p.frame.width / 2, y: f.minY + 24))
     }
 
     /// Out of the way while a screenshot is taken.
@@ -83,6 +86,11 @@ final class StopButton: NSView {
     private var pressed = false { didSet { needsDisplay = true } }
     private var tracking: NSTrackingArea?
 
+    override func accessibilityPerformPress() -> Bool {
+        guard let onPress else { return false }
+        onPress()
+        return true
+    }
     override var acceptsFirstResponder: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }

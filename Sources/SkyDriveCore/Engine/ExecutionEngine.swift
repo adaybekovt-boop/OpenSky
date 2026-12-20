@@ -225,16 +225,20 @@ public actor ExecutionEngine {
 
     private func routeAndExecute(text: String, session: TraceSession, using router: CommandRouter) async -> ExecutionOutcome {
         guard let plan = router.route(text) else {
-            let err = EngineError.routeNotFound(text)
-            let finished = session.finish(status: .failed, error: err.localizedDescription)
-            await persist(finished)
-            return ExecutionOutcome(trace: finished, plan: nil, stepResults: [], snapshot: nil)
+            return await finishUnmatched(text: text, session: session)
         }
 
         session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
         session.mark(.planSelected, detail: "\(plan.routeName) (conf=\(String(format: "%.2f", plan.confidence)), steps=\(plan.steps.count))")
 
         return await execute(plan: plan, session: session)
+    }
+
+    func finishUnmatched(text: String, session: TraceSession) async -> ExecutionOutcome {
+        let err = EngineError.routeNotFound(text)
+        let finished = session.finish(status: .failed, error: err.localizedDescription)
+        await persist(finished)
+        return ExecutionOutcome(trace: finished, plan: nil, stepResults: [], snapshot: nil)
     }
 
     /// A phrase the speaker took back is recorded as cancelled, not as «not recognised».
@@ -351,9 +355,6 @@ public actor ExecutionEngine {
             }
 
             let summary = collectedResults.map(\.summary).joined(separator: "; ")
-            if collectedResults.contains(where: \.visibleConfirmed) {
-                traceSession.mark(.visibleResult, detail: summary)
-            }
             return await finish(traceSession, plan: plan, status: .succeeded, summary: summary, results: collectedResults, snapshot: latestSnap)
         } catch is CancellationError {
             return await finish(traceSession, plan: plan, status: .cancelled, error: HandError.cancelled.localizedDescription, results: collectedResults, snapshot: latestSnap)
@@ -494,7 +495,6 @@ public actor ExecutionEngine {
             return await finish(session, plan: plan, status: .failed, error: e.localizedDescription, results: results)
         }
         let summary = results.map(\.summary).joined(separator: "; ")
-        if results.contains(where: \.visibleConfirmed) { session.mark(.visibleResult, detail: summary) }
         return await finish(session, plan: plan, status: .succeeded, summary: summary, results: results, snapshot: results.compactMap(\.snapshot).last)
     }
 
@@ -616,9 +616,6 @@ public actor ExecutionEngine {
         switch step.action {
         case .clickElementRef(let ref):
             return axHand.elementFrame(ref: ref).map { CGPoint(x: $0.midX, y: $0.midY) }
-        case .op(let call) where call.name == "keys.click_at":
-            if let x = call.args["x"].flatMap(Double.init), let y = call.args["y"].flatMap(Double.init) { return CGPoint(x: x, y: y) }
-            return nil
         default:
             return nil
         }
@@ -636,7 +633,11 @@ public actor ExecutionEngine {
         }
         do {
             let result = try await perform(step, planConfirmed: planConfirmed, session: session)
-            session.mark(.firstAction, detail: "tier=\(step.action.tier.rawValue) \(step.description)")
+            // The hand calls onFirstAction at dispatch. Completion is not a substitute.
+            // A step reporting success alone does not imply a visible change.
+            if let evidence = result.visualEvidence {
+                session.mark(.visibleResult, detail: evidence.rawValue)
+            }
             session.mark(.stepFinished, detail: "\(index + 1)/\(total) ok \(result.summary)")
             events?.emit(.stepFinished(index: index, ok: true, target: result.target))
             await logStep(step, session: session, result: "ok", summary: result.summary, ms: elapsedMs())
@@ -785,12 +786,13 @@ public actor ExecutionEngine {
         if request == nil, RiskTable.classify(call) == .requiresConfirmation {
             request = ConfirmationRequest(action: step.description)
         }
-        if let request, !planConfirmed {
+        if let request, !planConfirmed || request.reviewedTargets != nil {
             guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
             guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
             try checkStop()
         }
         ctx.confirmed = true
+        ctx.reviewedTargets = request?.reviewedTargets
         return try await handler.perform(call, context: ctx)
     }
 

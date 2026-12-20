@@ -47,10 +47,17 @@ public enum HandError: Error, LocalizedError, Sendable, Equatable {
     }
 }
 
+/// Opt-in OS evidence, separate from a legacy handler's success/visibleConfirmed flag.
+public enum VisualEvidence: String, Sendable {
+    case targetActive = "workspace_target_active" // not proof that a URL has finished rendering
+    case accessibilityEvent = "ax_effect_notification"
+}
+
 public struct HandActionResult: Sendable {
     public let tier: HandTier
     public let summary: String
     public let visibleConfirmed: Bool
+    public let visualEvidence: VisualEvidence?
     public let detail: String?
     public let snapshot: WindowSnapshot?
     /// Text answer for the panel (clipboard contents, time, battery, …).
@@ -64,6 +71,7 @@ public struct HandActionResult: Sendable {
         tier: HandTier,
         summary: String,
         visibleConfirmed: Bool = true,
+        visualEvidence: VisualEvidence? = nil,
         detail: String? = nil,
         snapshot: WindowSnapshot? = nil,
         reply: String? = nil,
@@ -76,6 +84,7 @@ public struct HandActionResult: Sendable {
         self.tier = tier
         self.summary = summary
         self.visibleConfirmed = visibleConfirmed
+        self.visualEvidence = visualEvidence
         self.detail = detail
         self.snapshot = snapshot
     }

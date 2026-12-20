@@ -3,6 +3,7 @@ import Foundation
 public enum TraceStage: String, Codable, Sendable, CaseIterable {
     case speechEnd = "speech_end"
     case vadPauseEnd = "vad_pause_end"
+    case asrStarted = "asr_started"
     case interimTranscript = "interim_transcript"
     case textReady = "text_ready"
     case planSelected = "plan_selected"
@@ -67,6 +68,8 @@ public struct CommandTrace: Codable, Sendable, Equatable, Identifiable {
     public var events: [TraceEvent]
     /// reflex / memory / model — where the plan came from.
     public var planSource: String?
+    /// Absent on old JSONL. v2 does not treat completion as proof of a visible change.
+    public var latencySchemaVersion: Int?
 
     /// How many model requests this command cost (0 for reflex and memory plans).
     public var modelCalls: Int { events.filter { $0.stage == .modelCall }.count }
@@ -83,6 +86,7 @@ public struct CommandTrace: Codable, Sendable, Equatable, Identifiable {
         events: [TraceEvent] = [],
         planSource: String? = nil
     ) {
+        self.latencySchemaVersion = 2
         self.planSource = planSource
         self.id = id
         self.inputText = inputText
@@ -119,14 +123,8 @@ public struct CommandTrace: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var speechToVisibleResultMs: Double? {
-        guard let t0 = offsetMs(for: .speechEnd) else { return nil }
-        if let tv = offsetMs(for: .visibleResult) {
-            return max(0, tv - t0)
-        }
-        if let tc = offsetMs(for: .completed) {
-            return max(0, tc - t0)
-        }
-        return nil
+        guard let t0 = offsetMs(for: .speechEnd), let tv = offsetMs(for: .visibleResult) else { return nil }
+        return max(0, tv - t0)
     }
 
     public var textToPlanMs: Double? {
@@ -140,18 +138,17 @@ public struct CommandTrace: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var textToVisibleResultMs: Double? {
-        guard let t0 = offsetMs(for: .textReady) else { return nil }
-        if let tv = offsetMs(for: .visibleResult) {
-            return max(0, tv - t0)
-        }
-        if let tc = offsetMs(for: .completed) {
-            return max(0, tc - t0)
-        }
-        return nil
+        guard let t0 = offsetMs(for: .textReady), let tv = offsetMs(for: .visibleResult) else { return nil }
+        return max(0, tv - t0)
+    }
+
+    public var speechToCompletedMs: Double? {
+        guard status == .succeeded, let t0 = offsetMs(for: .speechEnd), let tc = offsetMs(for: .completed) else { return nil }
+        return max(0, tc - t0)
     }
 
     public var textToCompletedMs: Double? {
-        guard let t0 = offsetMs(for: .textReady), let tc = offsetMs(for: .completed) else { return nil }
+        guard status == .succeeded, let t0 = offsetMs(for: .textReady), let tc = offsetMs(for: .completed) else { return nil }
         return max(0, tc - t0)
     }
 

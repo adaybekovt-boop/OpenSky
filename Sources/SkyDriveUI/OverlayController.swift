@@ -22,6 +22,7 @@ final class OverlayWindow: NSWindow {
         isReleasedWhenClosed = false
         sharingType = .none          // our own cursor never ends up in screenshots the agent takes
         let v = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
+        v.setAccessibilityElement(false)
         v.wantsLayer = true
         contentView = v
         let root = v.layer!
@@ -67,6 +68,7 @@ final class OverlayWindow: NSWindow {
 
     /// The target flashes once when the click lands.
     func flashTarget(_ rect: CGRect) {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         let r = rect.insetBy(dx: -4, dy: -4)
         flash.path = roundedPath(r)
         let g = CAAnimationGroup()
@@ -118,11 +120,25 @@ public final class OverlayController {
     private let stopPanel = StopPanel()
     private let card = CardPanel()
     private var screenObserver: NSObjectProtocol?
+    private var motionObserver: NSObjectProtocol?
     /// Bumped whenever pending completions must not fire any more: a new flight, a stop, a hide.
     private var flightToken = 0
     private var hideEpoch = 0
 
     public init() {
+        motionObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.visible else { return }
+                if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                    self.flightToken += 1
+                    for window in self.windows.values {
+                        window.cursor.settleMotion()
+                        window.flash.removeAllAnimations()
+                    }
+                } else { self.current?.cursor.startBreathing() }
+                self.current?.cursor.setThinking(self.phase == .thinking)
+            }
+        }
         screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.screensChanged() }
         }
@@ -215,11 +231,10 @@ public final class OverlayController {
         visible = true
         hideEpoch += 1                      // a hide that is still fading out must not close what is shown now
         rebuildWindows()
-        let mouse = NSEvent.mouseLocation          // AppKit coordinates
-        let screen = screenContaining(mouse)
+        guard let screen = NotchLayout.screen else { return }
         current = windows[displayID(of: screen)]
         guard let w = current else { return }
-        w.cursor.holder.position = CGPoint(x: mouse.x - screen.frame.minX, y: mouse.y - screen.frame.minY)
+        w.cursor.holder.position = idleAnchor(on: screen)
         w.cursor.fadeIn()
         w.cursor.startBreathing()
         if !suspended { w.orderFrontRegardless() }
@@ -292,18 +307,22 @@ public final class OverlayController {
         }
         let was = current
         rebuildWindows()
-        let screen = screenContaining(NSEvent.mouseLocation)
+        guard let screen = current?.screen ?? NotchLayout.screen else { return }
         let now = windows[displayID(of: screen)]
         if let was, was !== now { was.cursor.stopBreathing(); was.cursor.setThinking(false); was.cursor.holder.opacity = 0 }
         current = now
         if let now, now !== was {
-            let mouse = NSEvent.mouseLocation
-            now.cursor.holder.position = CGPoint(x: mouse.x - screen.frame.minX, y: mouse.y - screen.frame.minY)
+            now.cursor.holder.position = idleAnchor(on: screen)
             now.cursor.fadeIn()
             now.cursor.startBreathing()
             now.cursor.setThinking(phase == .thinking)
-            now.cursor.setCaption(lastCaption, flipLeft: flipLeft)
+            now.cursor.setCaption(lastCaption, flipLeft: flipLeft, flipUp: flipUp)
         }
+    }
+
+    /// Own resting position just below the command surface, never sampled from the user’s pointer.
+    private func idleAnchor(on screen: NSScreen) -> CGPoint {
+        CGPoint(x: screen.frame.width / 2, y: max(30, NotchLayout.belowBarTop(on: screen) - screen.frame.minY - 88))
     }
 
     private func displayID(of screen: NSScreen) -> CGDirectDisplayID {
@@ -336,6 +355,12 @@ public final class OverlayController {
         flightToken += 1
         let token = flightToken
         guard cursorEnabled, let (w, p) = resolve(globalPoint) else { done?(); return }
+        if let targetScreen = w.screen, targetScreen != NotchLayout.screen {
+            NotchLayout.activeScreenOverride = targetScreen
+            onScreensChanged?()
+            card.reposition()
+            stopPanel.reposition()
+        }
         if let old = current, old !== w {
             // Another display: the old cursor leaves, the new one appears at the target (no flight across the gap).
             old.cursor.cancelFlight()
@@ -348,11 +373,11 @@ public final class OverlayController {
             w.cursor.holder.position = p
             w.cursor.fadeIn()
             w.cursor.startBreathing()
-            w.cursor.setCaption(lastCaption, flipLeft: flipLeft)
+            w.cursor.setCaption(lastCaption, flipLeft: flipLeft, flipUp: flipUp)
             if !suspended { w.orderFrontRegardless() }
         }
         if let local = local(of: ringRect, in: w) { w.showTarget(local) }
-        flipCaption(p.x + 260 > (w.screen?.frame.width ?? .greatestFiniteMagnitude))
+        flipCaption(left: p.x + 250 > w.frame.width, up: p.y < 46)
         w.cursor.fly(to: p, speed: CursorSpeed.stored) { [weak self] in
             // A newer flight, a stop or a hide cancels this arrival.
             guard let self, self.flightToken == token else { return }
@@ -366,10 +391,11 @@ public final class OverlayController {
 
     private var lastCaption: String?
     private var flipLeft = false
+    private var flipUp = false
 
     private func syncStopPanelVisibility() {
         let active = phase == .thinking || phase == .acting || phase == .awaitingConfirmation
-        if active && !NotchLayout.pillExpanded {
+        if active {
             stopPanel.show()
         } else {
             stopPanel.hide()
@@ -378,13 +404,14 @@ public final class OverlayController {
 
     private func setCaption(_ text: String?) {
         lastCaption = text
-        current?.cursor.setCaption(text, flipLeft: flipLeft, scale: current?.backingScaleFactor)
+        current?.cursor.setCaption(text, flipLeft: flipLeft, flipUp: flipUp, scale: current?.backingScaleFactor)
     }
 
-    private func flipCaption(_ flip: Bool) {
-        guard flip != flipLeft else { return }
-        flipLeft = flip
-        current?.cursor.setCaption(lastCaption, flipLeft: flip, scale: current?.backingScaleFactor)
+    private func flipCaption(left: Bool, up: Bool) {
+        guard left != flipLeft || up != flipUp else { return }
+        flipLeft = left
+        flipUp = up
+        current?.cursor.setCaption(lastCaption, flipLeft: left, flipUp: up, scale: current?.backingScaleFactor)
     }
 }
 

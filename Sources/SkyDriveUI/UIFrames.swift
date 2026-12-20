@@ -30,23 +30,33 @@ public enum UIFrames {
             vm.agentPhase = .thinking
             out += try save(pill(vm, state: expanded, size: NotchLayout.pillSize), "pill_thinking_\(suffix)", dark: dark, radius: NotchLayout.pillSize.height / 2, to: directory)
 
+            vm.agentPhase = .acting
+            out += try save(pill(vm, state: expanded, size: NotchLayout.pillSize), "pill_acting_\(suffix)", dark: dark, radius: 26, to: directory)
+            vm.agentPhase = .awaitingConfirmation
+            out += try save(pill(vm, state: expanded, size: NotchLayout.pillSize), "pill_approval_\(suffix)", dark: dark, radius: 26, to: directory)
+
             // Cards.
             let card = CardPanel()
-            out += try save(card.makeContentView(kind: .question, lines: ["Отправить сообщение: «я опаздываю»", "Маша"], primary: "Да", secondary: "Нет", width: CardPanel.width),
+            out += try save(card.makeContentView(kind: .question, lines: ["Отправить сообщение: «я опаздываю»", "Маша"], primary: "Отправить", secondary: "Отмена", width: CardPanel.width),
                             "card_question_\(suffix)", dark: dark, radius: 22, width: CardPanel.width, to: directory)
-            out += try save(card.makeContentView(kind: .permission, lines: ["Универсальный доступ", "Нажимать кнопки в других приложениях"], primary: "Открыть", secondary: "Позже", width: CardPanel.width),
+            out += try save(card.makeContentView(kind: .permission, lines: ["Универсальный доступ", "Нажимать кнопки в других приложениях"], primary: "Открыть настройки", secondary: "Не сейчас", width: CardPanel.width),
                             "card_permission_\(suffix)", dark: dark, radius: 22, width: CardPanel.width, to: directory)
+            for full in [false, true] {
+                let titles = (1...19).map { "Вкладка \($0)" }
+                let review = card.makeContentView(kind: .question, lines: ["Закрыть вкладки", "Тестовый браузер"], primary: "Закрыть", secondary: "Отмена", width: CardPanel.width, items: titles, expanded: full)
+                out += try save(review, "card_19_\(full ? "full" : "preview")_\(suffix)", dark: dark, radius: 24, width: CardPanel.width, to: directory)
+            }
             let noteW = card.preferredWidth(kind: .note, lines: ["Громкость 40%"])
             out += try save(card.makeContentView(kind: .note, lines: ["Громкость 40%"], primary: nil, secondary: nil, width: noteW),
                             "card_reply_\(suffix)", dark: dark, radius: 22, width: noteW, to: directory)
 
             // Windows.
             let settings = SettingsView(model: SettingsModel(viewModel: vm))
-            out += try saveWindow(AnyView(settings), "settings_\(suffix)", dark: dark, size: CGSize(width: 460, height: 390), to: directory)
+            out += try saveWindow(AnyView(settings), "settings_\(suffix)", dark: dark, size: CGSize(width: 560, height: 728), to: directory)
             vm.scanDone = 214; vm.scanTotal = 361
             for step in FirstRunStep.allCases {
                 let model = FirstRunModel(viewModel: vm, startingAt: step, autoScan: false)
-                out += try saveWindow(AnyView(FirstRunView(model: model)), "firstrun_\(step.rawValue + 1)_\(suffix)", dark: dark, size: CGSize(width: 400, height: 360), to: directory)
+                out += try saveWindow(AnyView(FirstRunView(model: model)), "firstrun_\(step.rawValue + 1)_\(suffix)", dark: dark, size: CGSize(width: 520, height: 420), to: directory)
             }
         }
         return out
