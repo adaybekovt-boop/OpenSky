@@ -28,10 +28,12 @@ private func mapper() -> ToolMapper {
 
 @Suite("Agent tools 2.0")
 struct AgentToolsEngineTests {
-    private func agent(_ turns: [StubProvider.Turn], elements: [SnapshotElement]) -> (ModelAgent, StubProvider, MockSnapshotEngine) {
+    private func agent(_ turns: [StubProvider.Turn], elements: [SnapshotElement]) async -> (ModelAgent, StubProvider, MockSnapshotEngine) {
         let mock = MockSnapshotEngine(elements: elements)
         let engine = ExecutionEngine(axHand: AccessibilityHand(snapshotEngine: mock), traceRecorder: TraceRecorder(logFileURL: nil),
                                      registry: OpRegistry(handlers: []))
+        // A fixed front app: the shield and consent binding never ask the real one (no Accessibility calls in tests).
+        await engine.setFrontAppResolver { FrontApp(pid: 1, bundleID: "test.front", name: "Окно") }
         let stub = StubProvider(turns: turns)
         let agent = ModelAgent(provider: stub, engine: engine, catalog: AppCatalog(entries: []),
                                library: CommandLibrary(commands: [], tables: .empty, knownOps: nil), speed: .fast)
@@ -40,7 +42,7 @@ struct AgentToolsEngineTests {
 
     @Test("click_element with one clear match presses it with no second model turn")
     func clickOneTurn() async {
-        let (a, stub, mock) = agent([.init(events: [call("c", "click_element", #"{"query":"Поиск","role":"button"}"#), .finished(.toolUse, ModelUsage())])],
+        let (a, stub, mock) = await agent([.init(events: [call("c", "click_element", #"{"query":"Поиск","role":"button"}"#), .finished(.toolUse, ModelUsage())])],
                                     elements: [SnapshotElement(ref: 1, axRole: "AXTextField", russianRole: "поле", title: "Поиск"),
                                                SnapshotElement(ref: 2, axRole: "AXButton", russianRole: "кнопка", title: "Поиск")])
         let out = await a.run(text: "нажми поиск")
@@ -51,7 +53,7 @@ struct AgentToolsEngineTests {
 
     @Test("several equal matches go back to the model as refs, and its click lands on the one it chose")
     func clickAmbiguous() async throws {
-        let (a, stub, mock) = agent([
+        let (a, stub, mock) = await agent([
             .init(events: [call("c", "click_element", #"{"query":"Подробнее"}"#), .finished(.toolUse, ModelUsage())]),
             .init(events: [call("k", "click", #"{"ref":"@9"}"#), .finished(.toolUse, ModelUsage())]),
         ], elements: [SnapshotElement(ref: 4, axRole: "AXButton", russianRole: "кнопка", title: "Подробнее"),
