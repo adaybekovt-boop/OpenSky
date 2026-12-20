@@ -17,9 +17,11 @@ public struct VoiceSessionConfig: Codable, Sendable, Equatable {
     public var interimIntervalMs: Double
     /// Minimum buffered speech (ms) before running the first interim re-transcription.
     public var minInterimAudioMs: Double
-    /// Permit early execution on an incomplete/interim utterance ONLY for reversible commands
-    /// after `earlyStartStableCount` identical consecutive interim matches and no incomplete cues.
-    /// Off by default until verified safe against self-corrections.
+    /// Early start = speculative execution: while the phrase is still being spoken, its interim transcripts may
+    /// run only the allowed reversible part early (quiet app launch, tab search, window read, element lookup).
+    /// The capture keeps listening; the final transcript always runs the normal way and is reconciled with what
+    /// ran early. A launch waits for `earlyStartStableCount` identical consecutive interim plans and a complete phrase.
+    /// Self-corrections and negations void the current plan version. No interims (LoadGovernor) ⇒ no speculation.
     public var allowEarlyStart: Bool
     public var earlyStartStableCount: Int
 
@@ -27,7 +29,7 @@ public struct VoiceSessionConfig: Codable, Sendable, Equatable {
         vadSettings: SileroVADSettings = SileroVADSettings(),
         interimIntervalMs: Double = 300.0,
         minInterimAudioMs: Double = 700.0,
-        allowEarlyStart: Bool = false,
+        allowEarlyStart: Bool = true,
         earlyStartStableCount: Int = 2
     ) {
         self.vadSettings = vadSettings
@@ -73,9 +75,14 @@ public actor VoiceSessionController {
     private var beforeExecution: (@MainActor @Sendable () -> Void)?
     private var reuseContext: BatchWindowReuseContext?
     private var interimHistory: [InterimUpdate] = []
-    private var lastInterimRouteKey: String?
-    private var stableRouteStreak: Int = 0
-    private var earlyStarted: Bool = false
+    /// Speculative execution of the current phrase: plan versions, what ran, the gate the engine checks.
+    private var speculation = SpeculationLedger()
+    private let speculationGate = SpeculationGate()
+    private var speculationTasks: [Task<Void, Never>] = []
+    /// Bumped whenever the speculation of a phrase is settled or dropped: a step that lands later is undone, not kept.
+    private var speculationGeneration = 0
+    /// The engine's stop count when this phrase began: any stop during the phrase ends its speculation for good.
+    private var speculationEpoch = 0
     private var lastInterimSampleCount = 0
 
     private var onInterimCallback: (@Sendable (InterimUpdate) -> Void)?
@@ -144,13 +151,13 @@ public actor VoiceSessionController {
         captureID += 1
         let id = captureID
         await vad.reset()
+        let epoch = await runtime.engine.stopEpoch
         guard id == captureID else { throw CancellationError() }
         try Task.checkCancellation()
         activeRecordingBuffer.removeAll(keepingCapacity: true)
         interimHistory.removeAll(keepingCapacity: true)
-        lastInterimRouteKey = nil
-        stableRouteStreak = 0
-        earlyStarted = false
+        resetSpeculation()
+        speculationEpoch = epoch
         reuseContext = BatchWindowReuseContext()
         recordingStartInstant = ContinuousClock().now
         lastSpeechInstant = nil
@@ -171,10 +178,11 @@ public actor VoiceSessionController {
         return toggleMs
     }
 
-    /// Stops active capture while keeping the microphone warm.
+    /// Stops active capture while keeping the microphone warm. Speculation of the dropped phrase is cancelled and undone.
     public func stopListening() {
         captureID += 1
         endCapture()
+        discardSpeculation()
     }
 
     private func endCapture() {
@@ -229,6 +237,7 @@ public actor VoiceSessionController {
         } catch {
             guard id == captureID else { return false }
             endCapture()
+            discardSpeculation()
             fail("Ошибка VAD: \(error.localizedDescription)")
             return false
         }
@@ -256,7 +265,7 @@ public actor VoiceSessionController {
     }
 
     private func runInterimPass() async {
-        guard isListening, !earlyStarted else { return }
+        guard isListening else { return }
         let id = captureID
         let minimum = max(config.minInterimAudioMs, LoadGovernor.now().minInterimAudioMs)
         // Power mode may change while the interim loop sleeps (minimal uses infinity).
@@ -271,61 +280,118 @@ public actor VoiceSessionController {
         guard let transcription = try? await asr.transcribe(snapshotSamples, reuse: reuseContext) else { return }
         guard id == captureID, isListening, !Task.isCancelled, !transcription.normalizedText.isEmpty else { return }
 
-        let router = runtime.router
-        // Only memoize a passive preview. If the user enabled early execution
-        // every candidate still takes the original full routing/safety path.
-        let plan = config.allowEarlyStart ? router.route(transcription.normalizedText)
-            : previewMemo.preview(transcription.normalizedText, using: router.route)
-        let incomplete = SpeechTextProcessor.isLikelyIncomplete(transcription.normalizedText)
+        // The preview is memoized per text. Speculation only ever runs its allowed part early, and the final
+        // transcript is always routed afresh, so the memo never decides what the command does.
+        let plan = previewMemo.preview(transcription.normalizedText, using: runtime.router.route)
+        let update = interimUpdate(transcription, plan: plan)
+        interimHistory.append(update)
+        onInterimCallback?(update)
+        if config.allowEarlyStart {
+            await speculate(on: transcription.normalizedText, plan: plan, incomplete: update.isIncomplete, id: id, inline: false)
+        }
+    }
+
+    private func interimUpdate(_ t: ASRTranscription, plan: ExecutionPlan?) -> InterimUpdate {
         let isReversible = plan.map { p in
             p.steps.allSatisfy { runtime.engine.riskPolicy.classify($0.action) == .reversible }
         } ?? false
-
-        let update = InterimUpdate(
-            rawText: transcription.rawText,
-            normalizedText: transcription.normalizedText,
+        return InterimUpdate(
+            rawText: t.rawText,
+            normalizedText: t.normalizedText,
             routeName: plan?.routeName,
             isReversible: isReversible,
-            isIncomplete: incomplete,
-            asrDurationMs: transcription.durationMs,
-            audioSeconds: transcription.audioDurationSeconds
+            isIncomplete: SpeechTextProcessor.isLikelyIncomplete(t.normalizedText),
+            asrDurationMs: t.durationMs,
+            audioSeconds: t.audioDurationSeconds
         )
-        interimHistory.append(update)
-        onInterimCallback?(update)
+    }
 
-        // Optional early start: strictly reversible, complete, stable across consecutive interim passes
-        if config.allowEarlyStart, let plan, !plan.routeName.hasPrefix("dialogue."), isReversible, !incomplete {
-            let key = "\(plan.routeName)::\(plan.steps.map(\.description).joined(separator: "|"))"
-            if key == lastInterimRouteKey {
-                stableRouteStreak += 1
-            } else {
-                lastInterimRouteKey = key
-                stableRouteStreak = 1
-            }
-            if stableRouteStreak >= config.earlyStartStableCount {
-                earlyStarted = true
-                stopListening()
-                let outcome = await runtime.engine.executeVoice(
-                    text: transcription.normalizedText,
-                    vadPauseMs: 0,
-                    asrMs: transcription.durationMs,
-                    interimCount: interimHistory.count,
-                    using: runtime.router
-                )
-                let voiceOutcome = VoiceCommandOutcome(
-                    rawTranscript: transcription.rawText,
-                    finalTranscript: transcription.normalizedText,
-                    selfCorrection: SpeechTextProcessor.resolveSelfCorrection(transcription.normalizedText),
-                    interimUpdates: interimHistory,
-                    vadPauseMs: 0,
-                    vadComputeMs: 0,
-                    asrDurationMs: transcription.durationMs,
-                    triggeredEarly: true,
-                    execution: outcome
-                )
-                onFinalCallback?(voiceOutcome)
+    // MARK: - Speculative execution
+
+    /// Tests have no ASR: they feed an interim transcript here and it takes the same path as a live interim pass.
+    func feedInterimForTesting(_ text: String) async {
+        guard isListening else { return }
+        let plan = previewMemo.preview(text, using: runtime.router.route)
+        await speculate(on: text, plan: plan, incomplete: SpeechTextProcessor.isLikelyIncomplete(text), id: captureID, inline: true)
+    }
+
+    /// Tests: what the final transcript would be reconciled with.
+    func settleSpeculationForTesting() async -> SpeculationReport { await settleSpeculation() }
+
+    /// One interim revision: local intent → preliminary plan version → only its allowed steps start, tied to the version.
+    /// The capture is not touched: the user keeps talking and the next interim may revise or void this version.
+    /// `inline`: wait for the steps (deterministic replay) instead of running them beside the capture.
+    private func speculate(on text: String, plan: ExecutionPlan?, incomplete: Bool, id: Int, inline: Bool) async {
+        let engine = runtime.engine
+        let epoch = speculationEpoch
+        guard id == captureID, isListening || inline else { return }
+        // Window reads cost CPU: only when the governor allows full speed (no heat, no battery saving).
+        let windowReads = LoadGovernor.now().level == .full && runtime.axHand.isTrusted()
+        let intent = SpeculativePlanner.intent(text: text, plan: plan, router: runtime.router, risk: engine.riskPolicy,
+                                               axTrusted: windowReads)
+        let (start, invalidated) = speculation.observe(intent, incomplete: incomplete, stableCount: config.earlyStartStableCount)
+        speculationGate.set(revision: speculation.revision)
+        if invalidated {
+            // The version these steps belong to is void: whatever has not started never will.
+            for t in speculationTasks { t.cancel() }
+        }
+        guard !start.isEmpty else { return }
+        let revision = speculation.revision
+        let gate = speculationGate
+        let generation = speculationGeneration
+        let previous = speculationTasks.last
+        let task = Task { [weak self] in
+            await previous?.value                 // one speculative step at a time, in order
+            for kind in start {
+                guard !Task.isCancelled, let self else { return }
+                guard let rec = await engine.speculate(kind, revision: revision, gate: gate, epoch: epoch) else { continue }
+                await self.recordSpeculation(rec, generation: generation)
             }
         }
+        speculationTasks.append(task)
+        if inline { await task.value }
+    }
+
+    private func recordSpeculation(_ rec: SpeculativeRecord, generation: Int) async {
+        guard generation == speculationGeneration else {
+            // The phrase was dropped while this step was in flight: take a launch back at once.
+            if rec.launchedApp, case .openApp(let app) = rec.kind { await runtime.engine.undoSpeculativeLaunch(app) }
+            return
+        }
+        speculation.record(rec)
+    }
+
+    /// Speech is over: no new speculative effect may start, and the ones in flight finish before the final command.
+    private func settleSpeculation() async -> SpeculationReport {
+        speculationGate.close()
+        let tasks = speculationTasks
+        speculationTasks.removeAll()
+        for t in tasks { await t.value }
+        let report = speculation.report()
+        speculation.reset()
+        speculationGeneration += 1
+        return report
+    }
+
+    private func resetSpeculation() {
+        for t in speculationTasks { t.cancel() }
+        speculationTasks.removeAll()
+        speculation.reset()
+        speculationGate.reset()
+        speculationGeneration += 1
+    }
+
+    /// The phrase will not become a command (stop, withdrawal, silence, a «да»): cancel and undo everything early.
+    private func discardSpeculation() {
+        speculationGate.close()
+        for t in speculationTasks { t.cancel() }
+        speculationTasks.removeAll()
+        let report = speculation.report()
+        speculation.reset()
+        speculationGeneration += 1
+        guard !report.launches.isEmpty else { return }
+        let rt = runtime
+        Task { await rt.discardSpeculation(report) }
     }
 
     private func finalizeUtterance(
@@ -334,8 +400,9 @@ public actor VoiceSessionController {
         vadComputeMs: Double,
         speechEndInstant: ContinuousClock.Instant?, vadDetected: ContinuousClock.Instant
     ) async {
-        guard !earlyStarted else { return }
         let epochAtStart = await runtime.engine.stopEpoch
+        // Speech is over: speculation stops starting steps now; in-flight ones are awaited before the final run.
+        speculationGate.close()
         do {
             let asrStarted = ContinuousClock.now
             let transcription = try await asr.transcribe(samples, reuse: reuseContext)
@@ -343,12 +410,14 @@ public actor VoiceSessionController {
             // «Стоп» pressed while the phrase was being recognised: the phrase is dropped, not run.
             guard id == captureID else { return }
             if await runtime.engine.stopEpoch != epochAtStart {
+                discardSpeculation()
                 onStatusCallback?("Остановлено")
                 return
             }
             // A cough or a door: nothing was said. Not a command (an empty text would reach the model), but the
             // hands-free session still has to hear the next phrase, so the UI gets an outcome without a run.
             if transcription.normalizedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                discardSpeculation()
                 onFinalCallback?(VoiceCommandOutcome(
                     rawTranscript: transcription.rawText, finalTranscript: "", selfCorrection: .unchanged(""),
                     interimUpdates: interimHistory, vadPauseMs: vadPauseMs, vadComputeMs: vadComputeMs,
@@ -357,6 +426,7 @@ public actor VoiceSessionController {
             }
             // A question is waiting for «да» / «нет»: this phrase is the answer and is not a command.
             if runtime.broker.pending != nil, runtime.broker.handleSpoken(transcription.normalizedText) {
+                discardSpeculation()
                 onStatusCallback?("Ответ: «\(transcription.normalizedText)»")
                 var answered = VoiceCommandOutcome(
                     rawTranscript: transcription.rawText, finalTranscript: transcription.normalizedText,
@@ -384,6 +454,7 @@ public actor VoiceSessionController {
                     triggeredEarly: false,
                     execution: nil
                 )
+                discardSpeculation()
                 onStatusCallback?("Отменено самопоправкой: «\(transcription.rawText)»")
                 onFinalCallback?(abortedOutcome)
                 return
@@ -391,13 +462,17 @@ public actor VoiceSessionController {
 
             // The same path as typed text: router → remembered plan → model. The voice timings stay in the Trace.
             await beforeExecution?()
+            let report = await settleSpeculation()
             let epoch = await runtime.engine.stopEpoch
-            guard id == captureID, epoch == epochAtStart else { return }
+            guard id == captureID, epoch == epochAtStart else {
+                if !report.launches.isEmpty { await runtime.discardSpeculation(report) }
+                return
+            }
             var timing = SkyDriveRuntime.VoiceTiming(vadPauseMs: vadPauseMs, asrMs: transcription.durationMs,
                                                   interimCount: interimHistory.count)
             timing.capture = LiveVoiceMarks(speechEnd: speechEndInstant, vadDetected: vadDetected,
                                             asrStarted: asrStarted, textReady: textReady)
-            let execOutcome = await runtime.run(command: resolvedText, voice: timing)
+            let execOutcome = await runtime.run(command: resolvedText, voice: timing, speculation: report)
             let voiceOutcome = VoiceCommandOutcome(
                 rawTranscript: transcription.rawText,
                 finalTranscript: resolvedText,
@@ -406,12 +481,13 @@ public actor VoiceSessionController {
                 vadPauseMs: vadPauseMs,
                 vadComputeMs: vadComputeMs,
                 asrDurationMs: transcription.durationMs,
-                triggeredEarly: false,
+                triggeredEarly: report.records.contains(where: \.ok),
                 execution: execOutcome
             )
             onFinalCallback?(voiceOutcome)
         } catch {
             guard id == captureID else { return }
+            discardSpeculation()
             fail("Ошибка Parakeet v3: \(error.localizedDescription)")
         }
     }
@@ -438,9 +514,10 @@ public actor VoiceSessionController {
         var localInterims: [InterimUpdate] = []
         var localReuse = BatchWindowReuseContext()
         var speechActive = false
-        var localEarlyTriggered = false
-        var localStreak = 0
-        var localLastKey: String?
+        // Speculation mirrors the live loop, inline: the same planner, plan versions, gate and reconciliation.
+        let speculating = config.allowEarlyStart && executeAction && runInterimPasses
+        resetSpeculation()
+        speculationEpoch = await runtime.engine.stopEpoch
 
         var offset = 0
         while offset < samples16k.count {
@@ -456,51 +533,37 @@ public actor VoiceSessionController {
                 case .speechStarted:
                     speechActive = true
                 case .speechEnded(let lastSpeechSample, let detectedAtSample, let vadComputeMs):
-                    if localEarlyTriggered {
-                        // Already triggered early on this segment; reset for any trailing speech (e.g. self-correction!)
-                        utteranceBuffer.removeAll(keepingCapacity: true)
-                        localInterims.removeAll(keepingCapacity: true)
-                        localReuse = BatchWindowReuseContext()
-                        lastInterimSampleCount = 0
-                        speechActive = false
-                        localEarlyTriggered = false
-                        localStreak = 0
-                        localLastKey = nil
-                        continue
-                    }
-
                     let vadPauseMs = Double(detectedAtSample - lastSpeechSample) / 16.0
+                    speculationGate.close()
                     let transcription = try await asr.transcribe(utteranceBuffer, reuse: localReuse)
                     let correction = SpeechTextProcessor.resolveSelfCorrection(transcription.normalizedText)
+                    let report = await settleSpeculation()
 
                     let execOutcome: ExecutionOutcome?
                     let finalText: String
                     switch correction {
-                    case .unchanged(let t):
+                    case .unchanged(let t), .corrected(_, let t, _):
                         finalText = t
-                        execOutcome = executeAction
-                            ? await runtime.engine.executeVoice(
+                        if !executeAction {
+                            execOutcome = nil
+                        } else if report.isEmpty {
+                            execOutcome = await runtime.engine.executeVoice(
                                 text: finalText,
                                 vadPauseMs: vadPauseMs,
                                 asrMs: transcription.durationMs,
                                 interimCount: localInterims.count,
                                 using: runtime.router
                             )
-                            : nil
-                    case .corrected(_, let t, _):
-                        finalText = t
-                        execOutcome = executeAction
-                            ? await runtime.engine.executeVoice(
-                                text: finalText,
-                                vadPauseMs: vadPauseMs,
-                                asrMs: transcription.durationMs,
-                                interimCount: localInterims.count,
-                                using: runtime.router
-                            )
-                            : nil
+                        } else {
+                            execOutcome = await runtime.run(
+                                command: finalText,
+                                voice: .init(vadPauseMs: vadPauseMs, asrMs: transcription.durationMs, interimCount: localInterims.count),
+                                speculation: report)
+                        }
                     case .aborted:
                         finalText = transcription.normalizedText
                         execOutcome = nil
+                        if !report.launches.isEmpty { await runtime.discardSpeculation(report) }
                     }
 
                     outcomes.append(VoiceCommandOutcome(
@@ -511,7 +574,7 @@ public actor VoiceSessionController {
                         vadPauseMs: vadPauseMs,
                         vadComputeMs: vadComputeMs,
                         asrDurationMs: transcription.durationMs,
-                        triggeredEarly: false,
+                        triggeredEarly: report.records.contains(where: \.ok),
                         execution: execOutcome
                     ))
 
@@ -520,69 +583,28 @@ public actor VoiceSessionController {
                     localReuse = BatchWindowReuseContext()
                     lastInterimSampleCount = 0
                     speechActive = false
-                    localStreak = 0
-                    localLastKey = nil
+                    resetSpeculation()
+                    speculationEpoch = await runtime.engine.stopEpoch
                 }
             }
 
             // Periodic interim re-transcription while speaking (mirrors live microphone interim loop)
-            if runInterimPasses, speechActive, !localEarlyTriggered,
+            if runInterimPasses, speechActive,
                utteranceBuffer.count >= minInterimSamples,
                utteranceBuffer.count - lastInterimSampleCount >= interimStepSamples {
                 lastInterimSampleCount = utteranceBuffer.count
                 if let interimASR = try? await asr.transcribe(utteranceBuffer, reuse: localReuse),
                    !interimASR.normalizedText.isEmpty {
                     let plan = runtime.router.route(interimASR.normalizedText)
-                    let incomplete = SpeechTextProcessor.isLikelyIncomplete(interimASR.normalizedText)
-                    let isReversible = plan.map { p in
-                        p.steps.allSatisfy { runtime.engine.riskPolicy.classify($0.action) == .reversible }
-                    } ?? false
-                    let upd = InterimUpdate(
-                        rawText: interimASR.rawText,
-                        normalizedText: interimASR.normalizedText,
-                        routeName: plan?.routeName,
-                        isReversible: isReversible,
-                        isIncomplete: incomplete,
-                        asrDurationMs: interimASR.durationMs,
-                        audioSeconds: interimASR.audioDurationSeconds
-                    )
+                    let upd = interimUpdate(interimASR, plan: plan)
                     localInterims.append(upd)
-
-                    if config.allowEarlyStart, let plan, !plan.routeName.hasPrefix("dialogue."), isReversible, !incomplete {
-                        let key = "\(plan.routeName)::\(plan.steps.map(\.description).joined(separator: "|"))"
-                        if key == localLastKey {
-                            localStreak += 1
-                        } else {
-                            localLastKey = key
-                            localStreak = 1
-                        }
-                        if localStreak >= config.earlyStartStableCount {
-                            localEarlyTriggered = true
-                            let execOutcome = executeAction
-                                ? await runtime.engine.executeVoice(
-                                    text: interimASR.normalizedText,
-                                    vadPauseMs: 0,
-                                    asrMs: interimASR.durationMs,
-                                    interimCount: localInterims.count,
-                                    using: runtime.router
-                                )
-                                : nil
-                            outcomes.append(VoiceCommandOutcome(
-                                rawTranscript: interimASR.rawText,
-                                finalTranscript: interimASR.normalizedText,
-                                selfCorrection: SpeechTextProcessor.resolveSelfCorrection(interimASR.normalizedText),
-                                interimUpdates: localInterims,
-                                vadPauseMs: 0,
-                                vadComputeMs: 0,
-                                asrDurationMs: interimASR.durationMs,
-                                triggeredEarly: true,
-                                execution: execOutcome
-                            ))
-                        }
+                    if speculating {
+                        await speculate(on: interimASR.normalizedText, plan: plan, incomplete: upd.isIncomplete, id: captureID, inline: true)
                     }
                 }
             }
         }
+        if !speculation.report().launches.isEmpty { discardSpeculation() }
 
         return outcomes
     }

@@ -20,6 +20,14 @@ public enum TraceStage: String, Codable, Sendable, CaseIterable {
     case modelResponse = "model_response"
     case confirmationAsked = "confirmation_asked"
     case confirmationResult = "confirmation_result"
+    /// A step that ran while the user was still speaking (offset is before speech_end when it was early).
+    case speculativeStep = "speculative_step"
+    /// A step of the final plan that speculation had already done: not repeated.
+    case speculativeReused = "speculative_reused"
+    /// Something speculation did that the final command did not need, taken back (an app hidden).
+    case speculativeUndone = "speculative_undone"
+    /// A plan version dropped mid-phrase: a self-correction, a negation, a revision.
+    case speculativeInvalidated = "speculative_invalidated"
     case completed = "completed"
     case failed = "failed"
     case cancelled = "cancelled"
@@ -125,6 +133,12 @@ public struct CommandTrace: Codable, Sendable, Equatable, Identifiable {
     public var speechToVisibleResultMs: Double? {
         guard let t0 = offsetMs(for: .speechEnd), let tv = offsetMs(for: .visibleResult) else { return nil }
         return max(0, tv - t0)
+    }
+
+    /// How long before the end of speech the first speculative step started (positive = earlier).
+    public var speculativeLeadMs: Double? {
+        guard let t0 = offsetMs(for: .speechEnd), let ts = offsetMs(for: .speculativeStep) else { return nil }
+        return t0 - ts
     }
 
     public var textToPlanMs: Double? {

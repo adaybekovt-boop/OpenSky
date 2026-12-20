@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 public struct ExecutionOutcome: Sendable {
@@ -132,6 +133,10 @@ public actor ExecutionEngine {
     public private(set) var stopEpoch = 0
     private var runBusy = false
     private var runWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The speculative step in flight (never a run: it holds no run slot). Stop cancels it.
+    private var speculationTask: Task<SpeculativeRecord?, Never>?
+    /// Results speculation already has for the current run, by step key: those steps are not repeated.
+    private var reusable: [String: SpeculativeRecord] = [:]
 
     /// One run at a time. A newer command replaces the running one: the old one is cancelled and finishes first.
     private func acquireRunSlot() async {
@@ -204,6 +209,7 @@ public actor ExecutionEngine {
         stopEpoch += 1
         activeSession?.mark(.stopRequested)
         activeTask?.cancel()
+        speculationTask?.cancel()
         events?.emit(.stopped)
     }
 
@@ -257,7 +263,8 @@ public actor ExecutionEngine {
     }
 
     /// Executes a pre-built ExecutionPlan as a DAG of parallel waves.
-    public func execute(plan: ExecutionPlan, session: TraceSession? = nil) async -> ExecutionOutcome {
+    /// `reusing`: steps speculation already did while the user was speaking (see `SkyDriveRuntime.run`).
+    public func execute(plan: ExecutionPlan, session: TraceSession? = nil, reusing: [SpeculativeRecord] = []) async -> ExecutionOutcome {
         let traceSession = session ?? {
             let s = TraceSession(inputText: plan.inputText)
             s.setRoute(name: plan.routeName, handTier: plan.primaryTier)
@@ -269,12 +276,14 @@ public actor ExecutionEngine {
         stopRequested = false
         lastPlan = plan
         activeSession = traceSession
+        reusable = Dictionary(reusing.map { (Self.reuseKey($0.kind), $0) }, uniquingKeysWith: { _, b in b })
         let options = runOptions
         let task = Task { await self.run(plan: plan, session: traceSession, options: options) }
         activeTask = task
         let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         activeTask = nil
         activeSession = nil
+        reusable = [:]
         releaseRunSlot()
         let wasDryRun = options.dryRun
         let isMeta = plan.steps.contains { step in
@@ -650,6 +659,17 @@ public actor ExecutionEngine {
             let d = began.duration(to: .now)
             return Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
         }
+        // Speculation already read this window while the user was speaking: the read is not repeated.
+        if let key = Self.reuseKey(step.action), let done = reusable.removeValue(forKey: key), let result = done.result {
+            session.mark(.speculativeReused, detail: "\(index + 1)/\(total) \(key) rev=\(done.revision)")
+            if let snap = result.snapshot {
+                session.mark(.snapshotCollected, detail: "engine=\(snap.engineName) elements=\(snap.elements.count) speculative")
+            }
+            session.mark(.stepFinished, detail: "\(index + 1)/\(total) ok \(result.summary)")
+            events?.emit(.stepFinished(index: index, ok: true, target: result.target))
+            await logStep(step, session: session, result: "ok", summary: "speculative: " + result.summary, ms: 0)
+            return result
+        }
         do {
             let result = try await perform(step, planConfirmed: planConfirmed, session: session)
             // More steps follow a page that is still loading: the next one would act on a blank tab.
@@ -853,6 +873,99 @@ public actor ExecutionEngine {
             remaining.removeAll { readyIDs.contains($0.id) }
         }
         return waves
+    }
+
+    // MARK: speculative execution (while the user is still speaking)
+
+    /// Key under which a speculative result can stand in for a step of the final plan. Only window reads are
+    /// reused as results; an early launch is completed by the final step's activation.
+    static func reuseKey(_ action: StepAction) -> String? {
+        switch action {
+        case .captureWindowSnapshot: return "ax.window"
+        case .op(let c) where c.name == "ax.snapshot": return "ax.window"
+        default: return nil
+        }
+    }
+
+    static func reuseKey(_ kind: SpeculativeKind) -> String {
+        kind.readsWindow ? "ax.window" : kind.key
+    }
+
+    /// Runs one allowed speculative step. Never takes the run slot, never asks, never shows anything, never runs
+    /// next to a real command, in a dry run, after a stop, or for a plan version that is no longer current.
+    /// Returns nil when it was refused before any effect.
+    public func speculate(_ kind: SpeculativeKind, revision: Int, gate: SpeculationGate, epoch: Int) async -> SpeculativeRecord? {
+        guard epoch == stopEpoch, !runBusy, !runOptions.dryRun, gate.allows(revision),
+              riskPolicy.classify(kind.equivalentAction) == .reversible else { return nil }
+        let task = Task { () -> SpeculativeRecord? in
+            // The last check sits right before the hand call, with no suspension in between.
+            let allowed: () -> Bool = {
+                let current = self.stopEpoch, busy = self.runBusy
+                return !Task.isCancelled && epoch == current && !busy && gate.allows(revision)
+            }
+            let started = ContinuousClock.now
+            func record(_ ok: Bool, _ summary: String, launched: Bool = false, _ r: HandActionResult? = nil) -> SpeculativeRecord {
+                SpeculativeRecord(kind: kind, revision: revision, startedAt: started, finishedAt: .now, ok: ok,
+                                  summary: summary, launchedApp: launched, result: r)
+            }
+            switch kind {
+            case .openApp(let app):
+                let wasRunning = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).contains { !$0.isTerminated }
+                // Already running: nothing to prepare, and nothing to take back later.
+                if wasRunning { return record(true, "Уже запущено: \(app.displayName)") }
+                guard allowed() else { return nil }
+                // Quiet launch: no activation (the user may still correct), no Dock or Spotlight, no pointer.
+                do {
+                    let r = try await self.urlHand.openApp(app, activates: false)
+                    return record(true, r.summary, launched: !wasRunning, r)
+                } catch {
+                    return record(false, error.localizedDescription)
+                }
+            case .listTabs(let browser):
+                let call = OpCall("br.tabs.list", ["browser": browser])
+                guard let handler = self.registry.handler(for: call.name) else { return nil }
+                let ctx = ExecContext(catalog: self.catalog, hands: HandSet(url: self.urlHand, script: self.scriptHand, ax: self.axHand),
+                                      options: self.runOptions, events: nil, onFirstAction: nil, tables: self.tables)
+                do {
+                    guard case .proceed = try await handler.preflight(call, context: ctx), allowed() else { return nil }
+                    let r = try await handler.perform(call, context: ctx)
+                    return record(true, r.summary, r)
+                } catch {
+                    return record(false, error.localizedDescription)
+                }
+            case .readWindow, .findElement:
+                guard self.axHand.isTrusted(), allowed() else { return nil }
+                do {
+                    let r = try self.axHand.captureActiveWindow(maxElements: 300)
+                    guard case .findElement(let q, let role) = kind else { return record(true, r.summary, r) }
+                    let found = r.snapshot.flatMap { s in
+                        SwiftAXSnapshotEngine.bestElementRef(q, in: s, preferredRole: role).flatMap { ref in s.elements.first { $0.ref == ref } }
+                    }
+                    return record(true, found.map { "найдено \($0.formattedLine)" } ?? "не найдено", r)
+                } catch {
+                    return record(false, error.localizedDescription)
+                }
+            }
+        }
+        speculationTask = task
+        let rec = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        if speculationTask == task { speculationTask = nil }
+        return rec
+    }
+
+    /// Takes back an early launch the final command did not need: the app is hidden, never quit or closed.
+    @discardableResult
+    public func undoSpeculativeLaunch(_ app: AppEntry, session: TraceSession? = nil) async -> Bool {
+        let r = try? await urlHand.hideApp(app)
+        session?.mark(.speculativeUndone, detail: "hide \(app.bundleID): \(r?.summary ?? "не удалось")")
+        return r != nil
+    }
+
+    /// The final command cannot run as heard (e.g. its @ref points into a window speculation re-read).
+    func finishRefused(_ message: String, plan: ExecutionPlan?, session: TraceSession) async -> ExecutionOutcome {
+        let finished = session.finish(status: .failed, error: message)
+        await persist(finished)
+        return ExecutionOutcome(trace: finished, plan: plan, stepResults: [], snapshot: axHand.snapshotEngine.latestSnapshot())
     }
 
     private func persist(_ trace: CommandTrace) async {

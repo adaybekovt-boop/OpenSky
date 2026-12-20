@@ -211,15 +211,18 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
         guard let snap = latestSnapshot() else {
             throw HandError.noActiveWindow
         }
-
-        let normQuery = FuzzyMatcher.normalize(query)
-        guard !normQuery.isEmpty else {
+        guard let ref = Self.bestElementRef(query, in: snap, preferredRole: preferredRole) else {
             throw HandError.elementNotFound(query)
         }
+        return try click(ref: ref)
+    }
 
+    /// The element a click by name would pick. Shared with the speculative lookup, so both always agree.
+    public static func bestElementRef(_ query: String, in snap: WindowSnapshot, preferredRole: String? = nil) -> Int? {
+        let normQuery = FuzzyMatcher.normalize(query)
+        guard !normQuery.isEmpty else { return nil }
         var bestRef: Int?
         var bestScore = 0.0
-
         for elem in snap.elements {
             let normTitle = FuzzyMatcher.normalize(elem.title)
             guard !normTitle.isEmpty else { continue }
@@ -235,11 +238,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
                 bestRef = elem.ref
             }
         }
-
-        guard let ref = bestRef else {
-            throw HandError.elementNotFound(query)
-        }
-        return try click(ref: ref)
+        return bestRef
     }
 
     // MARK: - Internal helpers

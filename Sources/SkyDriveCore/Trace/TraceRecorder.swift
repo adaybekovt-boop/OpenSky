@@ -84,6 +84,18 @@ public final class TraceSession: @unchecked Sendable {
         trace.events.append(TraceEvent(stage: stage, offsetMs: elapsedMs(), timestamp: Date(), detail: detail))
     }
 
+    /// Marks something that happened at `instant` (e.g. during speech, before this session existed). The offset may be negative.
+    func mark(_ stage: TraceStage, at instant: ContinuousClock.Instant, detail: String? = nil) {
+        let d = startInstant.duration(to: instant).components
+        let offset = baseOffsetMs + Double(d.seconds) * 1000 + Double(d.attoseconds) / 1e15
+        let date = Date().addingTimeInterval(-LiveVoiceMarks.ms(instant, clock.now) / 1000)
+        lock.lock()
+        defer { lock.unlock() }
+        // Kept in time order: the timeline reads top to bottom even though the step happened before speech_end.
+        let at = trace.events.firstIndex { $0.offsetMs > offset } ?? trace.events.endIndex
+        trace.events.insert(TraceEvent(stage: stage, offsetMs: offset, timestamp: date, detail: detail), at: at)
+    }
+
     public func setSource(_ source: PlanSource) {
         lock.lock()
         defer { lock.unlock() }

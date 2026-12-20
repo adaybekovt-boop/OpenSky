@@ -175,16 +175,17 @@ public final class ModelAgent: @unchecked Sendable {
         return s.formattedText
     }
 
-    public func run(text: String, snapshot: String? = nil, session: TraceSession? = nil, events: (any AgentEventSink)? = nil) async -> ExecutionOutcome {
+    /// `alreadyDone`: the speculative steps and UI state from the voice loop (one data-only section of the user message).
+    public func run(text: String, snapshot: String? = nil, alreadyDone: String? = nil, session: TraceSession? = nil, events: (any AgentEventSink)? = nil) async -> ExecutionOutcome {
         let session = session ?? TraceSession(inputText: text)
-        let task = Task { await self.drive(text: text, snapshot: snapshot, session: session, events: events) }
+        let task = Task { await self.drive(text: text, snapshot: snapshot, alreadyDone: alreadyDone, session: session, events: events) }
         lock.withLock { current = task }
         let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         lock.withLock { current = nil }
         return outcome
     }
 
-    private func drive(text: String, snapshot: String?, session: TraceSession, events: (any AgentEventSink)?) async -> ExecutionOutcome {
+    private func drive(text: String, snapshot: String?, alreadyDone: String?, session: TraceSession, events: (any AgentEventSink)?) async -> ExecutionOutcome {
         events?.emit(.phase(.thinking))
         let mapper = ToolMapper(catalog: catalog, library: library, inputText: text)
         let box = ResultBox()
@@ -193,7 +194,7 @@ public final class ModelAgent: @unchecked Sendable {
             await self.engine.executeStreaming(text: text, session: session, steps: stream) { id, o in box.set(id, o) }
         }
 
-        var messages: [ModelMessage] = [.user(ModelPrompt.userMessage(text: text, snapshot: snapshot))]
+        var messages: [ModelMessage] = [.user(ModelPrompt.userMessage(text: text, snapshot: snapshot, alreadyDone: alreadyDone))]
         var lastInteractive: String?
         var emittedIDs: [String] = []
         var failure: Error?
