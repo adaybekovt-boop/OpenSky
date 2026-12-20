@@ -187,6 +187,30 @@ public final class SetupModel: ObservableObject {
         keyDraft = ""
         viewModel.runtime?.configureModel(settings: s)
         states[.key] = .done
+        verifyKey(k, settings: s)
+    }
+
+    /// One light request right after saving: a wrong key is said at once (and not kept), and when the preset's default model
+    /// is not among the ones the service lists, the best listed one is taken, so «вставил ключ» simply works.
+    private func verifyKey(_ key: String, settings: ModelSettings) {
+        let slot = settings.primary
+        Task {
+            let r = await ProviderProbe.check(provider: slot.providerID, baseURL: slot.baseURL, apiKey: key)
+            if r.verdict == .badKey {
+                KeychainStore.delete(account: slot.keyAccount)
+                states[.key] = .failed("Ключ не подходит: " + ProviderCatalog.preset(slot.providerID).title)
+                viewModel.runtime?.configureModel(settings: ModelSettings.load())
+                return
+            }
+            guard r.isConnected, !r.models.isEmpty, !Set(r.models).contains(slot.model) else { return }
+            let pick = ProviderCatalog.pickModels(for: slot.providerID, available: r.models)
+            guard Set(r.models).contains(pick.fast) else { return }
+            var s = ModelSettings.load()
+            guard s.primary.providerID == slot.providerID else { return }
+            s.model = pick.fast
+            s.save()
+            viewModel.runtime?.configureModel(settings: s)
+        }
     }
 
     public func tryNow() {
