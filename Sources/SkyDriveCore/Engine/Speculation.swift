@@ -62,6 +62,11 @@ public struct SpeculativeRecord: Sendable {
     /// openApp only: the app was not running before speculation launched it (undo = hide it).
     public let launchedApp: Bool
     public let result: HandActionResult?
+    /// openApp: the process speculation launched, so an undo never touches another instance.
+    public var pid: pid_t? = nil
+    public var launchDate: Date? = nil
+    /// Window reads: the staged read (kept out of the live ref table) the final command may adopt.
+    public var stagedID: UUID? = nil
 
     public var snapshot: WindowSnapshot? { result?.snapshot }
 }
@@ -197,16 +202,18 @@ public enum SpeculativePlanner {
 
 // MARK: - plan versions within one capture
 
-/// The speculation state of one capture: plan versions (revisions), stability, what already ran.
+/// The speculation state of one capture: plan versions (revisions), stability, and each step's phase:
+/// planned (queued) → dispatched (handed to the engine) → finished (a record). A step refused or dropped before
+/// it reached a hand goes back to nothing, so a later valid version may still run it.
 struct SpeculationLedger {
     private(set) var revision = 0
     private(set) var key = ""
     private(set) var streak = 0
     private(set) var records: [SpeculativeRecord] = []
     private(set) var invalidations: [(at: ContinuousClock.Instant, reason: String, revision: Int)] = []
-    /// Keys started in this capture: a step never runs twice, whatever the versions do in between.
-    private var started: Set<String> = []
-    private var axReads = 0
+    private var lastText: String?
+    private(set) var planned: [String: SpeculativeKind] = [:]
+    private(set) var dispatched: [String: SpeculativeKind] = [:]
 
     /// At most this many speculative effects per phrase, and at most this many window reads (the laptop stays cool).
     static let maxSteps = 4
@@ -214,19 +221,31 @@ struct SpeculationLedger {
 
     mutating func reset() { self = SpeculationLedger() }
 
-    /// Feeds one interim intent. Returns the steps to start now (all tied to `revision`) and whether the
-    /// current version was dropped.
-    mutating func observe(_ intent: SpeculativeIntent, incomplete: Bool, stableCount: Int,
+    private var taken: [SpeculativeKind] { Array(planned.values) + Array(dispatched.values) + records.map(\.kind) }
+    private func known(_ k: String) -> Bool { planned[k] != nil || dispatched[k] != nil || records.contains { $0.kind.key == k } }
+
+    private mutating func closeVersion(_ why: String, at now: ContinuousClock.Instant) {
+        if !key.isEmpty || !records.isEmpty { invalidations.append((now, why, revision)) }
+        revision += 1
+        key = ""
+        streak = 0
+        planned = [:]                     // queued steps of the void version never start
+    }
+
+    /// Feeds one interim intent for `text`. Returns the steps to queue now (all tied to `revision`) and whether
+    /// the current version was dropped. The same text again is no new evidence for anything but stability;
+    /// new words that lost the target close the version (the streak starts over).
+    mutating func observe(_ intent: SpeculativeIntent, text: String? = nil, incomplete: Bool, stableCount: Int,
                           now: ContinuousClock.Instant = .now) -> (start: [SpeculativeKind], invalidated: Bool) {
+        let sameText = text != nil && text == lastText
+        if let text { lastText = text }
         switch intent {
         case .none:
-            return ([], false)
+            guard !sameText, !key.isEmpty else { return ([], false) }
+            closeVersion("lost target", at: now)
+            return ([], true)
         case .invalidate(let why):
-            let hadVersion = !key.isEmpty
-            if hadVersion || !records.isEmpty { invalidations.append((now, why, revision)) }
-            revision += 1
-            key = ""
-            streak = 0
+            closeVersion(why, at: now)
             return ([], true)
         case .steps(let kinds):
             let newKey = kinds.map(\.key).joined(separator: "|")
@@ -234,29 +253,30 @@ struct SpeculationLedger {
             if newKey == key {
                 streak += 1
             } else {
-                if !key.isEmpty { invalidations.append((now, "revised", revision)); invalidated = true }
-                revision += 1
+                if !key.isEmpty { closeVersion("revised", at: now); invalidated = true } else { revision += 1 }
                 key = newKey
                 streak = 1
             }
             var start: [SpeculativeKind] = []
-            for k in kinds where !started.contains(k.key) && started.count < Self.maxSteps {
+            for k in kinds where !known(k.key) && taken.count < Self.maxSteps {
                 if case .openApp = k {
                     // Launching waits for a stable, complete phrase; reading can start at once.
                     guard streak >= max(1, stableCount), !incomplete else { continue }
                 }
-                if k.readsWindow {
-                    guard axReads < Self.maxWindowReads else { continue }
-                    axReads += 1
-                }
-                started.insert(k.key)
+                if k.readsWindow, taken.filter(\.readsWindow).count >= Self.maxWindowReads { continue }
+                planned[k.key] = k
                 start.append(k)
             }
             return (start, invalidated)
         }
     }
 
-    mutating func record(_ r: SpeculativeRecord) { records.append(r) }
+    /// The step leaves the queue for the engine.
+    mutating func dispatch(_ k: SpeculativeKind) { planned[k.key] = nil; dispatched[k.key] = k }
+    /// The engine refused it before any effect: as if it never was planned.
+    mutating func refused(_ k: SpeculativeKind) { dispatched[k.key] = nil }
+    mutating func finish(_ r: SpeculativeRecord) { dispatched[r.kind.key] = nil; records.append(r) }
+    mutating func dropPlanned() { planned = [:] }
 
     func report() -> SpeculationReport {
         SpeculationReport(records: records, invalidations: invalidations.map { ($0.at, $0.reason) }, finalRevision: revision)
@@ -279,20 +299,18 @@ public struct SpeculationReport: Sendable {
 
     public var isEmpty: Bool { records.isEmpty && invalidations.isEmpty }
 
-    /// Apps speculation launched that were not running before.
-    var launches: [AppEntry] {
-        records.compactMap { r in
-            if r.ok, r.launchedApp, case .openApp(let a) = r.kind { return a }
-            return nil
+    /// Launches of apps that were not running before speculation started them.
+    var launches: [SpeculativeRecord] {
+        records.filter { r in
+            if r.ok, r.launchedApp, case .openApp = r.kind { return true }
+            return false
         }
     }
 
-    /// The freshest window read, if it is of the app that is in front now and young enough to still be true.
-    func freshSnapshot(maxAge: Duration = .seconds(5), frontBundleID: String?) -> SpeculativeRecord? {
-        records.last { r in
-            guard r.ok, r.kind.readsWindow, let s = r.snapshot, r.finishedAt.duration(to: .now) <= maxAge else { return false }
-            return frontBundleID == nil || s.bundleID == nil || s.bundleID == frontBundleID
-        }
+    /// The freshest staged window read among `candidates` young enough to adopt. Whether it is still the window in
+    /// front (process, window, title) is checked when it is adopted, not here.
+    static func latestRead(in candidates: [SpeculativeRecord], maxAge: Duration = .seconds(5)) -> SpeculativeRecord? {
+        candidates.last { r in r.ok && r.kind.readsWindow && r.stagedID != nil && r.finishedAt.duration(to: .now) <= maxAge }
     }
 
     /// Does the final plan use this app?

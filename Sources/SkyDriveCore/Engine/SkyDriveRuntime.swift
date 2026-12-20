@@ -191,7 +191,7 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         if let plan = (judgement ? router.localDialoguePlan(command) : router.route(command)) {
             session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
             session.mark(.planSelected, detail: "\(plan.routeName) (conf=\(String(format: "%.2f", plan.confidence)), steps=\(plan.steps.count))")
-            if let refused = await reconcile(spec, with: plan, session: session) { return refused }
+            await reconcile(spec, with: plan, session: session)
             return await engine.execute(plan: plan, session: session, reusing: reusableReads(spec, for: plan))
         }
         // A plan the model made earlier for this very phrase and that worked: no model call.
@@ -199,7 +199,7 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         if !judgement, let memory, let plan = await memory.recall(command, catalog: catalog) {
             session.setRoute(name: "memory", handTier: plan.primaryTier)
             session.mark(.planSelected, detail: "memory (steps=\(plan.steps.count))")
-            if let refused = await reconcile(spec, with: plan, session: session) { return refused }
+            await reconcile(spec, with: plan, session: session)
             let outcome = await engine.execute(plan: plan, session: session, reusing: reusableReads(spec, for: plan))
             if outcome.trace.status == .failed { await memory.forget(command) }
             return outcome
@@ -221,10 +221,9 @@ public final class SkyDriveRuntime: @unchecked Sendable {
             r.ok && (finalKeys.contains(r.kind.key) || (r.kind.isReadOnly && r.revision == spec.finalRevision))
         }
         let snapshot: String?
-        if valid.contains(where: { $0.kind.readsWindow }),
-           let early = spec.freshSnapshot(frontBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier),
-           let s = early.snapshot {
-            // Read while the user was still speaking: the window is not read a second time.
+        if let early = SpeculationReport.latestRead(in: valid), let s = await engine.adoptSpeculativeRead(early) {
+            // Read while the user was still speaking and still the same window: it becomes the live snapshot the
+            // model's @refs point into, and the window is not read a second time.
             session.mark(.speculativeReused, detail: "ax.window rev=\(early.revision) for the model")
             snapshot = s.formattedText
         } else {
@@ -241,40 +240,43 @@ public final class SkyDriveRuntime: @unchecked Sendable {
     // MARK: speculation reconciliation
 
     /// Compares what ran early with the final plan: launches the plan does not use are hidden, launches it uses are
-    /// marked as done ahead (the plan's own step only brings the app forward). A ref click whose window was re-read
-    /// during the phrase is refused rather than guessed.
-    private func reconcile(_ spec: SpeculationReport, with plan: ExecutionPlan, session: TraceSession) async -> ExecutionOutcome? {
-        guard !spec.records.isEmpty else { return nil }
+    /// marked as done ahead (the plan's own step only brings the app forward). Early window reads never touched the
+    /// live ref table, so a ref click is unaffected; a click by name gets the early read only if the window is the same.
+    private func reconcile(_ spec: SpeculationReport, with plan: ExecutionPlan, session: TraceSession) async {
+        guard !spec.records.isEmpty else { return }
         for r in spec.records where r.ok {
             if case .openApp(let app) = r.kind, SpeculationReport.plan(plan, needs: app) {
                 session.mark(.speculativeReused, detail: "\(r.kind.key) rev=\(r.revision): \(r.launchedApp ? "launched during speech" : "was running"), the plan activates it")
             }
-            if case .findElement = r.kind, plan.steps.contains(where: { if case .clickElementByName = $0.action { return true }; return false }) {
-                session.mark(.speculativeReused, detail: "\(r.kind.key) rev=\(r.revision): the click uses this window read")
-            }
         }
-        await undoLaunches(spec, keeping: { SpeculationReport.plan(plan, needs: $0) }, session: session)
-        let refClick = plan.steps.contains { st in
-            if case .clickElementRef = st.action { return true }
-            if case .op(let c) = st.action { return c.name == "ax.click_ref" }
+        let clicksByName = plan.steps.contains { st in
+            if case .clickElementByName = st.action { return true }
+            if case .op(let c) = st.action { return c.name == "ax.click_name" }
             return false
         }
-        if refClick, spec.records.contains(where: { $0.ok && $0.kind.readsWindow }) {
-            return await engine.finishRefused("Окно перечитано, пока вы говорили: номера элементов могли смениться. Посмотрите новый снимок и повторите.",
-                                              plan: plan, session: session)
+        if clicksByName, let read = SpeculationReport.latestRead(in: currentReads(spec)), await engine.adoptSpeculativeRead(read) != nil {
+            session.mark(.speculativeReused, detail: "\(read.kind.key) rev=\(read.revision): the click uses this window read")
         }
-        return nil
+        await undoLaunches(spec, keeping: { SpeculationReport.plan(plan, needs: $0) }, session: session)
     }
 
-    /// Window reads the final plan can take as they are.
+    /// Reads of the plan version that was current when the speech ended; reads of voided versions are never used.
+    private func currentReads(_ spec: SpeculationReport) -> [SpeculativeRecord] {
+        spec.records.filter { $0.ok && $0.kind.readsWindow && $0.revision == spec.finalRevision }
+    }
+
+    /// Window reads the final plan can take as they are (adopted at the step, if the window is still the same).
     private func reusableReads(_ spec: SpeculationReport, for plan: ExecutionPlan) -> [SpeculativeRecord] {
         guard plan.steps.contains(where: { ExecutionEngine.reuseKey($0.action) != nil }),
-              let r = spec.freshSnapshot(frontBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) else { return [] }
+              let r = SpeculationReport.latestRead(in: currentReads(spec)) else { return [] }
         return [r]
     }
 
     private func undoLaunches(_ spec: SpeculationReport, keeping: (AppEntry) -> Bool, session: TraceSession?) async {
-        for app in spec.launches where !keeping(app) { await engine.undoSpeculativeLaunch(app, session: session) }
+        for rec in spec.launches {
+            guard case .openApp(let app) = rec.kind, !keeping(app) else { continue }
+            await engine.undoSpeculativeLaunch(rec, session: session)
+        }
     }
 
     /// A phrase that never reached a command (stopped, withdrawn, silence, an answer to a question): every early
