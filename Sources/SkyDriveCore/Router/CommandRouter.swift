@@ -7,7 +7,11 @@ public struct CommandRouter: Sendable {
     /// Data-driven command library (Commands/*.json). When nil only the legacy hard-coded matchers run.
     public let library: CommandLibrary?
 
-    public init(catalog: AppCatalog, confidenceThreshold: Double = 0.72, library: CommandLibrary? = nil) {
+    /// While a model is configured, only plain commands stay local (see SimpleCommand).
+    public let policy: RoutingPolicy
+
+    public init(catalog: AppCatalog, confidenceThreshold: Double = 0.72, library: CommandLibrary? = nil, policy: RoutingPolicy = RoutingPolicy()) {
+        self.policy = policy
         self.catalog = catalog
         self.localDialogue = LocalAppDialogue(catalog)
         self.confidenceThreshold = confidenceThreshold
@@ -24,12 +28,14 @@ public struct CommandRouter: Sendable {
 
     public func route(_ rawInput: String) -> ExecutionPlan? {
         if let plan = localDialoguePlan(rawInput) { return plan }
-        return originalRoute(rawInput)
+        guard let plan = originalRoute(rawInput) else { return nil }
+        if policy.simpleOnly, !SimpleCommand.accepts(plan, raw: rawInput) { return nil }
+        return plan
     }
 
     /// New speech forms reuse the canonical, risk-checked route. Validate its exact action and target;
     /// never guess an app from an imperfect match or execute a partially understood pair of steps.
-    func localDialoguePlan(_ raw: String) -> ExecutionPlan? {
+    public func localDialoguePlan(_ raw: String) -> ExecutionPlan? {
         guard let decision = localDialogue.decision(raw) else { return nil }
         if let forbidden = matchSafetyIntent(raw: raw, normalized: FuzzyMatcher.normalize(raw), phase: .forbidden) {
             return forbidden

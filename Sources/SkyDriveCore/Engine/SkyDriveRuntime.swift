@@ -100,9 +100,9 @@ public final class SkyDriveRuntime: @unchecked Sendable {
     /// Builds the model path from the saved settings and the Keychain; returns false when there is no key to use.
     @discardableResult
     public func configureModel(settings: ModelSettings = .load()) -> Bool {
-        guard settings.providerEnabled, library != nil else { modelAgent?.cancel(); modelAgent = nil; return false }
+        guard settings.providerEnabled, library != nil else { modelAgent?.cancel(); modelAgent = nil; router.policy.simpleOnly = false; return false }
         let key = settings.apiKey()
-        if key == nil && !settings.keyIsOptional { modelAgent = nil; return false }
+        if key == nil && !settings.keyIsOptional { modelAgent = nil; router.policy.simpleOnly = false; return false }
         let provider: any ModelProvider
         switch settings.kind {
         case .anthropic:
@@ -119,6 +119,7 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         guard let library else { return }
         let agent = ModelAgent(provider: provider, engine: engine, catalog: catalog, library: library, speed: speed)
         modelAgent = agent
+        router.policy.simpleOnly = true     // a model is there for anything that is not a plain command
         Task { [weak agent] in
             await self.engine.setModeHandler { [weak agent] newSpeed in agent?.speed = newSpeed }
         }
