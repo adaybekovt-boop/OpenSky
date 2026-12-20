@@ -37,6 +37,11 @@ public final class SkyDriveViewModel: ObservableObject {
     @Published public var isAccessibilityTrusted: Bool = false
     @Published public var traceLogPath: String = ""
     @Published public var appSearchFilter: String = ""
+    /// What the agent is doing now (from the overlay): the oval under the notch and the menu bar icon follow it.
+    @Published public var agentPhase: AgentPhase = .idle
+    /// Progress of the application scan (first launch shows it).
+    @Published public var scanDone = 0
+    @Published public var scanTotal = 0
 
     public private(set) var runtime: SkyDriveRuntime?
     public private(set) var voiceController: VoiceSessionController?
@@ -44,12 +49,20 @@ public final class SkyDriveViewModel: ObservableObject {
     private var previousFrontApp: NSRunningApplication?
 
     public var onStateChanged: ((AgentUIState) -> Void)?
+    /// The runtime exists (apps scanned, store open); voice is still loading after this.
+    public var onRuntimeReady: (@MainActor (SkyDriveRuntime) -> Void)?
 
     public init() {}
 
     public func bootstrap() async {
-        let rt = await SkyDriveRuntime.bootstrap(rescanApps: true)
+        let rt = await SkyDriveRuntime.bootstrap(rescanApps: true, scanProgress: { [weak self] done, total in
+            // Not every app: the main thread gets a few dozen updates, not thousands.
+            guard done == total || done % 8 == 0 else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.scanDone = done; self?.scanTotal = total } }
+        })
         self.runtime = rt
+        rt.configureModel()                 // the model path exists only when a key (or a local server) is set
+        onRuntimeReady?(rt)
         self.apps = rt.catalog.entries
         self.isAccessibilityTrusted = rt.axHand.isTrusted()
         self.isMicAuthorized = WarmMicrophone.authorizationStatus() == .authorized

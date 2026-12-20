@@ -60,41 +60,8 @@ final class CardPanel {
         isShowingQuestion = kind == .question
         armedAt = Date().addingTimeInterval(0.45)
 
-        let width: CGFloat = 340
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 4
-        stack.edgeInsets = NSEdgeInsets(top: 14, left: 18, bottom: 14, right: 18)
-
-        for (i, text) in lines.enumerated() {
-            let l = NSTextField(wrappingLabelWithString: text)
-            l.font = i == 0 ? .systemFont(ofSize: 14, weight: .semibold) : .systemFont(ofSize: 13, weight: .regular)
-            l.textColor = i == 0 ? .labelColor : .secondaryLabelColor
-            l.maximumNumberOfLines = 3
-            l.preferredMaxLayoutWidth = width - 36
-            l.isSelectable = false
-            stack.addArrangedSubview(l)
-        }
-        if let primary {
-            let row = NSStackView()
-            row.orientation = .horizontal
-            row.spacing = 8
-            row.alignment = .centerY
-            let spacer = NSView()
-            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            let no = button(secondary ?? "", action: #selector(pressedSecondary))
-            no.keyEquivalent = "\u{1b}"
-            let yes = button(primary, action: #selector(pressedPrimary))
-            yes.keyEquivalent = "\r"
-            if #unavailable(macOS 26.0) { yes.bezelColor = .controlAccentColor }
-            row.addArrangedSubview(spacer)
-            row.addArrangedSubview(no)
-            row.addArrangedSubview(yes)
-            stack.setCustomSpacing(10, after: stack.arrangedSubviews.last ?? row)
-            stack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalToConstant: width - 36).isActive = true
-        }
+        let width = Self.width
+        let stack = buildStack(lines: lines, primary: primary, secondary: secondary)
         stack.widthAnchor.constraint(equalToConstant: width).isActive = true
         stack.layoutSubtreeIfNeeded()
         let size = NSSize(width: width, height: max(48, stack.fittingSize.height))
@@ -135,6 +102,48 @@ final class CardPanel {
         }
     }
 
+    static let width: CGFloat = 340
+
+    /// The card's content (also used to draw the frames in docs/ui).
+    func buildStack(lines: [String], primary: String?, secondary: String?) -> NSStackView {
+        let width = Self.width
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+        stack.edgeInsets = NSEdgeInsets(top: 14, left: 18, bottom: 14, right: 18)
+
+        for (i, text) in lines.enumerated() {
+            let l = NSTextField(wrappingLabelWithString: text)
+            l.font = i == 0 ? .systemFont(ofSize: 14, weight: .semibold) : .systemFont(ofSize: 13, weight: .regular)
+            l.textColor = i == 0 ? .labelColor : .secondaryLabelColor
+            l.maximumNumberOfLines = 3
+            l.preferredMaxLayoutWidth = width - 36
+            l.isSelectable = false
+            stack.addArrangedSubview(l)
+        }
+        if let primary {
+            let row = NSStackView()
+            row.orientation = .horizontal
+            row.spacing = 8
+            row.alignment = .centerY
+            let spacer = NSView()
+            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            let no = button(secondary ?? "", action: #selector(pressedSecondary))
+            no.keyEquivalent = "\u{1b}"
+            let yes = button(primary, action: #selector(pressedPrimary))
+            yes.keyEquivalent = "\r"
+            if #unavailable(macOS 26.0) { yes.bezelColor = .controlAccentColor }
+            row.addArrangedSubview(spacer)
+            row.addArrangedSubview(no)
+            row.addArrangedSubview(yes)
+            stack.setCustomSpacing(10, after: stack.arrangedSubviews.last ?? row)
+            stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalToConstant: width - 36).isActive = true
+        }
+        return stack
+    }
+
     private func makeWindow() -> CardWindow {
         let p = CardWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 80), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.isOpaque = false
@@ -155,13 +164,17 @@ final class CardPanel {
         return b
     }
 
-    /// Under the notch of the built-in display; on a display without one, at the top centre.
-    private func place(_ p: NSPanel) {
-        let screens = NSScreen.screens
-        let screen = screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main ?? screens.first
-        guard let s = screen else { return }
-        let top = s.frame.maxY - max(s.safeAreaInsets.top, NSApp.mainMenu == nil ? 24 : 0)
-        p.setFrameOrigin(NSPoint(x: s.frame.midX - p.frame.width / 2, y: top - p.frame.height - 12))
+    /// Under the notch of the built-in display (under the oval while it is there); on a display without a notch, at the top centre.
+    private func place(_ p: NSPanel, animated: Bool = false) {
+        guard let s = NotchLayout.screen else { return }
+        let origin = NSPoint(x: s.frame.midX - p.frame.width / 2, y: NotchLayout.cardTop - p.frame.height)
+        if animated { p.animator().setFrameOrigin(origin) } else { p.setFrameOrigin(origin) }
+    }
+
+    /// The oval came or went: the card slides to its new place.
+    func reposition() {
+        guard let p = panel, p.isVisible else { return }
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.22; self.place(p, animated: true) }
     }
 
     // MARK: answers

@@ -55,7 +55,8 @@ public final class SkyDriveRuntime: @unchecked Sendable {
     public static func bootstrap(
         databasePath: String = SQLiteStore.defaultDatabasePath(),
         traceLogURL: URL? = TraceRecorder.defaultLogURL(),
-        rescanApps: Bool = true
+        rescanApps: Bool = true,
+        scanProgress: (@Sendable (_ done: Int, _ total: Int) -> Void)? = nil
     ) async -> SkyDriveRuntime {
         let store = try? SQLiteStore(path: databasePath)
         let scanner = AppScanner()
@@ -64,7 +65,7 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         if !rescanApps, let store, let cached = try? await store.loadApps(), !cached.isEmpty {
             catalog = AppCatalog(entries: cached)
         } else {
-            catalog = scanner.scan()
+            catalog = scanner.scan(progress: scanProgress)
             if let store {
                 try? await store.saveApps(catalog.entries)
             }

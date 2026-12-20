@@ -49,6 +49,7 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("QuartzCore"),
+                .linkedFramework("SwiftUI"),
             ]
         ),
         .executableTarget(

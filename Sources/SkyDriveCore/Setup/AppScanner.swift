@@ -21,7 +21,7 @@ public struct AppScanner: Sendable {
         return roots
     }
 
-    public func scan() -> AppCatalog {
+    public func scan(progress: (@Sendable (_ done: Int, _ total: Int) -> Void)? = nil) -> AppCatalog {
         let fm = FileManager.default
         var appURLs: [URL] = []
 
@@ -43,7 +43,8 @@ public struct AppScanner: Sendable {
         }
 
         var entriesByBundle: [String: AppEntry] = [:]
-        for url in appURLs {
+        for (i, url) in appURLs.enumerated() {
+            progress?(i, appURLs.count)
             guard let entry = inspectAppBundle(at: url) else { continue }
             // Prefer /Applications over /System/Applications if bundleID collides (e.g. Safari).
             if entriesByBundle[entry.bundleID] == nil || url.path.hasPrefix("/Applications/") {
@@ -51,6 +52,7 @@ public struct AppScanner: Sendable {
             }
         }
 
+        progress?(appURLs.count, appURLs.count)
         let sorted = entriesByBundle.values.sorted {
             $0.englishName.localizedCaseInsensitiveCompare($1.englishName) == .orderedAscending
         }

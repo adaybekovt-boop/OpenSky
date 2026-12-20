@@ -100,6 +100,10 @@ public final class OverlayController {
     }
     /// The question was answered by voice: the card goes away.
     public func dismissQuestion() { card.dismiss() }
+    /// A short note under the notch (an error line, for instance).
+    public func showNote(_ lines: [String], seconds: TimeInterval = 4) { card.showNote(lines, seconds: seconds) }
+    /// The oval under the notch appeared or went away: cards move with it.
+    public func layoutChanged() { card.reposition() }
     public var isAskingQuestion: Bool { card.isShowingQuestion }
 
     private var windows: [CGDirectDisplayID: OverlayWindow] = [:]

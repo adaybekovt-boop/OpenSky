@@ -1,0 +1,222 @@
+import AppKit
+import SwiftUI
+import SkyDriveCore
+
+public enum HotKeyPreset: String, CaseIterable, Identifiable, Sendable {
+    case optionSpace, controlSpace, commandShiftSpace, optionShiftSpace
+    public var id: String { rawValue }
+    public static let defaultsKey = "skydrive.hotkey"
+    public static var stored: HotKeyPreset {
+        get { HotKeyPreset(rawValue: UserDefaults.standard.string(forKey: defaultsKey) ?? "") ?? .optionSpace }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: defaultsKey) }
+    }
+    public var title: String {
+        switch self {
+        case .optionSpace: return "⌥ Пробел"
+        case .controlSpace: return "⌃ Пробел"
+        case .commandShiftSpace: return "⌘⇧ Пробел"
+        case .optionShiftSpace: return "⌥⇧ Пробел"
+        }
+    }
+    /// Carbon key code and modifier mask (kVK_Space = 49; cmdKey 256, shiftKey 512, optionKey 2048, controlKey 4096).
+    public var keyCode: UInt32 { 49 }
+    public var modifiers: UInt32 {
+        switch self {
+        case .optionSpace: return 2048
+        case .controlSpace: return 4096
+        case .commandShiftSpace: return 256 | 512
+        case .optionShiftSpace: return 2048 | 512
+        }
+    }
+}
+
+/// The values behind the settings window. Every change is applied at once and kept in the user defaults; the key only goes to the Keychain.
+@MainActor
+public final class SettingsModel: ObservableObject {
+    public let viewModel: SkyDriveViewModel
+    public var onHotkeyChanged: (@MainActor () -> Void)?
+
+    @Published public var hotkey: HotKeyPreset { didSet { HotKeyPreset.stored = hotkey; onHotkeyChanged?() } }
+    @Published public var micWarm: MicWarmPolicy { didSet { UserDefaults.standard.set(micWarm.rawValue, forKey: "skydrive.micWarm") } }
+    @Published public var cursorSpeed: CursorSpeed { didSet { CursorSpeed.stored = cursorSpeed } }
+    @Published public var modelSpeed: ModelSpeed { didSet { saveModel() } }
+    @Published public var kind: ProviderKind { didSet { if kind != oldValue { kindChanged() } } }
+    @Published public var modelName: String { didSet { saveModel() } }
+    @Published public var baseURL: String { didSet { saveModel() } }
+    @Published public var keyDraft: String = ""
+    @Published public private(set) var keySaved: Bool = false
+    @Published public var dryRun: Bool { didSet { if dryRun != oldValue { Task { await viewModel.runtime?.setDryRun(dryRun) } } } }
+    @Published public private(set) var permissions: [(kind: PermissionKind, status: PermissionStatus)] = []
+    @Published public private(set) var plansCount = 0
+
+    private var loading = true
+    private var timer: Timer?
+
+    public init(viewModel: SkyDriveViewModel) {
+        self.viewModel = viewModel
+        let m = ModelSettings.load()
+        hotkey = HotKeyPreset.stored
+        micWarm = MicWarmPolicy.stored
+        cursorSpeed = CursorSpeed.stored
+        modelSpeed = m.speed
+        kind = m.kind
+        modelName = m.model
+        baseURL = m.baseURL
+        dryRun = UserDefaults.standard.bool(forKey: "skydrive.dryRun")
+        loading = false
+        refresh()
+    }
+
+    // MARK: model
+
+    private func current() -> ModelSettings {
+        var s = ModelSettings()
+        s.kind = kind; s.model = modelName; s.baseURL = baseURL; s.speed = modelSpeed
+        return s
+    }
+
+    private func saveModel() {
+        guard !loading else { return }
+        let s = current()
+        s.save()
+        viewModel.runtime?.configureModel(settings: s)
+    }
+
+    private func kindChanged() {
+        guard !loading else { return }
+        loading = true
+        switch kind {
+        case .anthropic: modelName = "claude-haiku-5-5"; baseURL = "https://api.anthropic.com"
+        case .openAICompatible: modelName = "gpt-5-mini"; baseURL = "https://api.openai.com/v1"
+        }
+        loading = false
+        keySaved = KeychainStore.load(account: current().keyAccount) != nil
+        keyDraft = ""
+        saveModel()
+    }
+
+    public func saveKey() {
+        let k = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !k.isEmpty else { return }
+        if KeychainStore.save(k, account: current().keyAccount) {
+            keyDraft = ""
+            keySaved = true
+            saveModel()
+        }
+    }
+
+    public func deleteKey() {
+        KeychainStore.delete(account: current().keyAccount)
+        keySaved = false
+        saveModel()
+    }
+
+    // MARK: permissions and memory
+
+    public func refresh() {
+        keySaved = KeychainStore.load(account: current().keyAccount) != nil
+        permissions = [PermissionKind.microphone, .accessibility, .inputMonitoring, .screenRecording].map { ($0, PermissionCenter.shared.status($0)) }
+        Task { plansCount = await viewModel.runtime?.memory?.count() ?? 0 }
+    }
+
+    /// While the window is open, the permission list follows what is switched on in System Settings.
+    public func startWatching() {
+        stopWatching()
+        refresh()
+        timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+    }
+
+    public func stopWatching() { timer?.invalidate(); timer = nil }
+
+    public func open(_ kind: PermissionKind) {
+        if kind == .microphone, PermissionCenter.shared.status(.microphone) == .notAsked {
+            Task { _ = await WarmMicrophone.requestPermission(); refresh() }
+            return
+        }
+        PermissionCenter.shared.openSettings(kind)
+    }
+
+    public func forgetPlans() {
+        Task { await viewModel.runtime?.memory?.clear(); plansCount = 0 }
+    }
+}
+
+public struct SettingsView: View {
+    @ObservedObject var model: SettingsModel
+
+    public init(model: SettingsModel) { self.model = model }
+
+    public var body: some View {
+        Form {
+            Section("Голос") {
+                Picker("Горячая клавиша", selection: $model.hotkey) {
+                    ForEach(HotKeyPreset.allCases) { Text($0.title).tag($0) }
+                }
+                Picker("Микрофон", selection: $model.micWarm) {
+                    Text("Авто").tag(MicWarmPolicy.auto)
+                    Text("Всегда готов").tag(MicWarmPolicy.always)
+                }
+            }
+            Section("Модель") {
+                Picker("Провайдер", selection: $model.kind) {
+                    Text("Anthropic").tag(ProviderKind.anthropic)
+                    Text("OpenAI-совместимый").tag(ProviderKind.openAICompatible)
+                }
+                TextField("Модель", text: $model.modelName)
+                if model.kind == .openAICompatible {
+                    TextField("Адрес", text: $model.baseURL)
+                }
+                if model.keySaved {
+                    LabeledContent("Ключ") {
+                        HStack {
+                            Text("Сохранён").foregroundStyle(.secondary)
+                            Button("Удалить", action: model.deleteKey)
+                        }
+                    }
+                } else {
+                    LabeledContent("Ключ") {
+                        HStack {
+                            SecureField("", text: $model.keyDraft, prompt: Text("sk-…")).frame(minWidth: 180)
+                            Button("Сохранить", action: model.saveKey).disabled(model.keyDraft.isEmpty)
+                        }
+                    }
+                }
+                Picker("Режим", selection: $model.modelSpeed) {
+                    Text("Быстро").tag(ModelSpeed.fast)
+                    Text("Точно").tag(ModelSpeed.accurate)
+                }
+            }
+            Section("Агент") {
+                Picker("Курсор", selection: $model.cursorSpeed) {
+                    Text("Медленно").tag(CursorSpeed.slow)
+                    Text("Обычно").tag(CursorSpeed.normal)
+                    Text("Выкл").tag(CursorSpeed.off)
+                }
+                Toggle("Пробный запуск", isOn: $model.dryRun)
+                LabeledContent("Запомненные планы") {
+                    HStack {
+                        Text("\(model.plansCount)").foregroundStyle(.secondary)
+                        Button("Забыть", action: model.forgetPlans).disabled(model.plansCount == 0)
+                    }
+                }
+            }
+            Section("Разрешения") {
+                ForEach(model.permissions, id: \.kind) { item in
+                    LabeledContent(item.kind.title) {
+                        HStack(spacing: 8) {
+                            Image(systemName: item.status == .granted ? "checkmark.circle.fill" : "circle.dashed")
+                                .foregroundStyle(item.status == .granted ? Color.green : Color.secondary)
+                            if item.status != .granted { Button("Открыть") { model.open(item.kind) } }
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 460, height: 740)
+        .onAppear { model.startWatching() }
+        .onDisappear { model.stopWatching() }
+    }
+}

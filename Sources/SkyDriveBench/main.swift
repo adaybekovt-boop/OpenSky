@@ -211,6 +211,11 @@ struct SkyDriveBenchMain {
             await MainActor.run { CursorBench.frames(args: Array(args.dropFirst(2))) }
             return
         }
+        if args.count > 1, args[1] == "ui-frames" {
+            let dir = URL(fileURLWithPath: args.count > 2 ? args[2] : "docs/ui")
+            await MainActor.run { UIBench.frames(to: dir) }
+            return
+        }
         if args.count > 1, args[1] == "cursor-idle" {
             await MainActor.run { CursorBench.idle(args: Array(args.dropFirst(2))) }
             return
