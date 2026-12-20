@@ -133,6 +133,28 @@ public struct PlanMemory: Sendable {
         return plan
     }
 
+    /// What the person sees in the list of remembered plans.
+    public struct Summary: Sendable, Equatable, Identifiable {
+        public var phrase: String
+        /// What the plan does, step by step, in the words the island showed while it ran.
+        public var steps: [String]
+        public var hits: Int
+        public var updatedAt: Date
+        public var id: String { phrase }
+    }
+
+    /// Newest first. A row that cannot be read any more is shown without steps, so it can still be removed.
+    public func list(limit: Int = 200) async -> [Summary] {
+        guard let rows = try? await store.listPlans(limit: limit) else { return [] }
+        return rows.map { row in
+            let stored = try? JSONDecoder().decode(StoredPlan.self, from: Data(row.payload.utf8))
+            return Summary(phrase: row.phrase, steps: stored?.steps.map(\.desc) ?? [], hits: row.hits, updatedAt: row.updatedAt)
+        }
+    }
+
+    /// Removes one plan by the phrase `list` gave.
+    public func forget(phrase: String) async { try? await store.forgetPlan(phrase: phrase) }
+
     public func forget(_ text: String) async { try? await store.forgetPlan(phrase: Self.key(for: text)) }
     public func clear() async { try? await store.clearPlans() }
     public func count() async -> Int { (try? await store.planCount()) ?? 0 }

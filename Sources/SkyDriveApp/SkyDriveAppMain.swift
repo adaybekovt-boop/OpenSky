@@ -89,9 +89,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             if let kind = PermissionKind.kind(forTitle: title) { PermissionCenter.shared.openSettings(kind) }
         }
 
+        VoiceInstaller.shared.onInstalled = { [weak self] in self?.overlay.showNote(["Голос готов"], seconds: 3) }
         Task { await viewModel.bootstrap() }
-        // A new signature or a cleaned cache can take a requirement away: the setup screen comes back for it.
-        if !SetupModel.isDone || !SetupModel.requiredReady { showSetup() } else { pill?.showIdleIfNeeded() }
+        // The setup screen opens once, on the first launch. After that nothing is forced: a missing permission is asked for
+        // in place, when a command needs it, and the Dock icon opens this screen again.
+        if !SetupModel.isDone { showSetup() } else { pill?.showIdleIfNeeded() }
         updates.canRestartNow = { [weak self] in
             guard let self else { return false }
             return self.viewModel.agentPhase == .idle && self.viewModel.uiState != .running && !self.viewModel.isListening
@@ -332,7 +334,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         viewModel.refreshPermissions()
         pill?.show()
         viewModel.runtime?.warmUp()         // connection and prompt cache get ready while the user speaks
-        if startVoice { viewModel.requestListening() }
+        if startVoice {
+            if VoiceModels.isInstalled {
+                viewModel.requestListening()
+            } else {
+                // First use of the voice: the model downloads in the background, typing works meanwhile.
+                VoiceInstaller.shared.start()
+                overlay.showNote(["Скачиваю голосовую модель", "Пока можно печатать команды"], seconds: 6)
+            }
+        }
     }
 
     @objc private func stopAll() { viewModel.stopExecution() }

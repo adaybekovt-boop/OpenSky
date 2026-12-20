@@ -78,11 +78,14 @@ public final class SettingsModel: ObservableObject {
     @Published public var showActions: Bool { didSet { ShowActions.stored = showActions } }
     @Published public var providerEnabled: Bool { didSet { saveModel() } }
     @Published public var modelSpeed: ModelSpeed { didSet { saveModel() } }
-    @Published public var kind: ProviderKind { didSet { if kind != oldValue { kindChanged() } } }
-    @Published public var modelName: String { didSet { saveModel() } }
-    @Published public var baseURL: String { didSet { saveModel() } }
-    @Published public var keyDraft: String = ""
-    @Published public private(set) var keySaved: Bool = false
+    /// The main service, and a second one that takes over on a limit or an outage and gets requests with a screenshot.
+    public let primary: ProviderSlotModel
+    public let secondary: ProviderSlotModel
+    @Published public var secondaryEnabled: Bool { didSet { saveModel() } }
+    /// Hold the hotkey to talk, release to run (no waiting for a pause).
+    @Published public var pushToTalk: Bool { didSet { UserDefaults.standard.set(pushToTalk, forKey: "skydrive.pushToTalk") } }
+    @Published public var showPlans = false
+    @Published public private(set) var plans: [PlanMemory.Summary] = []
     @Published public var dryRun: Bool {
         didSet {
             guard !loading, dryRun != oldValue else { return }
@@ -108,11 +111,16 @@ public final class SettingsModel: ObservableObject {
         showActions = ShowActions.stored
         providerEnabled = m.providerEnabled
         modelSpeed = m.speed
-        kind = m.kind
-        modelName = m.model
-        baseURL = m.baseURL
+        primary = ProviderSlotModel(slot: m.primary, role: .fast)
+        let other: ProviderID = [.gemini, .openAI, .anthropic, .groq].first { $0 != m.providerID } ?? .gemini
+        let otherPreset = ProviderCatalog.preset(other)
+        secondary = ProviderSlotModel(slot: m.secondary ?? ModelSlot(providerID: other, model: otherPreset.smartModel, baseURL: otherPreset.baseURL), role: .smart)
+        secondaryEnabled = m.secondary != nil
+        pushToTalk = UserDefaults.standard.bool(forKey: "skydrive.pushToTalk")
         dryRun = UserDefaults.standard.bool(forKey: "skydrive.dryRun")
         loading = false
+        primary.onChange = { [weak self] in self?.saveModel() }
+        secondary.onChange = { [weak self] in self?.saveModel() }
         refresh(includeKeychain: true)
     }
 
@@ -121,7 +129,9 @@ public final class SettingsModel: ObservableObject {
     private func current() -> ModelSettings {
         var s = ModelSettings()
         s.providerEnabled = providerEnabled
-        s.kind = kind; s.model = modelName; s.baseURL = baseURL; s.speed = modelSpeed
+        s.primary = primary.slot
+        s.speed = modelSpeed
+        s.secondary = secondaryEnabled ? secondary.slot : nil
         return s
     }
 
@@ -132,40 +142,12 @@ public final class SettingsModel: ObservableObject {
         viewModel.runtime?.configureModel(settings: s)
     }
 
-    private func kindChanged() {
-        guard !loading else { return }
-        loading = true
-        switch kind {
-        case .anthropic: modelName = "claude-haiku-5-5"; baseURL = "https://api.anthropic.com"
-        case .openAICompatible: modelName = "gpt-5-mini"; baseURL = "https://api.openai.com/v1"
-        }
-        loading = false
-        keySaved = KeychainStore.load(account: current().keyAccount) != nil
-        keyDraft = ""
-        saveModel()
-    }
-
-    public func saveKey() {
-        let k = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !k.isEmpty else { return }
-        if KeychainStore.save(k, account: current().keyAccount) {
-            keyDraft = ""
-            keySaved = true
-            saveModel()
-        }
-    }
-
-    public func deleteKey() {
-        KeychainStore.delete(account: current().keyAccount)
-        keySaved = false
-        saveModel()
-    }
-
     // MARK: permissions and memory
 
     public func refresh(includeKeychain: Bool = true) {
         if includeKeychain {
-            keySaved = KeychainStore.load(account: current().keyAccount) != nil
+            primary.refreshKey()
+            secondary.refreshKey()
         }
         permissions = [PermissionKind.microphone, .accessibility, .inputMonitoring, .screenRecording]
             .map { ($0, PermissionCenter.shared.status($0)) }
@@ -192,7 +174,18 @@ public final class SettingsModel: ObservableObject {
     }
 
     public func forgetPlans() {
-        Task { await viewModel.runtime?.memory?.clear(); plansCount = 0 }
+        Task { await viewModel.runtime?.memory?.clear(); plansCount = 0; plans = [] }
+    }
+
+    public func openPlans() {
+        showPlans = true
+        Task { plans = await viewModel.runtime?.memory?.list() ?? [] }
+    }
+
+    public func forgetPlan(_ plan: PlanMemory.Summary) {
+        plans.removeAll { $0.phrase == plan.phrase }
+        plansCount = max(0, plansCount - 1)
+        Task { await viewModel.runtime?.memory?.forget(phrase: plan.phrase) }
     }
 }
 
@@ -226,6 +219,7 @@ public struct SettingsView: View {
         .frame(width: 560, height: 728)
         .onAppear { model.startWatching() }
         .onDisappear { model.stopWatching() }
+        .sheet(isPresented: $model.showPlans) { PlansSheet(model: model) }
     }
 
     private var generalTab: some View {
@@ -241,6 +235,7 @@ public struct SettingsView: View {
                     Text("Авто").tag(MicWarmPolicy.auto)
                     Text("Всегда готов").tag(MicWarmPolicy.always)
                 }
+                Toggle("Говорить, пока держу клавишу", isOn: $model.pushToTalk)
             }
             Section {
                 Picker("Курсор", selection: $model.cursorSpeed) {
@@ -258,7 +253,7 @@ public struct SettingsView: View {
                         Text("\(model.plansCount)")
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
-                        Button("Забыть", action: model.forgetPlans)
+                        Button("Показать…", action: model.openPlans)
                             .controlSize(.small)
                             .disabled(model.plansCount == 0)
                     }
@@ -273,46 +268,23 @@ public struct SettingsView: View {
             Section {
                 Toggle("Разрешить внешнюю модель", isOn: $model.providerEnabled)
                 if !model.providerEnabled { Text("Только локальные команды. Внешние запросы модели выключены.").font(.caption).foregroundStyle(.secondary) }
-                Picker("Провайдер", selection: $model.kind) {
-                    Text("Anthropic").tag(ProviderKind.anthropic)
-                    Text("OpenAI-совместимый").tag(ProviderKind.openAICompatible)
-                }
-                LabeledContent("Модель") {
-                    TextField("", text: $model.modelName)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 220)
-                }
-                if model.kind == .openAICompatible {
-                    LabeledContent("Адрес") {
-                        TextField("", text: $model.baseURL)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 220)
+            }
+            if model.providerEnabled {
+                Section("Основной сервис") {
+                    ProviderForm(slot: model.primary)
+                    Picker("Режим", selection: $model.modelSpeed) {
+                        Text("Быстро").tag(ModelSpeed.fast)
+                        Text("Точно").tag(ModelSpeed.accurate)
                     }
                 }
-                if model.keySaved {
-                    LabeledContent("Ключ") {
-                        HStack(spacing: 10) {
-                            Text("Сохранён").foregroundStyle(.secondary)
-                            Button("Удалить", action: model.deleteKey)
-                                .controlSize(.small)
-                        }
+                Section("Резервный сервис") {
+                    Toggle("Подключить второй сервис", isOn: $model.secondaryEnabled)
+                    if model.secondaryEnabled {
+                        ProviderForm(slot: model.secondary)
+                    } else {
+                        Text("Возьмёт запрос, если основной упёрся в лимит или не отвечает, и все запросы со снимком экрана.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                } else {
-                    LabeledContent("Ключ") {
-                        HStack(spacing: 8) {
-                            SecureField("", text: $model.keyDraft, prompt: Text("sk-…"))
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 152)
-                                .onSubmit { model.saveKey() }
-                            Button("Сохранить", action: model.saveKey)
-                                .controlSize(.small)
-                                .disabled(model.keyDraft.isEmpty)
-                        }
-                    }
-                }
-                Picker("Режим", selection: $model.modelSpeed) {
-                    Text("Быстро").tag(ModelSpeed.fast)
-                    Text("Точно").tag(ModelSpeed.accurate)
                 }
             }
         }
@@ -349,5 +321,58 @@ public struct SettingsView: View {
         case .screenRecording: return "rectangle.dashed.badge.record"
         case .automation: return "gearshape.2"
         }
+    }
+}
+
+
+/// What the agent remembered: the phrase, what it does, how often it was used. One plan can be forgotten on its own.
+struct PlansSheet: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Запомненные планы").font(.headline)
+                Spacer()
+                Button("Забыть всё") { model.forgetPlans() }
+                    .controlSize(.small)
+                    .disabled(model.plans.isEmpty)
+                Button("Готово") { model.showPlans = false }
+                    .keyboardShortcut(.defaultAction)
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            Divider()
+            if model.plans.isEmpty {
+                Text("Пока ничего")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(model.plans) { plan in
+                        HStack(alignment: .top, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("«\(plan.phrase)»").font(.system(size: 13, weight: .semibold))
+                                if !plan.steps.isEmpty {
+                                    Text(plan.steps.joined(separator: " → "))
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(3)
+                                }
+                                Text("Использовано: \(plan.hits)")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            Spacer(minLength: 8)
+                            Button("Забыть") { model.forgetPlan(plan) }
+                                .controlSize(.small)
+                        }
+                        .padding(.vertical, 3)
+                    }
+                }
+            }
+        }
+        .frame(width: 520, height: 460)
     }
 }
