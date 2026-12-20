@@ -32,6 +32,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var callWatch: AnyCancellable?
     private var soundedTrace: UUID?
     private var soundsItem: NSMenuItem?
+    private var statsItem: NSMenuItem?
+    private var offlineItem: NSMenuItem?
+    private var statsWatch: AnyCancellable?
+    private var countedTrace: UUID?
     private var activateObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -69,6 +73,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
         }
         connectRuntime()
+        // Every finished command is counted once: on the Mac or through a service (numbers only, never the text).
+        statsWatch = viewModel.$traces.dropFirst().sink { [weak self] traces in
+            MainActor.assumeIsolated {
+                guard let self, let t = traces.first, t.id != self.countedTrace else { return }
+                self.countedTrace = t.id
+                UsageStats.record(t)
+            }
+        }
         // A voice call has a beginning and an end you can hear.
         callWatch = viewModel.$voiceSessionActive.removeDuplicates().dropFirst().sink { on in
             MainActor.assumeIsolated { Sounds.play(on ? .callStart : .callEnd) }
@@ -250,7 +262,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let update = NSMenuItem(title: "Проверить обновления", action: #selector(checkUpdates), keyEquivalent: "")
         update.target = self
         let quit = NSMenuItem(title: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        [command, stop, .separator(), dry, rec, sounds, journal, setup, settings, update, .separator(), quit].forEach { menu.addItem($0) }
+        let stats = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        stats.isEnabled = false
+        statsItem = stats
+        let offline = NSMenuItem(title: "Только на этом Mac", action: #selector(toggleOffline), keyEquivalent: "")
+        offline.target = self
+        offlineItem = offline
+        [command, stop, .separator(), stats, offline, .separator(), dry, rec, sounds, journal, setup, settings, update, .separator(), quit].forEach { menu.addItem($0) }
         item.menu = menu
         statusItem = item
     }
@@ -263,6 +281,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         dryRunItem?.state = UserDefaults.standard.bool(forKey: "skydrive.dryRun") ? .on : .off
         recordingItem?.state = RecordingVisibility.stored ? .on : .off
         soundsItem?.state = Sounds.enabled ? .on : .off
+        offlineItem?.state = ModelSettings.load().providerEnabled ? .off : .on
+        if let line = UsageStats.summary(UsageStats.today()) {
+            statsItem?.title = line
+            statsItem?.isHidden = false
+        } else {
+            statsItem?.isHidden = true
+        }
     }
 
     private func statusSymbol(_ name: String) -> NSImage? {
@@ -353,6 +378,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     @objc private func toggleSounds() { Sounds.enabled.toggle() }
+
+    /// One click between «модель разрешена» and «только то, что умеет сам Mac»: nothing leaves the computer.
+    @objc private func toggleOffline() {
+        if let settingsModel {
+            settingsModel.providerEnabled.toggle()
+        } else {
+            var s = ModelSettings.load()
+            s.providerEnabled.toggle()
+            s.save()
+            viewModel.runtime?.configureModel(settings: s)
+        }
+    }
 
     @objc private func toggleDryRun() {
         let on = !UserDefaults.standard.bool(forKey: "skydrive.dryRun")

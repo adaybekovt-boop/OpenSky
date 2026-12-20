@@ -80,3 +80,58 @@ struct SuggesterTests {
         #expect(sug.suggest("громк").isEmpty == false)
     }
 }
+
+@Suite("Usage numbers")
+struct UsageStatsTests {
+    private func defaults() -> UserDefaults {
+        let name = "skydrive.test.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        d.removePersistentDomain(forName: name)
+        return d
+    }
+
+    @Test("local and model commands are counted apart, per service")
+    func counting() {
+        let d = defaults()
+        let now = Date()
+        for _ in 0..<3 { UsageStats.record(service: nil, defaults: d, now: now) }
+        UsageStats.record(service: "Groq", defaults: d, now: now)
+        UsageStats.record(service: "Groq", defaults: d, now: now)
+        UsageStats.record(service: "Gemini", defaults: d, now: now)
+        let day = UsageStats.today(defaults: d, now: now)
+        #expect(day.local == 3 && day.viaModel == ["Groq": 2, "Gemini": 1] && day.total == 6)
+        #expect(UsageStats.summary(day) == "Сегодня: 6 команд · 3 на Mac · 2 через Groq · 1 через Gemini")
+    }
+
+    @Test("a new day starts from zero and an empty day says nothing")
+    func days() {
+        let d = defaults()
+        let now = Date()
+        UsageStats.record(service: nil, defaults: d, now: now)
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: now)!
+        #expect(UsageStats.today(defaults: d, now: tomorrow) == UsageDay())
+        #expect(UsageStats.summary(UsageDay()) == nil)
+    }
+
+    @Test("Russian plural of «команда»")
+    func plural() {
+        func s(_ n: Int) -> String { var d = UsageDay(); d.local = n; return UsageStats.summary(d) ?? "" }
+        #expect(s(1).hasPrefix("Сегодня: 1 команда"))
+        #expect(s(3).hasPrefix("Сегодня: 3 команды"))
+        #expect(s(5).hasPrefix("Сегодня: 5 команд"))
+        #expect(s(11).hasPrefix("Сегодня: 11 команд"))
+        #expect(s(21).hasPrefix("Сегодня: 21 команда"))
+        #expect(s(112).hasPrefix("Сегодня: 112 команд"))
+    }
+}
+
+@Suite("Usage: service name from the trace")
+struct UsageServiceNameTests {
+    @Test("the name may have spaces; the model id and the mode follow it")
+    func parsing() {
+        #expect(UsageStats.serviceName(fromModelCallDetail: "turn 1 Groq meta-llama/llama-4-scout-17b fast") == "Groq")
+        #expect(UsageStats.serviceName(fromModelCallDetail: "turn 2 NVIDIA Build meta/llama-3.3-70b-instruct accurate") == "NVIDIA Build")
+        #expect(UsageStats.serviceName(fromModelCallDetail: "что-то другое") == nil)
+        #expect(UsageStats.serviceName(fromModelCallDetail: "turn 1 fast") == nil)
+    }
+}

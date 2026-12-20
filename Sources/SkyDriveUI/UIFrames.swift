@@ -67,7 +67,7 @@ public enum UIFrames {
     // MARK: pieces
 
     private static func pill(_ vm: SkyDriveViewModel, state: PillState, size: NSSize) -> NSView {
-        let host = NSHostingView(rootView: PillView(viewModel: vm, state: state, onMic: {}, onClose: {}, onExpand: {}, onCompactHover: { _ in }))
+        let host = NSHostingView(rootView: PillView(viewModel: vm, state: state, suggestions: SuggestionModel(), onMic: {}, onClose: {}, onExpand: {}, onCompactHover: { _ in }))
         host.frame = NSRect(origin: .zero, size: size)
         return host
     }

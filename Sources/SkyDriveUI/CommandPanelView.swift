@@ -87,10 +87,8 @@ public struct CommandPanelView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(quickSamples, id: \.self) { sample in
-                        Button(sample) {
-                            viewModel.inputText = sample
-                            viewModel.execute(command: sample)
-                        }
+                        // A sample is only put into the field: it runs on the real Mac when the person presses Return.
+                        Button(sample) { viewModel.inputText = sample }
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
                     }

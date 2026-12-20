@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import QuartzCore
 import SkyDriveCore
 import SwiftUI
@@ -103,6 +104,9 @@ public final class NotchPill {
     private var hadWork = false
     private var presentationID = 0
     private var hoveringCompact = false
+    private let suggestions = SuggestionModel()
+    private lazy var suggestPanel = SuggestPanel(model: suggestions)
+    private var typingWatch: AnyCancellable?
 
     private final class PillWindow: NSPanel {
         var onEscape: (() -> Void)?
@@ -112,7 +116,32 @@ public final class NotchPill {
         override func cancelOperation(_ sender: Any?) { onEscape?() }
     }
 
-    public init(viewModel: SkyDriveViewModel) { self.viewModel = viewModel }
+    public init(viewModel: SkyDriveViewModel) {
+        self.viewModel = viewModel
+        suggestPanel.onPick = { [weak self] s in
+            guard let self else { return }
+            self.viewModel.inputText = s.text
+            self.state.focusTrigger += 1
+        }
+        // Lines under the island follow what is typed, only while the field is free to type in.
+        typingWatch = viewModel.$inputText.removeDuplicates().sink { [weak self] text in
+            MainActor.assumeIsolated { self?.refreshSuggestions(typed: text) }
+        }
+    }
+
+    private func refreshSuggestions(typed: String) {
+        let typing = state.isExpanded && !viewModel.isListening && !viewModel.isStartingVoice
+            && viewModel.agentPhase == .idle && viewModel.uiState != .running
+        guard typing, !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { hideSuggestions(); return }
+        suggestions.attach(viewModel.runtime)
+        suggestions.update(typed: typed)
+        if suggestions.items.isEmpty { suggestPanel.hide() } else { suggestPanel.show(count: suggestions.items.count) }
+    }
+
+    private func hideSuggestions() {
+        suggestions.clear()
+        suggestPanel.hide()
+    }
 
     // MARK: idle / show / hide
 
@@ -140,6 +169,7 @@ public final class NotchPill {
     }
 
     public func reposition() {
+        suggestPanel.reposition()
         guard let p = panel, p.isVisible else { return }
         if state.isExpanded {
             p.setFrame(NSRect(origin: NotchLayout.origin(for: NotchLayout.pillSize, gap: NotchLayout.gap), size: NotchLayout.pillSize), display: true)
@@ -192,6 +222,7 @@ public final class NotchPill {
 
     public func hide() {
         hideWork?.cancel(); hideWork = nil
+        hideSuggestions()
         guard state.isExpanded, let p = panel else { return }
         state.isExpanded = false
         hoveringCompact = false
@@ -221,6 +252,7 @@ public final class NotchPill {
     public func phaseChanged(_ phase: AgentPhase) {
         updateGlassAppearance(phase: phase, listening: viewModel.isListening)
         guard state.isExpanded else { return }
+        if phase != .idle { hideSuggestions() }
         switch phase {
         case .thinking, .acting, .awaitingConfirmation:
             hadWork = true
@@ -337,6 +369,7 @@ public final class NotchPill {
         let root = PillView(
             viewModel: viewModel,
             state: state,
+            suggestions: suggestions,
             onMic: { [weak self] in self?.onToggleMic?() },
             onClose: { [weak self] in self?.hide() },
             onExpand: { [weak self] in
@@ -417,6 +450,7 @@ public final class NotchPill {
 struct PillView: View {
     @ObservedObject var viewModel: SkyDriveViewModel
     @ObservedObject var state: PillState
+    @ObservedObject var suggestions: SuggestionModel
     let onMic: () -> Void
     let onClose: () -> Void
     let onExpand: () -> Void
@@ -436,6 +470,17 @@ struct PillView: View {
 
     private var canSubmit: Bool {
         !busy && !viewModel.isListening && !viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Return: a line picked with the arrows is taken (and run, unless it still waits for a value); otherwise the typed text runs.
+    private func submit() {
+        if let picked = suggestions.pick(orFirst: false) {
+            viewModel.inputText = picked.text
+            suggestions.clear()
+            if picked.text.hasSuffix(" ") { return }
+        }
+        guard canSubmit else { return }
+        viewModel.executeCurrentInput()
     }
 
     private var text: Binding<String> {
@@ -521,7 +566,14 @@ struct PillView: View {
                     .font(.system(size: 15.5, weight: .regular))
                     .accessibilityLabel("Команда")
                     .focused($focused)
-                    .onSubmit { guard canSubmit else { return }; viewModel.executeCurrentInput() }
+                    .onSubmit { submit() }
+                    .onKeyPress(.downArrow) { suggestions.move(1) ? .handled : .ignored }
+                    .onKeyPress(.upArrow) { suggestions.move(-1) ? .handled : .ignored }
+                    .onKeyPress(.tab) {
+                        guard let s = suggestions.pick(orFirst: true) else { return .ignored }
+                        viewModel.inputText = s.text
+                        return .handled
+                    }
                     .onExitCommand(perform: onClose)
             } else {
                 Text(viewModel.isListening && !viewModel.interimTranscript.isEmpty ? viewModel.interimTranscript : phaseLabel)

@@ -85,13 +85,15 @@ struct LaunchTests {
         await vc.stopListening()
     }
 
-    @Test @MainActor func setupNeedsTheThreeRequired() {
+    @Test @MainActor func setupNeverBlocksTheStart() {
         let setup = SetupModel(viewModel: SkyDriveViewModel())
+        setup.preview([:])
+        #expect(setup.canStart && !setup.recommendedReady)        // nothing done: typing still works, «Начать» is there
         setup.preview([.microphone: .done, .accessibility: .done, .voice: .working(0.5)])
-        #expect(!setup.canStart)
+        #expect(setup.canStart && !setup.recommendedReady)        // the voice model is still downloading in the background
         setup.preview([.microphone: .done, .accessibility: .done, .voice: .done, .key: .missing, .screenRecording: .missing])
-        #expect(setup.canStart)                         // the optional ones never block «Начать»
-        #expect(SetupItem.allCases.filter(\.isRequired) == [.microphone, .accessibility, .voice])
+        #expect(setup.canStart && setup.recommendedReady)         // the optional ones never matter
+        #expect(SetupItem.allCases.filter(\.isRecommended) == [.microphone, .accessibility, .voice])
     }
 
     @Test func riskyRepeatNeedsNewConsent() async {
