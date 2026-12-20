@@ -55,8 +55,20 @@ cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
 </plist>
 EOF
 
-# Ad-hoc signature (no developer identity on this Mac). macOS ties each granted permission to the signature,
-# so after a rebuild the permissions have to be switched on again.
-codesign --force --deep --sign - "$APP_DIR"
-codesign --verify --deep --strict "$APP_DIR" && echo "Signature OK (ad-hoc)"
+# macOS ties each granted permission (Accessibility, Microphone, Automation) to the signature's designated
+# requirement. A permanent local identity keeps it the same across rebuilds, so permissions survive.
+# It lives in its own keychain (password generated locally, readable only by this user); without it, ad-hoc.
+SIGN_KC="$HOME/Library/Keychains/skydrive-signing.keychain-db"
+SIGN_PW="$HOME/Library/Application Support/SkyDrive/signing/keychain-password"
+SIGN_ID=""
+if [[ -f "$SIGN_KC" && -f "$SIGN_PW" ]] && security unlock-keychain -p "$(cat "$SIGN_PW")" "$SIGN_KC" 2>/dev/null; then
+    SIGN_ID=$(security find-identity -p codesigning "$SIGN_KC" | awk '/"SkyDrive Local Signing"/ {print $2; exit}')
+fi
+if [[ -n "$SIGN_ID" ]]; then
+    codesign --force --deep --keychain "$SIGN_KC" --sign "$SIGN_ID" "$APP_DIR"
+    codesign --verify --deep --strict "$APP_DIR" && echo "Signature OK (SkyDrive Local Signing)"
+else
+    codesign --force --deep --sign - "$APP_DIR"
+    codesign --verify --deep --strict "$APP_DIR" && echo "Signature OK (ad-hoc: permissions reset after each rebuild)"
+fi
 echo "Built app bundle: $APP_DIR"
