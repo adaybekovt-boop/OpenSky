@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// High-level runtime facade tying Setup, Store, Router, Hands, Engine, and Trace together.
@@ -169,16 +170,20 @@ public final class SkyDriveRuntime: @unchecked Sendable {
     }
 
     /// Router first: a confident library or reflex match runs as a script, with no model call. Anything else goes to the model.
-    public func run(command: String, voice: VoiceTiming? = nil) async -> ExecutionOutcome {
+    /// `speculation`: what the voice loop already did while the phrase was being spoken; it is reconciled here.
+    public func run(command: String, voice: VoiceTiming? = nil, speculation: SpeculationReport? = nil) async -> ExecutionOutcome {
         let session: TraceSession
         if let v = voice, let capture = v.capture {
             session = TraceSession(voiceInputText: command, capture: capture, interimCount: v.interimCount)
         } else if let v = voice { session = TraceSession(voiceInputText: command, vadPauseMs: v.vadPauseMs, asrMs: v.asrMs, interimCount: v.interimCount) }
         else { session = TraceSession(inputText: command) }
+        let spec = speculation ?? SpeculationReport(records: [])
+        spec.mark(on: session)
 
         lastRunWasVoice = voice != nil
         // «…нет, отмена»: the speaker took the command back. It stays local: no memory, no model, nothing runs.
         if case .aborted = SpeechTextProcessor.resolveSelfCorrection(command.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            await undoLaunches(spec, keeping: { _ in false }, session: session)
             return await engine.finishAborted(session: session)
         }
         // «найди мне какой-нибудь видос»: the choice is left to the agent, so a template must not paste the words into a search box.
@@ -186,24 +191,95 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         if let plan = (judgement ? router.localDialoguePlan(command) : router.route(command)) {
             session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
             session.mark(.planSelected, detail: "\(plan.routeName) (conf=\(String(format: "%.2f", plan.confidence)), steps=\(plan.steps.count))")
-            return await engine.execute(plan: plan, session: session)
+            if let refused = await reconcile(spec, with: plan, session: session) { return refused }
+            return await engine.execute(plan: plan, session: session, reusing: reusableReads(spec, for: plan))
         }
         // A plan the model made earlier for this very phrase and that worked: no model call.
         // Not for a request left to judgement: «что-нибудь посмотреть» should not replay yesterday's pick.
         if !judgement, let memory, let plan = await memory.recall(command, catalog: catalog) {
             session.setRoute(name: "memory", handTier: plan.primaryTier)
             session.mark(.planSelected, detail: "memory (steps=\(plan.steps.count))")
-            let outcome = await engine.execute(plan: plan, session: session)
+            if let refused = await reconcile(spec, with: plan, session: session) { return refused }
+            let outcome = await engine.execute(plan: plan, session: session, reusing: reusableReads(spec, for: plan))
             if outcome.trace.status == .failed { await memory.forget(command) }
             return outcome
         }
         guard let agent = modelAgent else {
             // Already routed above. Keep the original trace (including the cost of the miss).
+            await undoLaunches(spec, keeping: { _ in false }, session: session)
             return await engine.finishUnmatched(text: command, session: session)
         }
-        let snapshot = agent.screenSnapshotIfRelevant(for: command, axHand: axHand)
-        let outcome = await agent.run(text: command, snapshot: snapshot, session: session, events: eventSink)
+        // The final phrase decides which early steps still stand: the planner reads it the same way it read the interims.
+        let finalKeys: Set<String>
+        if spec.records.isEmpty { finalKeys = [] } else if case .steps(let kinds) = SpeculativePlanner.intent(
+            text: command, plan: nil, router: router, risk: engine.riskPolicy, axTrusted: axHand.isTrusted()) {
+            finalKeys = Set(kinds.map(\.key))
+        } else { finalKeys = [] }
+        // Still standing: what the final phrase itself asks for, and the reads of the plan version current at the end
+        // of speech (data the model would otherwise spend a turn on). Steps of voided versions are left out.
+        let valid = spec.records.filter { r in
+            r.ok && (finalKeys.contains(r.kind.key) || (r.kind.isReadOnly && r.revision == spec.finalRevision))
+        }
+        let snapshot: String?
+        if valid.contains(where: { $0.kind.readsWindow }),
+           let early = spec.freshSnapshot(frontBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier),
+           let s = early.snapshot {
+            // Read while the user was still speaking: the window is not read a second time.
+            session.mark(.speculativeReused, detail: "ax.window rev=\(early.revision) for the model")
+            snapshot = s.formattedText
+        } else {
+            snapshot = agent.screenSnapshotIfRelevant(for: command, axHand: axHand)
+        }
+        // An early launch the final phrase no longer asks for (a corrected target) is taken back before the model starts.
+        await undoLaunches(spec, keeping: { finalKeys.contains(SpeculativeKind.openApp($0).key) }, session: session)
+        let note = spec.records.isEmpty ? nil : spec.modelNote(valid: valid, frontApp: NSWorkspace.shared.frontmostApplication?.localizedName)
+        let outcome = await agent.run(text: command, snapshot: snapshot, alreadyDone: note, session: session, events: eventSink)
         if !judgement, let memory, !(await engine.runOptions.dryRun) { await memory.remember(command, plan: outcome.plan, outcome: outcome) }
         return outcome
+    }
+
+    // MARK: speculation reconciliation
+
+    /// Compares what ran early with the final plan: launches the plan does not use are hidden, launches it uses are
+    /// marked as done ahead (the plan's own step only brings the app forward). A ref click whose window was re-read
+    /// during the phrase is refused rather than guessed.
+    private func reconcile(_ spec: SpeculationReport, with plan: ExecutionPlan, session: TraceSession) async -> ExecutionOutcome? {
+        guard !spec.records.isEmpty else { return nil }
+        for r in spec.records where r.ok {
+            if case .openApp(let app) = r.kind, SpeculationReport.plan(plan, needs: app) {
+                session.mark(.speculativeReused, detail: "\(r.kind.key) rev=\(r.revision): \(r.launchedApp ? "launched during speech" : "was running"), the plan activates it")
+            }
+            if case .findElement = r.kind, plan.steps.contains(where: { if case .clickElementByName = $0.action { return true }; return false }) {
+                session.mark(.speculativeReused, detail: "\(r.kind.key) rev=\(r.revision): the click uses this window read")
+            }
+        }
+        await undoLaunches(spec, keeping: { SpeculationReport.plan(plan, needs: $0) }, session: session)
+        let refClick = plan.steps.contains { st in
+            if case .clickElementRef = st.action { return true }
+            if case .op(let c) = st.action { return c.name == "ax.click_ref" }
+            return false
+        }
+        if refClick, spec.records.contains(where: { $0.ok && $0.kind.readsWindow }) {
+            return await engine.finishRefused("Окно перечитано, пока вы говорили: номера элементов могли смениться. Посмотрите новый снимок и повторите.",
+                                              plan: plan, session: session)
+        }
+        return nil
+    }
+
+    /// Window reads the final plan can take as they are.
+    private func reusableReads(_ spec: SpeculationReport, for plan: ExecutionPlan) -> [SpeculativeRecord] {
+        guard plan.steps.contains(where: { ExecutionEngine.reuseKey($0.action) != nil }),
+              let r = spec.freshSnapshot(frontBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) else { return [] }
+        return [r]
+    }
+
+    private func undoLaunches(_ spec: SpeculationReport, keeping: (AppEntry) -> Bool, session: TraceSession?) async {
+        for app in spec.launches where !keeping(app) { await engine.undoSpeculativeLaunch(app, session: session) }
+    }
+
+    /// A phrase that never reached a command (stopped, withdrawn, silence, an answer to a question): every early
+    /// launch is taken back.
+    public func discardSpeculation(_ spec: SpeculationReport) async {
+        await undoLaunches(spec, keeping: { _ in false }, session: nil)
     }
 }
