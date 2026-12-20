@@ -102,6 +102,24 @@ public protocol WindowSnapshotEngine: Sendable {
     func click(ref: Int) throws -> ClickedElementInfo
     func clickByName(_ query: String, preferredRole: String?) throws -> ClickedElementInfo
     func latestSnapshot() -> WindowSnapshot?
+    /// A read made while the user is still speaking: it must not replace the snapshot that refs, clicks and the
+    /// risk check on button labels use. It is kept aside under an id until the final command adopts it.
+    func stageActiveWindow(maxElements: Int) throws -> StagedSnapshot
+    /// Publishes a staged read as the live snapshot, only if it is still of the same app, window and title.
+    /// nil ⇒ the window changed (or the read is gone): read it again.
+    func adoptStaged(_ id: UUID) -> WindowSnapshot?
+}
+
+public struct StagedSnapshot: Sendable {
+    public let id: UUID
+    public let snapshot: WindowSnapshot
+    public init(id: UUID = UUID(), snapshot: WindowSnapshot) { self.id = id; self.snapshot = snapshot }
+}
+
+public extension WindowSnapshotEngine {
+    /// Engines without a separate live table (test mocks) simply read; adopting returns what they read.
+    func stageActiveWindow(maxElements: Int) throws -> StagedSnapshot { StagedSnapshot(snapshot: try captureActiveWindow(maxElements: maxElements)) }
+    func adoptStaged(_ id: UUID) -> WindowSnapshot? { latestSnapshot() }
 }
 
 public enum AXRoleMapper {

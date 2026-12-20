@@ -77,8 +77,12 @@ public actor VoiceSessionController {
     private var interimHistory: [InterimUpdate] = []
     /// Speculative execution of the current phrase: plan versions, what ran, the gate the engine checks.
     private var speculation = SpeculationLedger()
-    private let speculationGate = SpeculationGate()
-    private var speculationTasks: [Task<Void, Never>] = []
+    /// A new gate per phrase: a step of an old phrase can never pass the gate of the next one.
+    private var speculationGate = SpeculationGate()
+    /// Planned steps waiting for the one worker; `speculationInFlight` is the step handed to the engine now.
+    private var speculationQueue: [(kind: SpeculativeKind, revision: Int)] = []
+    private var speculationWorker: Task<Void, Never>?
+    private var speculationInFlight: SpeculativeKind?
     /// Bumped whenever the speculation of a phrase is settled or dropped: a step that lands later is undone, not kept.
     private var speculationGeneration = 0
     /// The engine's stop count when this phrase began: any stop during the phrase ends its speculation for good.
@@ -331,10 +335,10 @@ public actor VoiceSessionController {
     // MARK: - Speculative execution
 
     /// Tests have no ASR: they feed an interim transcript here and it takes the same path as a live interim pass.
-    func feedInterimForTesting(_ text: String) async {
+    func feedInterimForTesting(_ text: String, inline: Bool = true) async {
         guard isListening else { return }
         let plan = previewMemo.preview(text, using: runtime.router.route)
-        await speculate(on: text, plan: plan, incomplete: SpeechTextProcessor.isLikelyIncomplete(text), id: captureID, inline: true)
+        await speculate(on: text, plan: plan, incomplete: SpeechTextProcessor.isLikelyIncomplete(text), id: captureID, inline: inline)
     }
 
     /// Tests: what the final transcript would be reconciled with.
@@ -345,72 +349,84 @@ public actor VoiceSessionController {
     /// `inline`: wait for the steps (deterministic replay) instead of running them beside the capture.
     private func speculate(on text: String, plan: ExecutionPlan?, incomplete: Bool, id: Int, inline: Bool) async {
         let engine = runtime.engine
-        let epoch = speculationEpoch
         guard id == captureID, isListening || inline else { return }
         // Window reads cost CPU: only when the governor allows full speed (no heat, no battery saving).
         let windowReads = LoadGovernor.now().level == .full && runtime.axHand.isTrusted()
         let intent = SpeculativePlanner.intent(text: text, plan: plan, router: runtime.router, risk: engine.riskPolicy,
                                                axTrusted: windowReads)
-        let (start, invalidated) = speculation.observe(intent, incomplete: incomplete, stableCount: config.earlyStartStableCount)
+        let (start, invalidated) = speculation.observe(intent, text: text, incomplete: incomplete, stableCount: config.earlyStartStableCount)
         speculationGate.set(revision: speculation.revision)
         if invalidated {
-            // The version these steps belong to is void: whatever has not started never will.
-            for t in speculationTasks { t.cancel() }
+            // The version these steps belong to is void: queued ones never start, the one in flight fails the gate.
+            speculationQueue.removeAll()
         }
         guard !start.isEmpty else { return }
-        let revision = speculation.revision
-        let gate = speculationGate
-        let generation = speculationGeneration
-        let previous = speculationTasks.last
-        let task = Task { [weak self] in
-            await previous?.value                 // one speculative step at a time, in order
-            for kind in start {
-                guard !Task.isCancelled, let self else { return }
-                guard let rec = await engine.speculate(kind, revision: revision, gate: gate, epoch: epoch) else { continue }
-                await self.recordSpeculation(rec, generation: generation)
+        speculationQueue.append(contentsOf: start.map { ($0, speculation.revision) })
+        if speculationWorker == nil {
+            let generation = speculationGeneration
+            speculationWorker = Task { [weak self] in await self?.drainSpeculation(generation: generation) }
+        }
+        if inline { await speculationWorker?.value }
+    }
+
+    /// One speculative step at a time, in order, for one phrase (`generation`). Every await is followed by a check
+    /// that the phrase still owns the state; a result that lands after that is undone (a launch) or dropped (a read).
+    private func drainSpeculation(generation: Int) async {
+        let engine = runtime.engine
+        while generation == speculationGeneration, !Task.isCancelled, !speculationQueue.isEmpty {
+            let (kind, revision) = speculationQueue.removeFirst()
+            speculation.dispatch(kind)
+            speculationInFlight = kind
+            let rec = await engine.speculate(kind, revision: revision, gate: speculationGate, epoch: speculationEpoch)
+            guard generation == speculationGeneration else {
+                if let rec, rec.launchedApp { await engine.undoSpeculativeLaunch(rec) }
+                return
             }
+            speculationInFlight = nil
+            if let rec { speculation.finish(rec) } else { speculation.refused(kind) }
         }
-        speculationTasks.append(task)
-        if inline { await task.value }
+        if generation == speculationGeneration { speculationWorker = nil }
     }
 
-    private func recordSpeculation(_ rec: SpeculativeRecord, generation: Int) async {
-        guard generation == speculationGeneration else {
-            // The phrase was dropped while this step was in flight: take a launch back at once.
-            if rec.launchedApp, case .openApp(let app) = rec.kind { await runtime.engine.undoSpeculativeLaunch(app) }
-            return
-        }
-        speculation.record(rec)
-    }
-
-    /// Speech is over: no new speculative effect may start, and the ones in flight finish before the final command.
+    /// Speech is over: no new speculative effect may start. A read still in flight gets ~150 ms, a launch up to 2 s
+    /// (the final step would wait for it anyway); whatever lands later is undone or dropped, never reconciled.
+    /// If the phrase lost the state meanwhile (Stop, a new capture), an empty report is returned and nothing is reset.
     private func settleSpeculation() async -> SpeculationReport {
+        let generation = speculationGeneration
         speculationGate.close()
-        let tasks = speculationTasks
-        speculationTasks.removeAll()
-        for t in tasks { await t.value }
+        speculationQueue.removeAll()
+        speculation.dropPlanned()
+        let began = ContinuousClock.now
+        while generation == speculationGeneration, speculationWorker != nil, !Task.isCancelled {
+            let launching = speculationInFlight.map { !$0.isReadOnly } ?? false
+            if began.duration(to: .now) >= (launching ? .seconds(2) : .milliseconds(150)) { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        guard generation == speculationGeneration else { return SpeculationReport(records: []) }
         let report = speculation.report()
-        speculation.reset()
-        speculationGeneration += 1
+        endPhrase(cancel: false)
         return report
     }
 
-    private func resetSpeculation() {
-        for t in speculationTasks { t.cancel() }
-        speculationTasks.removeAll()
+    /// Hands the speculation state to the next phrase. The old worker is cancelled or left to finish; either way its
+    /// late result sees a different generation.
+    private func endPhrase(cancel: Bool) {
+        if cancel { speculationWorker?.cancel() }
+        speculationGate.close()
+        speculationGate = SpeculationGate()
+        speculationWorker = nil
+        speculationInFlight = nil
+        speculationQueue.removeAll()
         speculation.reset()
-        speculationGate.reset()
         speculationGeneration += 1
     }
 
+    private func resetSpeculation() { endPhrase(cancel: true) }
+
     /// The phrase will not become a command (stop, withdrawal, silence, a «да»): cancel and undo everything early.
     private func discardSpeculation() {
-        speculationGate.close()
-        for t in speculationTasks { t.cancel() }
-        speculationTasks.removeAll()
         let report = speculation.report()
-        speculation.reset()
-        speculationGeneration += 1
+        endPhrase(cancel: true)
         guard !report.launches.isEmpty else { return }
         let rt = runtime
         Task { await rt.discardSpeculation(report) }

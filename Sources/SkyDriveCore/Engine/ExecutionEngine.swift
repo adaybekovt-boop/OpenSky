@@ -139,6 +139,8 @@ public actor ExecutionEngine {
     private var speculationTask: Task<SpeculativeRecord?, Never>?
     /// Results speculation already has for the current run, by step key: those steps are not repeated.
     private var reusable: [String: SpeculativeRecord] = [:]
+    /// The gate of the phrase now speculating; a real run revokes it.
+    private var speculationGate: SpeculationGate?
 
     /// One run at a time. A newer command replaces the running one: the old one is cancelled and finishes first.
     private func acquireRunSlot() async {
@@ -274,6 +276,7 @@ public actor ExecutionEngine {
             return s
         }()
         await acquireRunSlot()
+        await revokeSpeculation()
         traceSession.setSource(plan.source)
         stopRequested = false
         lastPlan = plan
@@ -404,6 +407,7 @@ public actor ExecutionEngine {
         onResult: @escaping @Sendable (String, StepOutcome) -> Void
     ) async -> ExecutionOutcome {
         await acquireRunSlot()
+        await revokeSpeculation()
         session.setSource(.model)
         stopRequested = false
         activeSession = session
@@ -666,11 +670,12 @@ public actor ExecutionEngine {
             return Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
         }
         // Speculation already read this window while the user was speaking: the read is not repeated.
-        if let key = Self.reuseKey(step.action), let done = reusable.removeValue(forKey: key), let result = done.result {
+        // It is adopted only if the window is still the same one; otherwise the step reads it again below.
+        if let key = Self.reuseKey(step.action), let done = reusable.removeValue(forKey: key), let snap = adoptSpeculativeRead(done) {
+            let result = HandActionResult(tier: .accessibility, summary: "Снимок \(snap.appName): \(snap.elements.count) элем. (прочитан, пока вы говорили)",
+                                          detail: "engine=\(snap.engineName) speculative", snapshot: snap)
             session.mark(.speculativeReused, detail: "\(index + 1)/\(total) \(key) rev=\(done.revision)")
-            if let snap = result.snapshot {
-                session.mark(.snapshotCollected, detail: "engine=\(snap.engineName) elements=\(snap.elements.count) speculative")
-            }
+            session.mark(.snapshotCollected, detail: "engine=\(snap.engineName) elements=\(snap.elements.count) speculative")
             session.mark(.stepFinished, detail: "\(index + 1)/\(total) ok \(result.summary)")
             events?.emit(.stepFinished(index: index, ok: true, target: result.target))
             await logStep(step, session: session, result: "ok", summary: "speculative: " + result.summary, ms: 0)
@@ -903,10 +908,12 @@ public actor ExecutionEngine {
 
     /// Runs one allowed speculative step. Never takes the run slot, never asks, never shows anything, never runs
     /// next to a real command, in a dry run, after a stop, or for a plan version that is no longer current.
-    /// Returns nil when it was refused before any effect.
+    /// Returns nil when it was refused before any effect, or when it was a read whose result came too late
+    /// (a real run, a stop or a new version revoked it meanwhile). A launch is always returned: it must be tracked.
     public func speculate(_ kind: SpeculativeKind, revision: Int, gate: SpeculationGate, epoch: Int) async -> SpeculativeRecord? {
         guard epoch == stopEpoch, !runBusy, !runOptions.dryRun, gate.allows(revision),
               riskPolicy.classify(kind.equivalentAction) == .reversible else { return nil }
+        speculationGate = gate
         let task = Task { () -> SpeculativeRecord? in
             // The last check sits right before the hand call, with no suspension in between.
             let allowed: () -> Bool = {
@@ -927,7 +934,12 @@ public actor ExecutionEngine {
                 // Quiet launch: no activation (the user may still correct), no Dock or Spotlight, no pointer.
                 do {
                     let r = try await self.urlHand.openApp(app, activates: false)
-                    return record(true, r.summary, launched: !wasRunning, r)
+                    var rec = record(true, r.summary, launched: true, r)
+                    if let proc = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).first(where: { !$0.isTerminated }) {
+                        rec.pid = proc.processIdentifier
+                        rec.launchDate = proc.launchDate
+                    }
+                    return rec
                 } catch {
                     return record(false, error.localizedDescription)
                 }
@@ -939,6 +951,7 @@ public actor ExecutionEngine {
                 do {
                     guard case .proceed = try await handler.preflight(call, context: ctx), allowed() else { return nil }
                     let r = try await handler.perform(call, context: ctx)
+                    guard gate.allows(revision), epoch == self.stopEpoch else { return nil }   // late: not used
                     return record(true, r.summary, r)
                 } catch {
                     return record(false, error.localizedDescription)
@@ -946,12 +959,20 @@ public actor ExecutionEngine {
             case .readWindow, .findElement:
                 guard self.axHand.isTrusted(), allowed() else { return nil }
                 do {
-                    let r = try self.axHand.captureActiveWindow(maxElements: 300)
-                    guard case .findElement(let q, let role) = kind else { return record(true, r.summary, r) }
-                    let found = r.snapshot.flatMap { s in
-                        SwiftAXSnapshotEngine.bestElementRef(q, in: s, preferredRole: role).flatMap { ref in s.elements.first { $0.ref == ref } }
+                    // Kept aside: the live ref table (what @N, clicks and the label risk check use) is not replaced.
+                    let staged = try self.axHand.snapshotEngine.stageActiveWindow(maxElements: 300)
+                    let snap = staged.snapshot
+                    let r = HandActionResult(tier: .accessibility, summary: "Снимок \(snap.appName): \(snap.elements.count) элем.",
+                                             detail: "engine=\(snap.engineName) staged", snapshot: snap)
+                    var rec: SpeculativeRecord
+                    if case .findElement(let q, let role) = kind {
+                        let found = SwiftAXSnapshotEngine.bestElementRef(q, in: snap, preferredRole: role).flatMap { ref in snap.elements.first { $0.ref == ref } }
+                        rec = record(true, found.map { "найдено \($0.formattedLine)" } ?? "не найдено", r)
+                    } else {
+                        rec = record(true, r.summary, r)
                     }
-                    return record(true, found.map { "найдено \($0.formattedLine)" } ?? "не найдено", r)
+                    rec.stagedID = staged.id
+                    return rec
                 } catch {
                     return record(false, error.localizedDescription)
                 }
@@ -963,19 +984,48 @@ public actor ExecutionEngine {
         return rec
     }
 
-    /// Takes back an early launch the final command did not need: the app is hidden, never quit or closed.
-    @discardableResult
-    public func undoSpeculativeLaunch(_ app: AppEntry, session: TraceSession? = nil) async -> Bool {
-        let r = try? await urlHand.hideApp(app)
-        session?.mark(.speculativeUndone, detail: "hide \(app.bundleID): \(r?.summary ?? "не удалось")")
-        return r != nil
+    /// A real run takes the slot: the phrase's speculation is revoked, the step in flight is cancelled, and the run
+    /// waits a short, bounded moment for a hand call that cannot be pulled back, so the two never overlap.
+    /// Its late result is dropped (a read) or tracked for undo (a launch) by `speculate` itself.
+    private func revokeSpeculation() async {
+        speculationGate?.close()
+        speculationGate = nil
+        guard let task = speculationTask else { return }
+        task.cancel()
+        let began = ContinuousClock.now
+        while speculationTask == task, !Task.isCancelled, began.duration(to: .now) < .milliseconds(150) {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
     }
 
-    /// The final command cannot run as heard (e.g. its @ref points into a window speculation re-read).
-    func finishRefused(_ message: String, plan: ExecutionPlan?, session: TraceSession) async -> ExecutionOutcome {
-        let finished = session.finish(status: .failed, error: message)
-        await persist(finished)
-        return ExecutionOutcome(trace: finished, plan: plan, stepResults: [], snapshot: axHand.snapshotEngine.latestSnapshot())
+    /// Publishes a staged window read for the final command, only if the window is still the same one.
+    func adoptSpeculativeRead(_ r: SpeculativeRecord) -> WindowSnapshot? {
+        guard let id = r.stagedID else { return nil }
+        return axHand.snapshotEngine.adoptStaged(id)
+    }
+
+    /// Takes back an early launch the final command did not need: the app is hidden, never quit or closed. Not when
+    /// it is another process than the one speculation launched, or when it is in front (the user or the command
+    /// brought it forward). Runs even from a cancelled task: it is cleanup, not a new step.
+    @discardableResult
+    public func undoSpeculativeLaunch(_ rec: SpeculativeRecord, session: TraceSession? = nil) async -> Bool {
+        guard rec.launchedApp, case .openApp(let app) = rec.kind else { return false }
+        if urlHand.interceptor == nil {
+            guard let pid = rec.pid, let proc = NSRunningApplication(processIdentifier: pid), !proc.isTerminated,
+                  proc.bundleIdentifier == app.bundleID, rec.launchDate == nil || proc.launchDate == rec.launchDate else {
+                session?.mark(.speculativeUndone, detail: "\(app.bundleID): not the launched process, left alone")
+                return false
+            }
+            if proc.isActive {
+                session?.mark(.speculativeUndone, detail: "\(app.bundleID): in front, kept")
+                return false
+            }
+        }
+        let hand = urlHand
+        let r = await Task { try? await hand.hideApp(app) }.value
+        let ok = r.map { $0.visibleConfirmed || $0.detail == "intercepted" } ?? false
+        session?.mark(.speculativeUndone, detail: "hide \(app.bundleID): \(ok ? (r?.summary ?? "") : "не удалось скрыть")")
+        return ok
     }
 
     private func persist(_ trace: CommandTrace) async {

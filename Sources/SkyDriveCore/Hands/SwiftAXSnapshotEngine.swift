@@ -12,6 +12,16 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
     private let lock = NSLock()
     private var lastSnapshot: WindowSnapshot?
     private var liveElements: [Int: (element: AXUIElement, meta: SnapshotElement)] = [:]
+    /// Which window the live refs belong to: a ref is pressed only while that window is still the one in front of its app.
+    private var liveWindow: WindowIdentity?
+    /// Speculative reads kept aside (never in the live table) until the final command adopts one.
+    private var staged: [(id: UUID, snapshot: WindowSnapshot, handles: [Int: (element: AXUIElement, meta: SnapshotElement)], window: WindowIdentity)] = []
+
+    struct WindowIdentity {
+        let pid: pid_t
+        let window: AXUIElement
+        let title: String
+    }
 
     private static let batchAttributeNames: [String] = [
         kAXRoleAttribute,
@@ -66,6 +76,52 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
         bundleID: String?,
         maxElements: Int = 300
     ) throws -> WindowSnapshot {
+        let read = try collect(pid: pid, appName: appName, bundleID: bundleID, maxElements: maxElements)
+        lock.lock()
+        self.lastSnapshot = read.snapshot
+        self.liveElements = read.handles
+        self.liveWindow = read.window
+        lock.unlock()
+        return read.snapshot
+    }
+
+    public func stageActiveWindow(maxElements: Int) throws -> StagedSnapshot {
+        guard isAccessibilityTrusted() else { throw HandError.accessibilityPermissionDenied }
+        guard let frontApp = NSWorkspace.shared.frontmostApplication else { throw HandError.noActiveWindow }
+        let read = try collect(pid: frontApp.processIdentifier, appName: frontApp.localizedName ?? frontApp.bundleIdentifier ?? "App",
+                               bundleID: frontApp.bundleIdentifier, maxElements: maxElements)
+        let id = UUID()
+        lock.lock()
+        staged.append((id, read.snapshot, read.handles, read.window))
+        if staged.count > 2 { staged.removeFirst(staged.count - 2) }
+        lock.unlock()
+        return StagedSnapshot(id: id, snapshot: read.snapshot)
+    }
+
+    public func adoptStaged(_ id: UUID) -> WindowSnapshot? {
+        lock.lock()
+        let entry = staged.first { $0.id == id }
+        lock.unlock()
+        guard let entry, isCurrent(entry.window) else { return nil }
+        lock.lock()
+        lastSnapshot = entry.snapshot
+        liveElements = entry.handles
+        liveWindow = entry.window
+        staged.removeAll { $0.id == id }
+        lock.unlock()
+        return entry.snapshot
+    }
+
+    /// Same process, same AX window object, same title (a tab or chat switch in a browser changes the title).
+    private func isCurrent(_ w: WindowIdentity) -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: w.pid), !app.isTerminated else { return false }
+        guard let now = resolveTargetWindow(appElement: AXUIElementCreateApplication(w.pid)), CFEqual(now, w.window) else { return false }
+        return (copyStringAttribute(now, kAXTitleAttribute) ?? "") == w.title
+    }
+
+    private func collect(
+        pid: pid_t, appName: String, bundleID: String?, maxElements: Int
+    ) throws -> (snapshot: WindowSnapshot, handles: [Int: (element: AXUIElement, meta: SnapshotElement)], window: WindowIdentity) {
         let isSelf = (pid == getpid())
         if !isSelf && !isAccessibilityTrusted() {
             throw HandError.accessibilityPermissionDenied
@@ -170,12 +226,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
             enhancedFlagToggled: toggledAttr
         )
 
-        lock.lock()
-        self.lastSnapshot = snapshot
-        self.liveElements = handleMap
-        lock.unlock()
-
-        return snapshot
+        return (snapshot, handleMap.mapValues { (element: $0.0, meta: $0.1) }, WindowIdentity(pid: pid, window: windowElement, title: windowTitle))
     }
 
     public func click(ref: Int) throws -> ClickedElementInfo {
@@ -184,10 +235,15 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
 
         lock.lock()
         let entry = liveElements[ref]
+        let window = liveWindow
         lock.unlock()
 
         guard let entry else {
             throw HandError.elementNotFound("@\(ref) (сначала соберите снимок окна)")
+        }
+        // The ref was numbered in one window: another window, tab or chat in front means another element.
+        if let window, !isCurrent(window) {
+            throw HandError.actionFailed("Окно изменилось после снимка: @\(ref) мог указывать на другое. Сначала новый снимок окна.")
         }
 
         let actionUsed = try performBestClickAction(on: entry.element)
@@ -204,8 +260,11 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
     }
 
     public func clickByName(_ query: String, preferredRole: String? = nil) throws -> ClickedElementInfo {
-        // Ensure we have a snapshot; capture fresh if none exists.
-        if latestSnapshot() == nil {
+        // Ensure we have a snapshot of the window that is in front now; capture fresh if none exists or it changed.
+        lock.lock()
+        let window = liveWindow
+        lock.unlock()
+        if latestSnapshot() == nil || (window.map { !isCurrent($0) } ?? false) {
             _ = try captureActiveWindow(maxElements: 300)
         }
         guard let snap = latestSnapshot() else {
