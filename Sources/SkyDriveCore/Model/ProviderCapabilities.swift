@@ -1,0 +1,20 @@
+import Foundation
+
+/// What a provider/model can and cannot take. The wire builders and decoders read these flags instead of guessing by name.
+public struct ProviderCapabilities: Sendable, Equatable {
+    /// `tool_choice: "required"` is accepted. Some hosts (Groq, NVIDIA NIM) answer 400 when the model wants to reply in text.
+    public var supportsToolChoiceRequired = true
+    /// Pictures (`image_url`) may be sent. Text-only models get no screenshot.
+    public var supportsVision = true
+    /// JSON Schema may contain `additionalProperties`. Gemini's validator rejects it, so it is stripped from tool schemas.
+    public var allowsAdditionalProperties = true
+    /// Reasoning models put `<think>…</think>` into the text: it is cut out before the user sees it.
+    public var stripsReasoningTags = false
+    /// `reasoning_effort` is sent (OpenAI reasoning models only).
+    public var supportsReasoningEffort = false
+    public var maxContextTokens = 128_000
+
+    public init() {}
+
+    public static let `default` = ProviderCapabilities()
+}
