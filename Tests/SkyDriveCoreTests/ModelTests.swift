@@ -187,6 +187,20 @@ struct ModelTests {
         #expect(Array(order.suffix(2)) == ["keys.press", "keys.type"])
     }
 
+    @Test("no fixed limit of steps, but a model repeating the same step three times is stopped with a plain answer")
+    func loopIsStopped() async throws {
+        let handler = CountingHandler(ops: ["test.slow"], delayMs: 0)
+        let same = StubProvider.Turn(events: [call("a", "run_command", #"{"id":"t.a"}"#), done])
+        let stub = StubProvider(turns: [same, same, same, same, same])
+        let (agent, _) = makeAgent(provider: stub, handler: handler)
+        let outcome = await agent.run(text: "сделай что-нибудь")
+        #expect(stub.requests.count == 3)
+        #expect(handler.count == 3)
+        #expect(outcome.reply?.contains("по кругу") == true)
+        #expect(ModelAgent.signature(of: [ToolCall(id: "1", name: "x", input: .object(["a": .number(1), "b": .string("z")]))])
+            == ModelAgent.signature(of: [ToolCall(id: "2", name: "x", input: .object(["b": .string("z"), "a": .number(1)]))]))
+    }
+
     @Test("a failed or screen-reading call earns a second turn; the model sees the result")
     func followUpTurn() async throws {
         let handler = CountingHandler(ops: ["keys.press"], delayMs: 0)

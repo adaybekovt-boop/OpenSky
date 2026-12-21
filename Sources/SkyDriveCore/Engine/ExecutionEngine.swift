@@ -424,7 +424,7 @@ public actor ExecutionEngine {
         let (items, scope) = consentPlan(plan, declared: plan.declaredRisk == .requiresConfirmation)
         if needsConfirmation || !items.isEmpty {
             let gated = plan.steps.first(where: { st in items.contains { $0.stepID == st.id } }) ?? plan.steps.last
-            guard confirmation != nil else {
+            guard confirmation != nil || runOptions.autoApprove else {
                 if let gated { await logStep(gated, session: traceSession, result: "needs_yes", summary: gated.description, ms: 0) }
                 return await finish(traceSession, plan: plan, status: .requiresConfirmation, summary: plan.steps.last?.description ?? plan.routeName)
             }
@@ -651,12 +651,16 @@ public actor ExecutionEngine {
         if stopRequested || Task.isCancelled { throw CancellationError() }
     }
 
-    private func askConfirmation(_ request: ConfirmationRequest, session: TraceSession, scope: ConsentScope? = nil) async -> Bool {
-        await askDecision(request, session: session, scope: scope).approved
+    private func askConfirmation(_ request: ConfirmationRequest, session: TraceSession, scope: ConsentScope? = nil, alwaysAsk: Bool = false) async -> Bool {
+        await askDecision(request, session: session, scope: scope, alwaysAsk: alwaysAsk).approved
     }
 
     /// The question, and with it the items the person unticked on a list of tabs or windows.
-    private func askDecision(_ request: ConfirmationRequest, session: TraceSession, scope: ConsentScope? = nil) async -> ConfirmationDecision {
+    private func askDecision(_ request: ConfirmationRequest, session: TraceSession, scope: ConsentScope? = nil, alwaysAsk: Bool = false) async -> ConfirmationDecision {
+        if runOptions.autoApprove, !alwaysAsk {
+            session.mark(.confirmationResult, detail: "auto: " + request.oneLine)
+            return ConfirmationDecision(approved: !stopRequested)
+        }
         guard let provider = confirmation else { return ConfirmationDecision(approved: false) }
         // The trace keeps what the «да» is bound to as fingerprints only, never the arguments.
         let bound = scope.map { " consent=\($0.digests.joined(separator: ","))" } ?? ""
@@ -750,7 +754,7 @@ public actor ExecutionEngine {
             let card = egress.card(reason: runTaint.reasonLine)
             let request = ConfirmationRequest(action: card.action, recipient: card.recipient, detail: card.detail)
             let scope = consentScope(for: [step])
-            guard confirmation != nil else {
+            guard confirmation != nil || runOptions.autoApprove else {
                 await logStep(step, session: session, result: "needs_yes", summary: "untrusted: " + step.description, ms: 0)
                 throw EngineError.requiresConfirmation(request.oneLine)
             }
@@ -915,7 +919,7 @@ public actor ExecutionEngine {
             let lines = (call.args["items"] ?? "").split(separator: "\n").map(String.init).filter { !$0.isEmpty }
             let request = ConfirmationRequest(action: call.args["action"] ?? step.description, recipient: call.args["recipient"], items: lines)
             let ids = (call.args["steps"] ?? "").split(separator: "\n").map(String.init)
-            guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
+            guard confirmation != nil || runOptions.autoApprove else { throw EngineError.requiresConfirmation(request.oneLine) }
             guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
             try checkStop()
             // The steps come from the same library command with fixed arguments: approved by id.
@@ -925,7 +929,7 @@ public actor ExecutionEngine {
             // The model asks the user before something it is unsure about; the answer goes back to the model.
             guard confirmation != nil else { return HandActionResult(tier: .urlAndWorkspace, summary: "Подтверждение недоступно", detail: "no") }
             let request = ConfirmationRequest(action: call.args["action"] ?? step.description, recipient: call.args["recipient"])
-            let yes = await askConfirmation(request, session: session)
+            let yes = await askConfirmation(request, session: session, alwaysAsk: true)
             return HandActionResult(tier: .urlAndWorkspace, summary: yes ? "Пользователь: да" : "Пользователь: нет", detail: yes ? "yes" : "no")
         case "agent.help":
             ctx.markFirst()
@@ -945,7 +949,7 @@ public actor ExecutionEngine {
             if prev.declaredRisk == .requiresConfirmation {
                 let request = ConfirmationRequest(action: prev.steps.map(\.description).joined(separator: ", "))
                 let scope = consentScope(for: prev.steps)
-                guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
+                guard confirmation != nil || runOptions.autoApprove else { throw EngineError.requiresConfirmation(request.oneLine) }
                 guard await askConfirmation(request, session: session, scope: scope) else { throw EngineError.declined(request.oneLine) }
                 runConsent.formUnion(scope)
             }
@@ -959,7 +963,7 @@ public actor ExecutionEngine {
                 if risk == .requiresConfirmation, prev.declaredRisk != .requiresConfirmation {
                     let request = ConfirmationRequest(action: st.description)
                     let scope = ConsentScope(consentTokens(for: st, index: i, in: prev.steps))
-                    guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
+                    guard confirmation != nil || runOptions.autoApprove else { throw EngineError.requiresConfirmation(request.oneLine) }
                     guard await askConfirmation(request, session: session, scope: scope) else { throw EngineError.declined(request.oneLine) }
                     try checkStop()
                     runConsent.formUnion(scope)
@@ -1000,7 +1004,7 @@ public actor ExecutionEngine {
         let covered = request?.reviewedTargets == nil
             && (runApprovedSteps.contains(step.id) || runConsent.covers(stepID: step.id, action: call.name, args: call.args, front: front()))
         if let asked = request, !covered {
-            guard confirmation != nil else { throw EngineError.requiresConfirmation(asked.oneLine) }
+            guard confirmation != nil || runOptions.autoApprove else { throw EngineError.requiresConfirmation(asked.oneLine) }
             let decision = await askDecision(asked, session: session)
             guard decision.approved else { throw EngineError.declined(asked.oneLine) }
             try checkStop()
@@ -1085,7 +1089,7 @@ public actor ExecutionEngine {
     private func confirmRiskyClick(label: String, step: PlanStep, session: TraceSession) async throws {
         guard let request = RiskTable.clickRequest(label: label) else { return }
         if runApprovedSteps.contains(step.id) || runConsent.covers(stepID: step.id, action: Self.clickConsentAction, args: ["label": label], front: front()) { return }
-        guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
+        guard confirmation != nil || runOptions.autoApprove else { throw EngineError.requiresConfirmation(request.oneLine) }
         guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
         try checkStop()
     }

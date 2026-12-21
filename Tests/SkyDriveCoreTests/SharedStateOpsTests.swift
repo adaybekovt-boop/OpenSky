@@ -85,7 +85,7 @@ struct SharedStateOpsTests {
         let library = CommandLibrary(commands: [], tables: .empty, knownOps: nil)
         let engine = ExecutionEngine(traceRecorder: TraceRecorder(logFileURL: nil))
         let agent = ModelAgent(provider: StubProvider(turns: []), engine: engine, catalog: catalog, library: library, speed: .fast)
-        #expect(agent.speed == .fast && agent.maxTurns == 8 && agent.maxTokens == 2048)
+        #expect(agent.speed == .fast && agent.maxTurns == Int.max && agent.maxTokens == 2048)
         agent.speed = .accurate
         agent.maxTurns = 2
         #expect(agent.speed == .accurate && agent.maxTurns == 2)

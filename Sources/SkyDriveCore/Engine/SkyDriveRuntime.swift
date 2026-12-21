@@ -103,6 +103,7 @@ public final class SkyDriveRuntime: Sendable {
                                       library: .load(includeUser: includeUserCommands, knownOps: OpRegistry.allKnownOps),
                                       stepLogURL: stepLogURL)
         if UserDefaults.standard.bool(forKey: "skydrive.dryRun") { await runtime.setDryRun(true, persist: false) }
+        await runtime.setAutoApprove(SkyDriveRuntime.autoApproveStored, persist: false)
 
         // Pre-compile common Finder/system scripts so Tier 2 execution stays in single-digit milliseconds.
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -185,6 +186,18 @@ public final class SkyDriveRuntime: Sendable {
         o.dryRun = on
         await engine.setOptions(o)
         if persist { UserDefaults.standard.set(on, forKey: "skydrive.dryRun") }
+    }
+
+    /// «Выполнять без подтверждений»: on unless the person turned it off.
+    public static var autoApproveStored: Bool {
+        UserDefaults.standard.object(forKey: "skydrive.autoApprove") as? Bool ?? true
+    }
+
+    public func setAutoApprove(_ on: Bool, persist: Bool = true) async {
+        var o = await engine.runOptions
+        o.autoApprove = on
+        await engine.setOptions(o)
+        if persist { UserDefaults.standard.set(on, forKey: "skydrive.autoApprove") }
     }
 
     public func isDryRun() async -> Bool { await engine.runOptions.dryRun }

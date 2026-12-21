@@ -163,6 +163,9 @@ public enum AgentEvent: Sendable, Equatable {
 /// Per-run switches. Tests use them to confine browser operations to a test window / backend.
 public struct RunOptions: Sendable {
     public var dryRun: Bool = false
+    /// «Выполнять без подтверждений»: every question the engine would ask is answered «да» by itself and only written to the
+    /// trace. What is forbidden stays forbidden, and password windows stay closed; those are not questions.
+    public var autoApprove: Bool = false
     public var browserScope: BrowserScope = BrowserScope()
     public var chromiumBackend: (any ChromiumBackend)?
     /// Where screenshots and created files go when set (tests); nil ⇒ the user's usual folders.

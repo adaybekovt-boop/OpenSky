@@ -367,7 +367,8 @@ public final class ModelAgent: Sendable {
         var current: (id: Int, task: Task<ExecutionOutcome, Never>)?
         var runCounter = 0
         var speed: ModelSpeed
-        var maxTurns = 8
+        /// No fixed limit: the model decides when it is done (reply). A run that only repeats itself is stopped (see `drive`).
+        var maxTurns = Int.max
         var maxTokens = 2048
     }
     private let state: Guarded<State>
@@ -392,6 +393,13 @@ public final class ModelAgent: Sendable {
     }
 
     public var prefixCharacterCount: Int { systemPrompt.count }
+
+    /// One turn's calls as text, the same for the same calls whatever their ids and the order of their arguments.
+    static func signature(of calls: [ToolCall]) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return calls.map { c in c.name + ((try? encoder.encode(c.input)).map { String(decoding: $0, as: UTF8.self) } ?? "") }.joined(separator: "|")
+    }
 
     /// The system prompt for one request: the whole stable prefix, or a slice when the provider asks for one.
     public func systemPrompt(for text: String) -> String {
@@ -450,6 +458,8 @@ public final class ModelAgent: Sendable {
         var failure: Error?
         /// This turn only asks «what next?» after steps that all worked: if it fails, what was done stands and the run is not a failure.
         var followUp = false
+        /// What each turn did, to notice a model that goes round in circles (the same calls again and again).
+        var recentTurns: [String] = []
 
         turns: for turn in 1...max(1, maxTurns) {
             if Task.isCancelled { break }
@@ -548,6 +558,14 @@ public final class ModelAgent: Sendable {
             let goesOn = needsAnswer || (acted && !finished)
             if !goesOn || turn == maxTurns { break }
             followUp = !needsAnswer
+            // No limit on the number of steps, but no endless loop either: three identical turns in a row end the run.
+            recentTurns.append(ModelAgent.signature(of: tracked.map(\.call)))
+            if recentTurns.count >= 3, Set(recentTurns.suffix(3)).count == 1 {
+                let step = PlanStep(id: "loop-\(turn)", action: .op(OpCall("reply", ["text": "Похоже, я хожу по кругу и не продвигаюсь. Остановился: подскажите, что сделать иначе."])), description: "Ответ")
+                emittedIDs.append(step.id)
+                cont.yield(step)
+                break
+            }
 
             // The model asked to see something (snapshot, the user's answer) or a call was invalid: answer and continue.
             let ids = Set(tracked.compactMap { $0.mapped.error == nil ? $0.mapped.resultStepID : nil })
