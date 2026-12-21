@@ -136,6 +136,7 @@ public enum SpeculativePlanner {
             effective = t
             plan = router.route(t)
         }
+        if RiskTable.requestRefusal(effective) != nil { return .invalidate("manual") }
         let tokens = FuzzyMatcher.normalize(effective).split(separator: " ").map(String.init)
         guard let last = tokens.last else { return .none }
         if hesitation.contains(last) { return .invalidate("hesitation «\(last)»") }

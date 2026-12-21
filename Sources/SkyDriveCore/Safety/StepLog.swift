@@ -24,7 +24,8 @@ public struct StepRecord: Codable, Sendable, Equatable {
     }
 
     static let contentKeys: Set<String> = ["text", "artifact", "body", "content", "message", "password", "subject", "token", "secret", "api_key"]
-    static let contentOps: Set<String> = ["msg.send", "msg.compose", "telegram.send", "telegram.draft", "mail.compose", "keys.type", "text.paste", "clip.set", "notes.new", "ui.sticker"]
+    static let contentOps: Set<String> = ["msg.send", "msg.compose", "telegram.send", "telegram.draft", "mail.compose", "keys.type", "text.paste", "clip.set", "notes.new", "ui.sticker",
+                                         "safety.manual", "safety.forbidden", "reminders.add", "calendar.new_event"]
 
     /// Arguments as they may be written down.
     public static func sanitized(_ args: [String: String]) -> [String: String] {
@@ -37,7 +38,7 @@ public struct StepRecord: Codable, Sendable, Equatable {
 
     /// Removes message / typed payloads and redacts secrets from free-text fields before persisting to steps.jsonl.
     public static func safeText(_ text: String, op: String) -> String {
-        if contentOps.contains(op) { return "‹\(op) · \(text.count) симв.›" }
+        if contentOps.contains(op) || SecretText.mentionsSecret(text) { return "‹\(op) · \(text.count) симв.›" }
         return String(Secrets.redact(text).prefix(200))
     }
 }

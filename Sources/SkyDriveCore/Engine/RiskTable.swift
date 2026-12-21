@@ -5,7 +5,7 @@ import Foundation
 public enum RiskTable {
     public static func classify(_ call: OpCall) -> RiskClass {
         switch call.name {
-        case "msg.send", "telegram.send", "app.force_quit", "win.close_all", "fs.toggle_hidden", "br.window.close":
+        case "msg.send", "telegram.send", "fs.trash_selected", "fs.trash_named", "app.force_quit", "win.close_all", "fs.toggle_hidden", "br.window.close":
             return .requiresConfirmation
         case "power.action":
             return ["restart", "shutdown", "logout"].contains(call.args["what"] ?? "lock") ? .requiresConfirmation : .reversible
@@ -136,6 +136,35 @@ public enum RiskTable {
     static func contains(_ seq: [String], in ws: [String]) -> Bool {
         guard !seq.isEmpty, ws.count >= seq.count else { return false }
         return (0...(ws.count - seq.count)).contains { Array(ws[$0..<($0 + seq.count)]) == seq }
+    }
+
+    /// Check the person's request independently of a fuzzy match or a model tool.
+    /// Only an instruction at the start is authoritative. A title, a quoted message
+    /// or a reminder to buy something is not an instruction to make a payment.
+    package static func requestRefusal(_ raw: String, action: StepAction? = nil) -> String? {
+        if Secrets.redact(raw) != raw || SecretText.mentionsSecret(raw) { return InputPolicy.human }
+        let clean = EverydaySpeech.clean(raw)
+        let tokens = words(clean).drop(while: { SimpleCommand.fillers.contains($0) || ["можешь", "сейчас", "прошу"].contains($0) })
+        guard let head = tokens.first else { return nil }
+        if riskyWords.contains(where: { sequence, kind in
+            ["Купить", "Оплатить", "Перевести деньги"].contains(kind) && tokens.starts(with: sequence)
+        }) || ["заплати", "заплатить", "закажи", "заказать", "checkout"].contains(head) {
+            return InputPolicy.human
+        }
+        if ["внеси", "проведи", "сделай", "оформи", "подтверди", "place"].contains(head),
+           tokens.prefix(5).contains(where: { ["платеж", "оплату", "перевод", "заказ", "покупку", "order"].contains($0) }) {
+            return InputPolicy.human
+        }
+        if transferWords.contains(head) || ["спиши", "перечисли"].contains(head) {
+            let amount = tokens.contains { $0.first?.isNumber == true } || raw.contains(where: moneyMarks.contains)
+            let specifiesLanguage = tokens.contains(where: translateWords.contains)
+            if !specifiesLanguage && (tokens.contains(where: moneyWords.contains) || amount) { return InputPolicy.human }
+        }
+        if case .op(let op) = action, op.name == "power.action",
+           clean.firstMatch(of: /(?:^| )(?:через|после|завтра|когда|позже|если|в|at|after|in)\b/) != nil {
+            return "Эта команда срабатывает сразу. Отложенное действие не выполнено."
+        }
+        return nil
     }
 
     /// A payment or credential action stays with the person even when an approval

@@ -311,6 +311,14 @@ public final class SkyDriveRuntime: Sendable {
             engine.conversation.resetFollowUp()
             return await engine.finishAborted(session: session)
         }
+        if let why = RiskTable.requestRefusal(command) {
+            let plan = ExecutionPlan(inputText: command, routeName: "safety.manual", confidence: 1,
+                                     steps: [PlanStep(action: .blockedAction(reason: why), description: why)])
+            await undoLaunches(spec, keeping: { _ in false }, session: session)
+            session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
+            session.mark(.planSelected, detail: plan.routeName)
+            return await engine.execute(plan: plan, session: session)
+        }
         // Once an explicit recipient is known, the rest is literal user content.
         // It must not redirect the request to vision, a routine, a model or a previous topic.
         if let message = TelegramIntent.parse(command, catalog: catalog),

@@ -550,6 +550,10 @@ public final class ModelAgent: Sendable {
                                 memory: screenQuestion ? nil : engine.conversation, screenAnswer: screenQuestion)
         let live = await engine.usesLiveDesktop()
         let dryRun = await engine.runOptions.dryRun
+        if !dryRun, let why = RiskTable.requestRefusal(text) {
+            cont.finish(throwing: EngineError.refused(why))
+            return await engineTask.value
+        }
         let intent = IntentClassifier.classify(text, hasRecentContext: engine.conversation.hasRecentTurn())
         let answerOnly = screenQuestion || EverydaySpeech.explanationOnly(text)
         let passive: (frontApp: String?, selection: String?) = answerOnly || !live ? (nil, nil) : passiveContextIfSafe()

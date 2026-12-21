@@ -484,6 +484,9 @@ public actor ExecutionEngine {
             return await finish(traceSession, plan: plan, status: .failed, error: EngineError.forbidden(plan.routeName).localizedDescription)
         }
         for step in plan.steps {
+            if let why = RiskTable.requestRefusal(traceSession.inputText, action: step.action) {
+                return await finish(traceSession, plan: plan, status: .failed, error: why)
+            }
             switch riskPolicy.classify(step.action) {
             case .forbidden:
                 let msg: String
@@ -717,7 +720,7 @@ public actor ExecutionEngine {
         let (op, args) = Self.describe(step.action)
         await stepLog.record(StepRecord(
             session: session.id.uuidString,
-            phrase: StepRecord.safeText(session.inputText, op: op),
+            phrase: StepRecord.safeText(session.inputText, op: StepRecord.contentOps.contains(session.routeName) ? session.routeName : op),
             route: session.routeName,
             tier: step.action.tier.rawValue,
             step: StepRecord.safeText(step.description, op: op),
@@ -862,6 +865,9 @@ public actor ExecutionEngine {
 
     private func runStep(_ step: PlanStep, index: Int, total: Int, session: TraceSession) async throws -> HandActionResult {
         try checkStop()
+        if let why = RiskTable.requestRefusal(session.inputText, action: step.action) {
+            throw EngineError.refused(why)
+        }
         var step = step
         if step.action.elementReference != nil, step.observation == nil { step.observation = currentObservation() }
         var input: InputTarget?

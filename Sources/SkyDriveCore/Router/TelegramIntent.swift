@@ -7,6 +7,7 @@ struct TelegramIntent: Sendable, Equatable {
     let text: String
     let send: Bool
     let app: AppEntry?
+    var needsAttachment = false
 
     static let bundles = ["ru.keepcoder.Telegram", "com.tdesktop.Telegram", "org.telegram.desktop"]
     static func handles(_ bundle: String?) -> Bool {
@@ -43,12 +44,18 @@ struct TelegramIntent: Sendable, Equatable {
               words[i + 2].quoted || !["сообщение", "смс", "в", "на", "ему", "ей"].contains(words[i + 2].token.norm) else { return nil }
         let name = words[i + 1].token.raw
         var tail = (raw as NSString).substring(from: words[i + 1].end).trimmingCharacters(in: .whitespacesAndNewlines)
+        let literal = words[i + 2].quoted || tail.hasPrefix(":") || tail.hasPrefix("«") || tail.hasPrefix("\"")
         if tail.hasPrefix(":") || tail.hasPrefix(",") { tail.removeFirst(); tail = tail.trimmingCharacters(in: .whitespaces) }
         if tail.count >= 2, (tail.hasPrefix("«") && tail.hasSuffix("»")) || (tail.hasPrefix("\"") && tail.hasSuffix("\"")) {
             tail = String(tail.dropFirst().dropLast())
         }
         guard !tail.isEmpty else { return nil }
-        return TelegramIntent(recipient: name, text: tail, send: !verb.hasPrefix("напи"), app: app)
+        var intent = TelegramIntent(recipient: name, text: tail, send: !verb.hasPrefix("напи"), app: app)
+        if intent.send && !literal {
+            intent.needsAttachment = EverydaySpeech.clean(tail).firstMatch(
+                of: /^(?:(?:этот|это|эту|тот|ту|вот|мой|мою|последн\w*|вчерашн\w*|выделенн\w*|загруженн\w*) )*(?:файл\w*|документ\w*|фотографи\w*|фото|видео|скриншот\w*|вложени\w*|картинк\w*|архив)\b/) != nil
+        }
+        return intent
     }
 
     /// Full names only. A dative ending may differ, a shared prefix is insufficient.
@@ -68,6 +75,11 @@ struct TelegramIntent: Sendable, Equatable {
     }
 
     func plan(_ raw: String) -> ExecutionPlan {
+        if needsAttachment {
+            let why = "Прикрепи файл в Telegram вручную. Сообщение не отправлено."
+            return ExecutionPlan(inputText: raw, routeName: "safety.manual", confidence: 1,
+                                 steps: [PlanStep(action: .blockedAction(reason: why), description: why)])
+        }
         var steps: [PlanStep] = []
         if let app { steps.append(PlanStep(id: "chat-app", action: .openApp(app), description: "Открываю Telegram")) }
         let route = send ? "telegram.send" : "telegram.draft"

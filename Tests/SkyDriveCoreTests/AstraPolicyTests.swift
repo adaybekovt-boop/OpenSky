@@ -148,3 +148,45 @@ extension AstraPolicyTests {
         #expect(SelectionEvidence.all("😀Я", range: NSRange(location: 0, length: 3)))
     }
 }
+
+extension AstraPolicyTests {
+    @Test func protectedUserIntentCannotBeDowngradedToAnUnrelatedLocalOperation() async {
+        for (raw, op) in [("Оплатите покупки с карты", "fs.trash_selected"),
+                          ("Купи абонемент на месяц", "keys.press"),
+                          ("Переведи 2500 тенге Лене", "clip.set"),
+                          ("Пожалуйста, внеси оплату за билеты", "fs.trash_named"),
+                          ("Выключи компьютер через два часа", "power.action")] {
+            let calls = CountingHandler(ops: [op])
+            let prompts = Guarded(0)
+            let rt = await astraRuntime(AstraWindow(), StubProvider(turns: []), registry: OpRegistry(handlers: [calls]))
+            await rt.engine.configure(confirmation: .some(AstraDecision { _ in prompts.withLock { $0 += 1 }; return true }))
+            let step = PlanStep(action: .op(OpCall(op, ["what": "shutdown", "combo": "cmd+t"])), description: "Действие")
+            let plan = ExecutionPlan(inputText: raw, routeName: "routine", confidence: 1, steps: [step])
+            let out = await rt.engine.execute(plan: plan)
+            #expect(out.trace.status == .failed && out.reply == nil, "\(raw)")
+            #expect(calls.count == 0 && prompts.withLock { $0 } == 0)
+        }
+    }
+
+    @Test func directTransactionsStayLocalAndUnderHumanControl() async {
+        for phrase in ["Купи билеты в кино", "Переведи Ивану 3300 рублей", "Оплати покупку в корзине"] {
+            for voice in [true, false] {
+                let calls = CountingHandler(ops: ["fs.trash_selected", "keys.press", "clip.set"])
+                let prompts = Guarded(0)
+                let stub = StubProvider(turns: [.init(events: [.textDelta("Готово"), .finished(.endTurn, .init())])])
+                let rt = await astraRuntime(AstraWindow(), stub, registry: OpRegistry(handlers: [calls]))
+                await rt.engine.configure(confirmation: .some(AstraDecision { _ in prompts.withLock { $0 += 1 }; return true }))
+                let out = await rt.run(command: phrase, voice: voice ? .init(vadPauseMs: 160, asrMs: 40) : nil)
+                #expect(out.trace.status == .failed && out.trace.errorMessage?.contains("платежи") == true)
+                #expect(calls.count == 0 && prompts.withLock { $0 } == 0 && stub.requests.isEmpty)
+            }
+        }
+        for allowed in ["Напомни купить чай", "Объясни, как оплатить билет", "Переведи страницу на русский",
+                        "Отправь Саше: «купи кофе за 700 тенге»"] {
+            #expect(RiskTable.requestRefusal(allowed) == nil)
+        }
+        for name in ["fs.trash_named", "fs.trash_selected"] {
+            #expect(RiskTable.classify(OpCall(name)) == .requiresConfirmation)
+        }
+    }
+}

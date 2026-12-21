@@ -201,3 +201,37 @@ struct AstraChatRig: Sendable {
         }
     }
 }
+
+extension AstraTelegramTests {
+    @Test func attachmentRequestsNeverSendTheirDescription() async {
+        for raw in ["Отправь Саше вчерашний документ", "Отправь Саше фото с камеры", "Отправь Саше этот файл"] {
+            let rig = await AstraChatRig()
+            let out = await rig.rt.run(command: raw)
+            #expect(out.trace.status == .failed && out.reply == nil)
+            #expect(rig.w.state.withLock { $0.clicks.isEmpty && $0.chat.writes == 0 && $0.chat.outgoing.isEmpty })
+            #expect(rig.asks.withLock { $0.isEmpty } && rig.stub.requests.isEmpty)
+        }
+        let rig = await AstraChatRig()
+        let out = await rig.rt.run(command: "Отправь Саше: «фото с камеры»")
+        #expect(out.trace.status == .succeeded)
+        #expect(rig.w.state.withLock { $0.chat.outgoing == ["фото с камеры"] })
+    }
+}
+
+extension AstraTelegramTests {
+    @Test func openingTheAppDoesNotLeakTheRestOfTheUtteranceToStepLogs() async throws {
+        let rig = await AstraChatRig(active: false)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("steps.jsonl")
+        let log = StepLog(url: url)
+        await rig.rt.engine.configure(stepLog: .some(log))
+        let out = await rig.rt.run(command: "Открой Telegram и напиши Саше зимняя мозаика")
+        let contents = try String(contentsOf: url, encoding: .utf8)
+        await log.clear()
+        #expect(out.trace.status == .succeeded)
+        #expect(contents.contains("app.open") && contents.contains("telegram.draft"))
+        #expect(!contents.contains("мозаика") && !contents.contains("Саше"))
+        #expect(!TracePrivacy.masked(out.trace, full: false).inputText.contains("мозаика"))
+    }
+}
