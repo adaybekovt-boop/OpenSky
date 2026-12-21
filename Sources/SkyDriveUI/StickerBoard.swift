@@ -50,7 +50,7 @@ final class StickerBoard {
         }
         panels.append(p)
         lastPlaced = Date()
-        Sounds.play(.sticker)
+        Sounds.director.sticker()
     }
 
     var count: Int { panels.count }

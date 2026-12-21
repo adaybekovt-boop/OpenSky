@@ -1,36 +1,65 @@
 import AppKit
 
-/// The app's few sounds, made with earshot (Resources/Sounds/earshot-spec.json): the start and end of a voice call,
-/// a phrase heard, a task done or failed, a question waiting for «да», a sticker placed. Nothing for what happens by itself.
+/// The app's few sounds (Resources/Sounds, made by scripts/ux_sounds.py). `SoundDirector` decides what is heard;
+/// this is the preference, the loaded files and the playback.
 @MainActor
 public enum Sounds {
-    public enum Cue: String, CaseIterable { case callStart = "call_start", callEnd = "call_end", heard, done, error, question, sticker }
+    public typealias Cue = SoundCue
 
     public static let enabledKey = "skydrive.sounds"
     public static var enabled: Bool {
         get { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: enabledKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: enabledKey)
+            director.muteChanged()          // silence is immediate, wherever the switch was flipped
+        }
     }
 
-    private static var cache: [Cue: NSSound] = [:]
-    private static var lastPlayed: [Cue: Date] = [:]
+    public static let director: SoundDirector = {
+        let director = SoundDirector(sink: player, scheduler: MainQueueScheduler())
+        director.isEnabled = { Sounds.enabled }
+        return director
+    }()
 
-    public static func play(_ cue: Cue) {
-        guard enabled else { return }
-        // The same cue twice within a moment is one event seen twice (state and phase), not two.
-        if let t = lastPlayed[cue], Date().timeIntervalSince(t) < 0.35 { return }
-        lastPlayed[cue] = Date()
+    private static let player = SoundPlayer()
+
+    /// Reads the files before the first cue, off the path of a command.
+    public static func preload() { player.preload() }
+}
+
+@MainActor private final class SoundPlayer: CueSink {
+    private var cache: [SoundCue: NSSound] = [:]
+    private var missing: Set<SoundCue> = []
+
+    func preload() { for cue in SoundCue.allCases { _ = sound(cue) } }
+
+    func play(_ cue: SoundCue) {
         guard let s = sound(cue) else { return }
         s.stop()
         s.play()
     }
 
-    private static func sound(_ cue: Cue) -> NSSound? {
+    func stopAll() { for s in cache.values { s.stop() } }
+
+    /// A missing file is quiet, and is looked for once.
+    private func sound(_ cue: SoundCue) -> NSSound? {
         if let s = cache[cue] { return s }
+        guard !missing.contains(cue) else { return nil }
         guard let url = Bundle.main.url(forResource: cue.rawValue, withExtension: "wav", subdirectory: "Sounds"),
-              let s = NSSound(contentsOf: url, byReference: true) else { return nil }
-        s.volume = 0.55
+              let s = NSSound(contentsOf: url, byReference: false) else {
+            missing.insert(cue)
+            return nil
+        }
+        s.volume = 0.6
         cache[cue] = s
         return s
+    }
+}
+
+@MainActor private final class MainQueueScheduler: CueScheduler {
+    func after(_ delay: TimeInterval, _ work: @escaping @MainActor () -> Void) -> @MainActor () -> Void {
+        let item = DispatchWorkItem { MainActor.assumeIsolated { work() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        return { item.cancel() }
     }
 }

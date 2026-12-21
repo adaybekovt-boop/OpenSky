@@ -38,6 +38,8 @@ final class CardPanel {
     private var presentationID = 0
     private var undoShownAt = Date.distantPast
     private var lastStreamed = Date.distantPast
+    private var autoHideDelay: TimeInterval?
+    private var offersUndo = false
     private(set) var isShowingQuestion = false
 
     private final class CardWindow: NSPanel {
@@ -60,11 +62,12 @@ final class CardPanel {
         if fresh, !selection.unticked.isEmpty || r.selectable { selection.unticked = []; onSelectionChanged?([]) }
         var lines = [r.action]
         if let who = r.recipient, !who.isEmpty { lines.append(who) }
-        if let d = r.detail, !d.isEmpty { lines.append(d) }
+        // What will be sent or changed is shown whole, to be read before «да».
+        let payload = r.detail.flatMap { $0.isEmpty ? nil : $0 }
         let first = r.action.split(whereSeparator: { $0.isWhitespace || $0 == ":" }).first.map(String.init) ?? ""
         let verbs = ["Закрыть", "Удалить", "Отправить", "Открыть", "Показать", "Переместить", "Сохранить", "Запомнить", "Заменить"]
         present(kind: .question, lines: lines, primary: verbs.contains(first) ? first : "Подтвердить",
-                secondary: "Отмена", autoHide: nil, items: r.items, expanded: expanded, selectable: r.selectable, action: r.action)
+                secondary: "Отмена", autoHide: nil, items: r.items, expanded: expanded, selectable: r.selectable, action: r.action, payload: payload)
     }
 
     func showPermission(title: String, reason: String) {
@@ -99,8 +102,34 @@ final class CardPanel {
         present(kind: .note, lines: lines, primary: nil, secondary: nil, autoHide: seconds)
     }
 
+    /// The result of a command: what it claims and what is behind it, to read and copy. «Отменить» stays on offer.
+    func showResult(_ title: String, detail: String?, seconds: TimeInterval) {
+        guard !isShowingQuestion, !(kind == .permission && hideWork != nil) else { return }
+        let undo = (kind == .undo || offersUndo) && panel?.isVisible == true
+        let lines = [title, detail].compactMap { $0 }
+        present(kind: .note, lines: detail == title ? [title] : lines, primary: undo ? "Отменить" : nil,
+                secondary: nil, autoHide: seconds)
+        offersUndo = undo
+    }
+
     /// Only a plain note goes (the answer being written); a question, a permission or «Отменить» stays.
-    func dismissNote() { if kind == .note, panel?.isVisible == true { dismiss() } }
+    func dismissNote() { if kind == .note, !offersUndo, panel?.isVisible == true { dismiss() } }
+
+    /// «Стоп»: everything of the run goes; the way back stays.
+    func dismissForStop() { if kind != .undo, panel?.isVisible == true || isShowingQuestion { dismiss() } }
+
+    /// The pointer over a card keeps it: it is being read.
+    private func hover(_ inside: Bool) {
+        guard let delay = autoHideDelay else { return }
+        if inside { hideWork?.cancel() } else { scheduleHide(min(delay, 4)) }
+    }
+
+    private func scheduleHide(_ delay: TimeInterval) {
+        hideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.dismiss() } }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
 
     func dismiss() {
         hideWork?.cancel(); hideWork = nil
@@ -122,8 +151,10 @@ final class CardPanel {
 
     // MARK: building
 
-    private func present(kind: Kind, lines: [String], primary: String?, secondary: String?, autoHide: TimeInterval?, items: [String] = [], expanded: Bool = false, selectable: Bool = false, action: String = "") {
+    private func present(kind: Kind, lines: [String], primary: String?, secondary: String?, autoHide: TimeInterval?, items: [String] = [], expanded: Bool = false, selectable: Bool = false, action: String = "", payload: String? = nil) {
         hideWork?.cancel(); hideWork = nil
+        autoHideDelay = autoHide
+        offersUndo = false
         presentationID += 1
         self.kind = kind
         isShowingQuestion = kind == .question
@@ -131,7 +162,7 @@ final class CardPanel {
 
         let targetWidth = preferredWidth(kind: kind, lines: lines)
         let id = presentationID
-        let host = makeContentView(kind: kind, lines: lines, primary: primary, secondary: secondary, width: targetWidth, items: items, expanded: expanded, selectable: selectable, action: action, onToggle: { [weak self] in
+        let host = makeContentView(kind: kind, lines: lines, primary: primary, secondary: secondary, width: targetWidth, items: items, expanded: expanded, selectable: selectable, action: action, payload: payload, onToggle: { [weak self] in
             guard let self, self.presentationID == id, let request = self.question, self.isShowingQuestion else { return }
             self.showQuestion(request, expanded: !expanded, fresh: false)
         })
@@ -182,25 +213,22 @@ final class CardPanel {
             p.animator().setFrameOrigin(destOrigin)
         }
 
-        if let autoHide {
-            let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.dismiss() } }
-            hideWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + autoHide, execute: work)
-        }
+        if let autoHide { scheduleHide(autoHide) }
     }
 
     func preferredWidth(kind: Kind, lines: [String]) -> CGFloat {
         Self.width
     }
 
-    func makeContentView(kind: Kind, lines: [String], primary: String?, secondary: String?, width: CGFloat, items: [String] = [], expanded: Bool = false, selectable: Bool = false, action: String = "", onToggle: @escaping () -> Void = {}) -> NSView {
+    func makeContentView(kind: Kind, lines: [String], primary: String?, secondary: String?, width: CGFloat, items: [String] = [], expanded: Bool = false, selectable: Bool = false, action: String = "", payload: String? = nil, onToggle: @escaping () -> Void = {}) -> NSView {
         let view = CardContentView(
             kind: kind,
             lines: lines,
             primary: primary,
             secondary: secondary,
             width: width, items: items, expanded: expanded, onToggle: onToggle,
-            selectable: selectable, actionText: action, selection: selection,
+            selectable: selectable, actionText: action, payload: payload, selection: selection,
+            onHover: { [weak self] inside in self?.hover(inside) },
             onTick: { [weak self] index in
                 guard let self else { return }
                 self.selection.toggle(index)
@@ -265,7 +293,12 @@ final class CardPanel {
             dismiss()
             onOpenPermission?(t)
         case .note:
+            // As on the undo card: only a click takes a command back.
+            if offersUndo, fromKeyboard { return }
+            let undo = offersUndo
+            offersUndo = false
             dismiss()
+            if undo { onUndo?() }
         case .undo:
             // Only a click undoes: Return after a command must not take it back by accident.
             if fromKeyboard { return }
@@ -302,25 +335,32 @@ private struct CardContentView: View {
     let onToggle: () -> Void
     let selectable: Bool
     let actionText: String
+    let payload: String?
     @ObservedObject var selection: CardSelection
+    let onHover: (Bool) -> Void
     let onTick: (Int) -> Void
     let onPrimary: () -> Void
     let onSecondary: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
-    private var isSingleLineNote: Bool { kind == .note && primary == nil && lines.count == 1 }
+    /// A long reply is a text to read, not a headline.
+    private var isText: Bool { kind == .note && lines.count == 1 && ((lines.first?.count ?? 0) > 64 || lines.first?.contains("\n") == true) }
+    private var isSingleLineNote: Bool { kind == .note && primary == nil && lines.count == 1 && !isText }
+    private var indented: Bool { kind == .question || kind == .permission }
 
     var body: some View {
-        if kind == .undo { undoBody } else { regularBody }
+        Group { if kind == .undo { undoBody } else { regularBody } }
+            .onHover(perform: onHover)
     }
 
     /// One quiet line: what was done, and the way back.
     private var undoBody: some View {
         HStack(spacing: 10) {
-            Image(systemName: "checkmark.circle.fill")
+            Image(systemName: "arrow.uturn.backward.circle")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color.green)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
             Text(lines.first ?? "")
                 .font(.system(size: 14, weight: .medium))
                 .lineLimit(2)
@@ -335,7 +375,9 @@ private struct CardContentView: View {
 
     private var regularBody: some View {
         VStack(alignment: isSingleLineNote ? .center : .leading, spacing: 0) {
-            if let first = lines.first {
+            if isText, let text = lines.first {
+                ReadableText(text: text, width: width - 36, size: 13.5, secondary: false, maxHeight: 260)
+            } else if let first = lines.first {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if kind == .question {
                         Image(systemName: "exclamationmark.circle.fill")
@@ -355,17 +397,19 @@ private struct CardContentView: View {
             }
 
             if lines.count > 1 {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(Array(lines.dropFirst().enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.system(size: 13, weight: .regular))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(.top, 5)
-                .padding(.leading, (kind == .question || kind == .permission) ? 22 : 0)
+                ReadableText(text: lines.dropFirst().joined(separator: "\n"), width: width - (indented ? 58 : 36),
+                             size: 13, secondary: true, maxHeight: kind == .note ? 220 : 96)
+                    .padding(.top, 5)
+                    .padding(.leading, indented ? 22 : 0)
+            }
+
+            if let payload {
+                ReadableText(text: payload, width: width - 36 - 20, size: 13, secondary: false, maxHeight: 150)
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
+                    .padding(.top, 10)
+                    .accessibilityLabel("Что будет сделано: \(payload)")
             }
 
             if !items.isEmpty {
@@ -426,6 +470,34 @@ private struct CardContentView: View {
         .padding(.horizontal, 18)
         .frame(width: width, alignment: isSingleLineNote ? .center : .leading)
         .frame(minHeight: kind == .permission ? 120 : (kind == .note ? 72 : 0))
+    }
+}
+
+/// Selectable text that shows all of itself: it grows up to `maxHeight`, then scrolls.
+private struct ReadableText: View {
+    let text: String
+    let width: CGFloat
+    let size: CGFloat
+    let secondary: Bool
+    let maxHeight: CGFloat
+
+    private var height: CGFloat {
+        ceil((text as NSString).boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude),
+                                             options: [.usesLineFragmentOrigin, .usesFontLeading],
+                                             attributes: [.font: NSFont.systemFont(ofSize: size)], context: nil).height)
+    }
+
+    private var label: some View {
+        Text(text)
+            .font(.system(size: size))
+            .foregroundStyle(secondary ? Color.secondary : Color.primary)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    var body: some View {
+        if height <= maxHeight { label } else { ScrollView(.vertical) { label }.frame(height: maxHeight) }
     }
 }
 

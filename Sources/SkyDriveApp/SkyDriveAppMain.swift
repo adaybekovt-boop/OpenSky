@@ -33,8 +33,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private let routinesMenu = NSMenu(title: "Мои сценарии")
     private var stopItem: NSMenuItem?
     private var spaceObserver: NSObjectProtocol?
-    private var callWatch: AnyCancellable?
-    private var soundedTrace: UUID?
     private var soundsItem: NSMenuItem?
     private var statsItem: NSMenuItem?
     private var offlineItem: NSMenuItem?
@@ -64,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // A Dock icon: the app can always be found, opened and quit like any other.
         NSApp.setActivationPolicy(.regular)
         PermissionCenter.promptsEnabled = true
+        Sounds.preload()
         AppActivationTracker.shared.start()
         setupMainMenu()
         setupStatusItem()
@@ -101,7 +100,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             guard let self else { return }
             self.refreshStatusIcon()
             if state == .listening { self.pill?.phaseChanged(.listening) }
-            self.soundResult(state)
         }
         connectRuntime()
         // Every finished command is counted once: on the Mac or through a service (numbers only, never the text).
@@ -110,16 +108,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 guard let self, let t = traces.first, t.id != self.countedTrace else { return }
                 self.countedTrace = t.id
                 UsageStats.record(t)
-                // Only the final trace reaches the UI, after local recovery and provider fallback.
-                if t.status == .failed, !self.overlay.justPinned {
-                    self.overlay.showNote([StatusLine.text(for: t)], seconds: 7)
-                }
             }
         }
-        // A voice call has a beginning and an end you can hear.
-        callWatch = viewModel.$voiceSessionActive.removeDuplicates().dropFirst().sink { on in
-            MainActor.assumeIsolated { Sounds.play(on ? .callStart : .callEnd) }
-        }
+        // The screen and the speakers speak about the current command only: the view model decides which that is.
+        overlay.interaction = viewModel.interaction
+        overlay.pendingRequest = { [weak self] in self?.viewModel.runtime?.broker.pending }
+        viewModel.onResult = { [weak self] result in self?.overlay.showResult(result) }
+        viewModel.onStopped = { [weak self] in self?.overlay.runStopped() }
 
         // Stop: the «Стоп» capsule, Esc Esc, and the menu all end the same run.
         overlay.onStop = { [weak self] in self?.viewModel.stopExecution() }
@@ -235,23 +230,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     /// The input monitor (Esc Esc, pause on the user's own mouse and keys) lives only while the agent works.
-    /// Input Monitoring is asked for the first time a run needs it.
-    /// Done or failed: once per command, for the newest trace.
-    private func soundResult(_ state: AgentUIState) {
-        guard state == .ready || state == .error, let t = viewModel.traces.first, t.id != soundedTrace,
-              Date().timeIntervalSince(t.startedAt) < 120 else { return }
-        soundedTrace = t.id
-        switch t.status {
-        case .succeeded: Sounds.play(.done)
-        case .failed: Sounds.play(.error)
-        default: break
-        }
-    }
-
+    /// Input Monitoring is asked for the first time a run needs it; without it «Стоп» stays on the island and in the menu.
     private func phaseChanged(_ phase: AgentPhase) {
-        let before = viewModel.agentPhase
-        if phase == .awaitingConfirmation, before != .awaitingConfirmation { Sounds.play(.question) }
-        if (phase == .thinking || phase == .acting), before == .idle || before == .listening { Sounds.play(.heard) }
         viewModel.agentPhase = phase
         if phase == .idle { viewModel.clearStep() }
         refreshStatusIcon()

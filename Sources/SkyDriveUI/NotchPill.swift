@@ -133,7 +133,6 @@ public enum NotchLayout {
 @MainActor
 final class PillState: ObservableObject {
     @Published var isExpanded = false
-    @Published var completed = false
     @Published var focusTrigger = 0
     @Published var hoverMic = false
     @Published var hoverTrailing = false
@@ -154,7 +153,6 @@ public final class NotchPill {
     private let state = PillState()
     private var panel: PillWindow?
     private var glassHolder: NSView?
-    private var hideWork: DispatchWorkItem?
     private var hadWork = false
     private var presentationID = 0
     private var hoveringCompact = false
@@ -281,9 +279,7 @@ public final class NotchPill {
 
     public func show() {
         presentationID += 1
-        hideWork?.cancel(); hideWork = nil
         hadWork = false
-        state.completed = false
         NotchLayout.activeScreenOverride = NotchLayout.invocationScreen
 
         let p = ensurePanel()
@@ -320,7 +316,6 @@ public final class NotchPill {
 
     public func hide() {
         dragOffset = nil
-        hideWork?.cancel(); hideWork = nil
         hideSuggestions()
         guard state.isExpanded, let p = panel else { return }
         state.isExpanded = false
@@ -356,26 +351,13 @@ public final class NotchPill {
         switch phase {
         case .thinking, .acting, .awaitingConfirmation:
             hadWork = true
-            state.completed = false
-            hideWork?.cancel(); hideWork = nil
         case .listening:
-            hideWork?.cancel(); hideWork = nil
+            break
         case .idle:
             guard hadWork else { return }
             hadWork = false
-            state.completed = true
             // The command that ran leaves the field: the next one is typed into an empty line. A failed one stays to be fixed.
             if viewModel.uiState != .error, !viewModel.isListening, !viewModel.voiceSessionActive { viewModel.inputText = "" }
-            hideWork?.cancel()
-            // The check mark on the logo fades back to rest; the island itself stays open.
-            let work = DispatchWorkItem { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, self.viewModel.agentPhase == .idle else { return }
-                    self.state.completed = false
-                }
-            }
-            hideWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.4, execute: work)
         }
     }
 
@@ -571,14 +553,8 @@ struct PillView: View {
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var focused: Bool
 
-    private var busy: Bool {
-        viewModel.agentPhase == .thinking || viewModel.agentPhase == .acting
-            || viewModel.agentPhase == .awaitingConfirmation || viewModel.uiState == .running
-    }
-
-    private var editable: Bool {
-        !busy && !(viewModel.isListening && !viewModel.interimTranscript.isEmpty)
-    }
+    private var island: IslandContent { viewModel.island }
+    private var busy: Bool { island.showsStop }
 
     private var canSubmit: Bool {
         !busy && !viewModel.isListening && !viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -618,7 +594,7 @@ struct PillView: View {
     private var compactBody: some View {
         Button(action: onExpand) {
             HStack(spacing: 8) {
-                AgentOrb(mood: orbMood, reducedMotion: reducedMotion, size: 16)
+                AgentOrb(mood: island.mood, reducedMotion: reducedMotion, size: 16)
                     .frame(width: 22, height: 22)
                 if let end = viewModel.timerEnd {
                     // Only while a timer runs: one tick a second, nothing otherwise.
@@ -636,7 +612,7 @@ struct PillView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Открыть SKYNT")
+        .accessibilityLabel("Открыть SkyDrive. " + island.status)
         .onHover { h in
             state.hoverCompact = h
             onCompactHover(h)
@@ -645,48 +621,32 @@ struct PillView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
 
-    private var phaseLabel: String {
-        if viewModel.agentPhase == .awaitingConfirmation { return "Нужно подтверждение" }
-        if viewModel.agentPhase == .thinking { return viewModel.connectionSlow ? "Слабое соединение" : "Думаю" }
-        if viewModel.agentPhase == .acting || viewModel.uiState == .running { return viewModel.stepCaption ?? "Выполняю" }
-        if viewModel.isStartingVoice { return "Подготовка микрофона" }
-        if viewModel.isListening { return "Слушаю" }
-        if viewModel.uiState == .error { return "Не выполнено" }
-        if state.completed && viewModel.traces.first?.status == .succeeded { return "Готово" }
-        return "Готов к команде"
-    }
-
     /// A voice call: on from the mic button until the mic button, through every command and question.
     private var inCall: Bool { viewModel.isListening || viewModel.voiceSessionActive }
 
-    private var orbMood: AgentOrb.Mood {
-        if viewModel.agentPhase == .awaitingConfirmation { return .waiting }
-        if viewModel.uiState == .error { return .error }
-        if busy {
-            if viewModel.agentPhase == .thinking { return viewModel.connectionSlow ? .slow : .thinking }
-            return .working
-        }
-        if viewModel.isStartingVoice || viewModel.isListening { return .listening }
-        if state.completed && viewModel.traces.first?.status == .succeeded { return .done }
-        return .idle
-    }
+    private var hearing: Bool { viewModel.isListening && !viewModel.interimTranscript.isEmpty }
+
+    /// The empty field says what happened last, or what to do.
+    private var placeholder: String { island.status == IslandContent.ready ? "Введите команду" : island.status }
 
     private var expandedBody: some View {
         HStack(spacing: 6) {
-            AgentOrb(mood: orbMood, reducedMotion: reducedMotion, size: 22)
+            AgentOrb(mood: island.mood, reducedMotion: reducedMotion, size: 22)
                 .frame(width: 34, height: 34)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
                     .onChanged { _ in onDragPanel(false) }
                     .onEnded { _ in onDragPanel(true) })
-                .accessibilityLabel(phaseLabel)
+                .accessibilityLabel(island.status)
                 .help("Перетащите панель влево, по центру или вправо")
 
-            if editable && !viewModel.isStartingVoice && !viewModel.isListening {
-                TextField("Введите команду", text: text)
+            if island.showsField {
+                TextField("Команда", text: text,
+                          prompt: Text(placeholder).foregroundStyle(island.tone == .failure ? Color(nsColor: .systemRed) : Color.secondary))
                     .textFieldStyle(.plain)
                     .font(.system(size: 14, weight: .regular))
                     .accessibilityLabel("Команда")
+                    .accessibilityHint(island.status)
                     .focused($focused)
                     .onAppear { focused = true }
                     .onSubmit { submit() }
@@ -705,25 +665,38 @@ struct PillView: View {
                     }
                     .onExitCommand(perform: onClose)
             } else {
-                Text(viewModel.isListening && !viewModel.interimTranscript.isEmpty ? viewModel.interimTranscript : phaseLabel)
+                Text(hearing ? viewModel.interimTranscript : island.status)
                     .font(.system(size: 14, weight: viewModel.isListening ? .regular : .medium))
-                    .foregroundStyle(viewModel.isListening && !viewModel.interimTranscript.isEmpty ? Color.primary : Color.secondary)
+                    .foregroundStyle(hearing ? Color.primary : Color.secondary)
                     .contentTransition(.opacity)
-                    .animation(reducedMotion ? nil : .easeOut(duration: 0.18), value: phaseLabel)
-                    .lineLimit(1).truncationMode(.tail)
+                    .animation(reducedMotion ? nil : .easeOut(duration: Motion.transition(reduced: false)), value: island.status)
+                    // Live words keep their tail, so the line neither jumps nor hides what was just said.
+                    .lineLimit(1).truncationMode(hearing ? .head : .tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .help(island.status)
             }
 
-            if busy && viewModel.stepTotal > 1 && viewModel.agentPhase == .acting {
-                Text("\(min(viewModel.stepIndex + 1, viewModel.stepTotal))/\(viewModel.stepTotal)")
+            if let step = island.step {
+                Text(step)
                     .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .accessibilityLabel("Шаг \(viewModel.stepIndex + 1) из \(viewModel.stepTotal)")
+                    .accessibilityLabel("Шаг \(step)")
+            }
+            if busy {
+                Button(action: { viewModel.stopExecution() }) {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(Color(nsColor: .systemRed)))
+                        .frame(width: 34, height: 34).contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Остановить выполнение")
+                .help("Остановить (дважды Esc)")
             }
             if busy && !viewModel.voiceSessionActive {
-                // The orb already shows the work; the separate «Стоп» control stays visible throughout a run.
-                // In a call the mic button stays: it is how the call ends.
-                Color.clear.frame(width: 8, height: 34).accessibilityHidden(true)
+                EmptyView()      // in a call the mic button stays beside «Стоп»: it is how the call ends
             } else if canSubmit && !viewModel.isStartingVoice {
                 Button(action: { viewModel.executeCurrentInput() }) {
                     Image(systemName: "arrow.up")
@@ -758,7 +731,7 @@ struct PillView: View {
             .accessibilityLabel("Свернуть панель")
         }
         .padding(.leading, 6).padding(.trailing, 10)
-        .onChange(of: editable) { _, now in if now && state.isExpanded { focused = true } }
+        .onChange(of: island.showsField) { _, now in if now && state.isExpanded { focused = true } }
         .onChange(of: state.focusTrigger) { _, _ in focused = true }
         .onAppear { if state.isExpanded { focused = true } }
     }
@@ -775,10 +748,10 @@ enum LogoMark {
 }
 
 /// The agent itself: the fluffy cursor. How it moves says what it is doing.
-/// Idle it sways now and then; listening it leans in and breathes; thinking it looks around; acting it pokes forward
-/// like a click; waiting for «да» it tilts with a «?»; done it hops; an error shakes it. Reduce Motion keeps it still.
+/// At rest it is still. Listening it leans in and breathes; thinking it looks around; acting it pokes forward like a click;
+/// once, it tilts for «да», hops for done and shakes for an error. Reduce Motion keeps it still (`Motion`).
 struct AgentOrb: View {
-    enum Mood: Equatable { case idle, listening, thinking, working, slow, waiting, error, done }
+    typealias Mood = OrbMood
     let mood: Mood
     let reducedMotion: Bool
     var size: CGFloat = 24
@@ -797,9 +770,7 @@ struct AgentOrb: View {
     private var steps: [Step] {
         switch mood {
         case .idle:
-            return [Step(pose: .rest, curve: "ease", duration: 0.5, delay: 3.2),
-                    Step(pose: Pose(angle: -7, sx: 1.02, sy: 0.98), curve: "ease", duration: 0.32, delay: 0),
-                    Step(pose: Pose(angle: 5), curve: "ease", duration: 0.34, delay: 0)]
+            return [Step(pose: .rest, curve: "ease", duration: 0.2, delay: 0)]
         case .listening:
             return [Step(pose: Pose(dy: 0.5, sx: 1.05, sy: 0.95), curve: "ease", duration: 0.55, delay: 0),
                     Step(pose: Pose(dy: -1, angle: -3, sx: 0.97, sy: 1.07), curve: "ease", duration: 0.55, delay: 0)]
@@ -811,13 +782,13 @@ struct AgentOrb: View {
             return [Step(pose: .rest, curve: "spring", duration: 0.3, delay: slow ? 0.5 : 0.18),
                     Step(pose: Pose(dx: -2.6, dy: -2.6, sx: 0.9, sy: 0.9), curve: "in", duration: slow ? 0.22 : 0.14, delay: 0)]
         case .waiting:
-            return [Step(pose: Pose(angle: 14), curve: "spring", duration: 0.45, delay: 1.2),
-                    Step(pose: Pose(angle: 8, sx: 1.04, sy: 0.96), curve: "ease", duration: 0.35, delay: 0)]
+            return [Step(pose: .rest, curve: "spring", duration: 0.35, delay: 0),
+                    Step(pose: Pose(angle: 12), curve: "spring", duration: 0.3, delay: 0)]
         case .done:
-            return [Step(pose: .rest, curve: "spring", duration: 0.45, delay: 2.4),
+            return [Step(pose: .rest, curve: "spring", duration: 0.35, delay: 0),
                     Step(pose: Pose(dy: -5, sx: 0.94, sy: 1.08), curve: "out", duration: 0.18, delay: 0)]
         case .error:
-            return [Step(pose: .rest, curve: "ease", duration: 0.1, delay: 2.4),
+            return [Step(pose: .rest, curve: "ease", duration: 0.1, delay: 0),
                     Step(pose: Pose(dx: -3, angle: -6), curve: "ease", duration: 0.07, delay: 0),
                     Step(pose: Pose(dx: 3, angle: 6), curve: "ease", duration: 0.07, delay: 0),
                     Step(pose: Pose(dx: -2, angle: -3), curve: "ease", duration: 0.07, delay: 0),
@@ -865,21 +836,29 @@ struct AgentOrb: View {
 
     var body: some View {
         ZStack {
-            if (mood == .working || mood == .slow) && !reducedMotion {
+            if (mood == .working || mood == .slow) && Motion.loops(mood, reduced: reducedMotion) {
                 SpinningRing(color: mood == .slow ? .systemOrange : .labelColor.withAlphaComponent(0.35))
                     .frame(width: size + 10, height: size + 10)
             }
-            if reducedMotion {
-                posed(.rest)
-            } else {
-                let s = steps
-                PhaseAnimator(s) { step in
+            if Motion.loops(mood, reduced: reducedMotion) {
+                PhaseAnimator(steps) { step in
                     posed(step.pose)
                 } animation: { step in
                     // The phase given is the one being moved to.
                     animation(for: step)
                 }
                 .id(mood)   // a new mood starts its own loop from rest
+            } else if Motion.gestures(mood, reduced: reducedMotion) {
+                Once { run in
+                    PhaseAnimator(steps, trigger: run) { step in
+                        posed(step.pose)
+                    } animation: { step in
+                        animation(for: step)
+                    }
+                }
+                .id(mood)
+            } else {
+                posed(.rest)
             }
         }
         .overlay(alignment: .bottomTrailing) {
@@ -896,6 +875,20 @@ struct AgentOrb: View {
         }
         .animation(reducedMotion ? nil : .spring(response: 0.35, dampingFraction: 0.7), value: mood)
     }
+}
+
+/// Hands its content a flag that flips when the view appears: a gesture that plays once.
+private struct Once<Content: View>: View {
+    @StateObject private var flag = OnceFlag()
+    private let content: (Bool) -> Content
+
+    init(@ViewBuilder content: @escaping (Bool) -> Content) { self.content = content }
+
+    var body: some View { content(flag.on).onAppear { flag.on = true } }
+}
+
+@MainActor private final class OnceFlag: ObservableObject {
+    @Published var on = false
 }
 
 /// Core Animation spinning ring (runs in render server, zero main-thread CPU, no @State macro needed on CLT).

@@ -50,6 +50,13 @@ public final class SkyDriveViewModel: ObservableObject {
     public private(set) var runtime: SkyDriveRuntime?
     public private(set) var voiceController: VoiceSessionController?
     private var currentRunTask: Task<Void, Never>?
+    /// The stop that is still on its way to the engine: a new command waits for it, or the stop would end that one too.
+    private var stopTask: Task<Void, Never>?
+    /// What a command's life looks and sounds like (tickets, stale outcomes, one result, one cue).
+    public let interaction: InteractionModel
+    /// The result of the last command while it is worth showing.
+    @Published public private(set) var result: ResultPresentation?
+    private var resultExpiry: Task<Void, Never>?
     private var startup: Task<Void, Never>?
     private var appsWatcher: DirectoryWatcher?
     private var preparing: Task<Void, Never>?
@@ -100,6 +107,7 @@ public final class SkyDriveViewModel: ObservableObject {
         session = machine.state
         if voiceSessionActive != machine.callActive {
             voiceSessionActive = machine.callActive
+            interaction.sounds.call(started: voiceSessionActive)
             // The mic button started or ended a voice session: the agent's memory follows it.
             if let conversation = runtime?.engine.conversation {
                 if voiceSessionActive { conversation.beginSession() } else { conversation.endSession() }
@@ -128,12 +136,26 @@ public final class SkyDriveViewModel: ObservableObject {
     private var previousFrontApp: NSRunningApplication?
 
     public var onStateChanged: ((AgentUIState) -> Void)?
+    /// A current command finished (never for a stale or stopped one).
+    public var onResult: ((ResultPresentation) -> Void)?
+    /// «Стоп» was pressed: whatever the run has on screen goes away.
+    public var onStopped: (() -> Void)?
+
+    /// What the island says and offers right now.
+    public var island: IslandContent {
+        IslandContent.make(session: session, stepCaption: stepCaption, stepIndex: stepIndex, stepTotal: stepTotal,
+                           connectionSlow: connectionSlow, result: result)
+    }
     /// The runtime exists (apps scanned, store open); voice is still loading after this.
     public var onRuntimeReady: (@MainActor (SkyDriveRuntime) async -> Void)?
 
     /// An injected runtime owns its configuration. Headless runs never touch Keychain or warm the microphone.
-    public init(makeRuntime: (@MainActor () async -> SkyDriveRuntime)? = nil) {
+    public init(makeRuntime: (@MainActor () async -> SkyDriveRuntime)? = nil, sounds: SoundDirector? = nil) {
         self.makeRuntime = makeRuntime
+        let director = sounds ?? Sounds.director
+        self.interaction = InteractionModel(sounds: director)
+        director.micCapturing = { [weak self] in self?.machine.state.isMicOn ?? false }
+        director.callActive = { [weak self] in self?.voiceSessionActive ?? false }
     }
 
     public func bootstrap() async {
@@ -202,7 +224,7 @@ public final class SkyDriveViewModel: ObservableObject {
             },
             beforeExecution: { [weak self] in
                 // The broker may immediately ask for a spoken answer. The first capture is already over.
-                self?.send(.phraseHeard)
+                self?.voiceRunBegan()
             }
         )
         voiceController = vc
@@ -386,11 +408,17 @@ public final class SkyDriveViewModel: ObservableObject {
     public func undoLast() {
         guard let runtime, runtime.broker.pending == nil else { return }
         stopListeningIfActive()
-        currentRunTask?.cancel()
+        let previous = currentRunTask
+        previous?.cancel()
+        let ticket = beginRun(voice: false)
+        interaction.closeEvents()
         send(.commandSubmitted)
         statusMessage = "Возвращаю как было…"
         currentRunTask = Task { [weak self] in
-            guard let self else { return }
+            await previous?.value
+            await self?.stopTask?.value
+            guard let self, !Task.isCancelled else { return }
+            self.interaction.openEvents(for: ticket)
             guard let outcome = await runtime.undo() else {
                 guard !Task.isCancelled else { return }
                 self.statusMessage = "Нечего отменять"
@@ -399,7 +427,7 @@ public final class SkyDriveViewModel: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             self.record(outcome)
-            self.finish(outcome.trace)
+            self.conclude(self.interaction.complete(ticket, trace: outcome.trace.id, facts: RunFacts(outcome)))
         }
     }
 
@@ -410,14 +438,55 @@ public final class SkyDriveViewModel: ObservableObject {
         if let snap = outcome.snapshot { latestSnapshot = snap }
     }
 
-    /// The status line in plain words; the machine leaves the run.
-    private func finish(_ trace: CommandTrace) {
-        statusMessage = StatusLine.text(for: trace)
-        switch trace.status {
-        case .succeeded, .cancelled, .requiresConfirmation: send(.runFinished(error: nil))
-        case .failed, .running: send(.runFinished(error: statusMessage))
+    private func beginRun(voice: Bool) -> RunGate.Ticket {
+        clearResult()
+        clearStep()
+        return interaction.submit(voice: voice)
+    }
+
+    /// A spoken phrase goes to the router: it gets its ticket before anything runs.
+    private func voiceRunBegan() {
+        send(.phraseHeard)
+        let ticket = beginRun(voice: true)
+        interaction.openEvents(for: ticket)
+    }
+
+    /// The current run's result: status line, island, machine. A nil (stale) one changes nothing on screen.
+    private func conclude(_ shown: ResultPresentation?) {
+        guard let shown else { return }
+        show(shown)
+        switch shown.kind {
+        case .failed, .partial: send(.runFinished(error: statusMessage))
+        default: send(.runFinished(error: nil))
+        }
+        onResult?(shown)
+    }
+
+    private func show(_ shown: ResultPresentation) {
+        result = shown
+        statusMessage = shown.kind == .failed ? shown.detail ?? shown.title : shown.title
+        resultExpiry?.cancel()
+        let seconds: Double
+        switch shown.kind {
+        case .done, .answer, .draft: seconds = 8
+        default: seconds = 20
+        }
+        resultExpiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            self?.clearResult()
         }
     }
+
+    public func clearResult() {
+        resultExpiry?.cancel()
+        resultExpiry = nil
+        interaction.clearResult()
+        if result != nil { result = nil }
+    }
+
+    /// UI previews: show a result directly.
+    func preview(_ shown: ResultPresentation) { result = shown }
 
     private func handleVoiceOutcome(_ outcome: VoiceCommandOutcome) {
         if outcome.answeredConfirmation {
@@ -428,14 +497,17 @@ public final class SkyDriveViewModel: ObservableObject {
             if voiceSessionActive { requestListening(continuous: false) }
             return
         }
-        self.inputText = outcome.finalTranscript
-        self.interimTranscript = ""
-        self.interimRoutePreview = ""
+        interimTranscript = ""
+        interimRoutePreview = ""
 
         if let exec = outcome.execution {
-            // Timings stay in the trace; the status line says what happened.
+            // Timings stay in the trace; the screen says what happened, unless the run was stopped or replaced.
             record(exec)
-            finish(exec.trace)
+            let ready = exec.trace.events.first { $0.stage == .textReady }?.timestamp ?? exec.trace.startedAt
+            if let shown = interaction.completeVoice(textReady: ready, trace: exec.trace.id, facts: RunFacts(exec)) {
+                inputText = outcome.finalTranscript
+                conclude(shown)
+            }
         } else {
             if case .aborted = outcome.selfCorrection { self.statusMessage = "Отменено" }
             send(.captureEnded)
@@ -516,19 +588,25 @@ public final class SkyDriveViewModel: ObservableObject {
         stopListeningIfActive()
         // A typed «да» / «нет» answers the open question; it is not a command.
         if let runtime, runtime.broker.pending != nil, runtime.broker.handleSpoken(command) { inputText = ""; return }
-        currentRunTask?.cancel()
+        let previous = currentRunTask
+        previous?.cancel()
+        let ticket = beginRun(voice: false)
+        interaction.closeEvents()           // the replaced run's last words are not this command's
         send(.commandSubmitted)
         statusMessage = "Выполняю: «\(command)»…"
 
         currentRunTask = Task { [weak self] in
+            await previous?.value
             guard let self, !Task.isCancelled else { return }
             await self.bootstrap()
             await self.stopping?.value
+            await self.stopTask?.value
             guard !Task.isCancelled, let runtime = self.runtime else { return }
+            self.interaction.openEvents(for: ticket)
             let outcome = await runtime.run(command: command)
             guard !Task.isCancelled else { return }
             self.record(outcome)
-            self.finish(outcome.trace)
+            self.conclude(self.interaction.complete(ticket, trace: outcome.trace.id, facts: RunFacts(outcome)))
             self.refreshPermissions()
         }
     }
@@ -595,16 +673,19 @@ public final class SkyDriveViewModel: ObservableObject {
     }
 
     public func stopExecution() {
+        interaction.stop()
         currentRunTask?.cancel()
-        currentRunTask = nil
         // «Стоп» ends the task, not the call: the microphone comes back for the next phrase.
         if !voiceSessionActive { stopListeningIfActive() }
         if let runtime {
-            Task { await runtime.stop() }   // engine and model request together
+            let earlier = stopTask
+            stopTask = Task { await earlier?.value; await runtime.stop() }   // engine and model request together
         }
-        statusMessage = "Остановлено"
+        clearStep()
+        if let stopped = interaction.result { show(stopped) }
         send(.stopRequested)
         send(.stopped)
+        onStopped?()
     }
 
     public var selectedTrace: CommandTrace? {

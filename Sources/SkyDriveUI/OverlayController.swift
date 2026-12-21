@@ -93,10 +93,13 @@ public final class OverlayController {
     /// For the menu bar icon and for starting / ending the input monitor.
     public var onScreensChanged: (@MainActor () -> Void)?
     public var onPhase: (@MainActor (AgentPhase) -> Void)?
-    /// «Да» / «Нет» pressed on the card (Return / Esc included).
-    public var onAnswer: (@MainActor (Bool) -> Void)? {
-        didSet { card.onAnswer = onAnswer }
-    }
+    /// «Да» / «Нет» pressed on the card (Return / Esc included), for the question still waiting only.
+    public var onAnswer: (@MainActor (Bool) -> Void)?
+    /// Shared with the view model: which events are stale, and what sounds.
+    public var interaction: InteractionModel?
+    /// The question the broker is waiting on now.
+    public var pendingRequest: (@MainActor () -> ConfirmationRequest?)?
+    private var binding = QuestionBinding<ConfirmationRequest>()
     /// «Открыть» on a permission card: the app opens the matching pane of System Settings.
     public var onOpenPermission: (@MainActor (String) -> Void)? {
         didSet { card.onOpenPermission = onOpenPermission }
@@ -109,8 +112,44 @@ public final class OverlayController {
     public var onUndo: (@MainActor () -> Void)? {
         didSet { card.onUndo = onUndo }
     }
-    /// The question was answered by voice: the card goes away.
-    public func dismissQuestion() { card.dismiss() }
+    /// The question was answered, timed out or cancelled: its card goes away, and only its card.
+    public func dismissQuestion() {
+        binding.resolve()
+        if card.isShowingQuestion { card.dismiss() }
+    }
+
+    /// What a result claims and what is behind it. A confirmed one needs no card: the island says it.
+    public func showResult(_ result: ResultPresentation) {
+        let seconds: TimeInterval
+        switch result.kind {
+        case .done: return
+        case .stopped, .declined: if result.detail == nil { return }; seconds = 6
+        case .failed, .partial: if justPinned { return }; seconds = 8
+        case .answer: if justPinned { return }; seconds = max(6, min(20, Double(result.detail?.count ?? 0) / 12))
+        case .draft, .preview, .unverified, .needsYes: seconds = 9
+        }
+        card.showResult(result.title, detail: result.detail, seconds: seconds)
+    }
+
+    /// «Стоп» was pressed in the app: nothing of that run stays on screen.
+    public func runStopped() {
+        binding.resolve()
+        flightToken += 1
+        current?.cursor.cancelFlight()
+        current?.cursor.setThinking(false)
+        current?.hideTarget()
+        card.dismissForStop()
+        stopPanel.hide()
+        if visible { setCaption("Остановлено"); scheduleHide(after: 0.7) }
+    }
+
+    private func answered(_ yes: Bool) {
+        if let pendingRequest {
+            guard let id = binding.id, binding.mayAnswer(id: id, pending: pendingRequest()) else { return }
+        }
+        binding.resolve()
+        onAnswer?(yes)
+    }
     /// A short note under the notch (an error line, for instance).
     public func showNote(_ lines: [String], seconds: TimeInterval = 4) { card.showNote(lines, seconds: seconds) }
     /// The oval under the notch appeared or went away: cards move with it, and StopPanel avoids duplicating the oval's stop button.
@@ -155,6 +194,7 @@ public final class OverlayController {
     private var hideEpoch = 0
 
     public init() {
+        card.onAnswer = { [weak self] yes in self?.answered(yes) }
         motionObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.visible else { return }
@@ -209,7 +249,20 @@ public final class OverlayController {
 
     // MARK: events
 
+    /// Whose an event is: a run's (dropped once the run is stopped or replaced), a clean-up, or a timer's.
+    static func eventClass(_ event: AgentEvent) -> RunGate.EventClass {
+        switch event {
+        case .stepStarted, .stepFinished, .caption, .confirmation, .replyStreaming, .planPreview, .permissionNeeded, .sticker:
+            return .run
+        case .phase(let phase): return phase == .idle ? .cleanup : .run
+        case .connection(let slow): return slow ? .run : .cleanup
+        case .reply(let text): return text == "Таймер сработал" || text.hasPrefix("Таймер: ") ? .timer : .run
+        case .stopped, .overlaySuspended, .stickersCleared, .undoAvailable: return .cleanup
+        }
+    }
+
     public func handle(_ event: AgentEvent) {
+        if let interaction, !interaction.gate.admits(Self.eventClass(event)) { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -239,21 +292,21 @@ public final class OverlayController {
             current?.hideTarget()
             guard cursorEnabled, let w = current else { break }
             if let r = rect, ok {
+                // A quiet landing: the step was sent. Whether it worked is for the result to say.
                 fly(to: CGPoint(x: r.midX, y: r.midY), ringRect: r, then: { [weak self] in
-                    guard let self, let w = self.current else { return }
-                    w.cursor.click()
-                    if let local = self.local(of: r, in: w) { w.flashTarget(local) }
-                    w.hideTarget()
+                    self?.current?.cursor.ripple(strong: false)
+                    self?.current?.hideTarget()
                 })
-            } else if ok {
-                w.cursor.ripple(strong: false)
-            } else {
+            } else if !ok {
                 w.cursor.shake()
             }
         case .caption(let text):
             setCaption(text)
         case .confirmation(let request):
+            let shown = binding.present(request)
+            guard shown.isNew else { break }
             card.showQuestion(request)
+            interaction?.sounds.question(id: shown.id)
         case .planPreview(let lines):
             card.showNote(lines, seconds: 7)
         case .replyStreaming(let text):
@@ -263,13 +316,8 @@ public final class OverlayController {
         case .permissionNeeded(let title, let reason):
             card.showPermission(title: title, reason: reason)
         case .stopped:
-            // Whatever was about to happen on screen does not happen any more: no late click, no late flash.
-            flightToken += 1
-            current?.cursor.cancelFlight()
-            current?.cursor.setThinking(false)
-            current?.hideTarget()
-            setCaption("Остановлено")
-            scheduleHide(after: 0.7)
+            // Whatever was about to happen on screen does not happen any more: no late click, no late card.
+            runStopped()
         case .overlaySuspended(let on):
             setSuspended(on)
         case .sticker(let text, let near):
@@ -468,7 +516,8 @@ public final class OverlayController {
 
     private func syncStopPanelVisibility() {
         let active = phase == .thinking || phase == .acting || phase == .awaitingConfirmation
-        if active {
+        // The open island has its own «Стоп»; the separate capsule covers for it when the island is folded or away.
+        if active && !NotchLayout.pillExpanded {
             stopPanel.show()
         } else {
             stopPanel.hide()
