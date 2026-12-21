@@ -53,6 +53,7 @@ public struct PlanStep: Sendable, Identifiable, Equatable {
     var searchGoal: PlaybackGoal?
     var playbackTarget: PlaybackTarget?
     var message: TelegramIntent?
+    var translation: PageTranslation?
     // Only a trusted mapper can attach the resolved steps. Tool arguments never grant consent.
     var consentSteps: [PlanStep] = []
 

@@ -27,6 +27,7 @@ public struct CommandRouter: Sendable {
     }
 
     public func route(_ rawInput: String) -> ExecutionPlan? {
+        if let page = PageTranslation.plan(rawInput) { return page }
         if library != nil {
             if !policy.simpleOnly, let scene = SceneRequest.parse(rawInput) { return scene.plan(rawInput, hasModel: false) }
             let clean = EverydaySpeech.clean(rawInput)

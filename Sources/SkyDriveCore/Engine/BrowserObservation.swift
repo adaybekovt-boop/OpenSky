@@ -6,6 +6,7 @@ struct BrowserObservation: Sendable {
     var document: String?
     var videos: [Int: String] = [:]
     var links: [Int: String] = [:]
+    var browserControls: Set<Int> = []
     var promoted: Set<Int> = []
     var playerAd = false
 }

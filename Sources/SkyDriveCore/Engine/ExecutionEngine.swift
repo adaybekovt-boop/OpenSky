@@ -1054,6 +1054,15 @@ public actor ExecutionEngine {
             return try await press(ref, in: snap, step: step, ctx: ctx, session: session)
 
         case .clickElementByName(let query, let preferredRole):
+            if let translation = step.translation {
+                let manual = EngineError.refused("Не нашёл однозначной команды перевода в браузере. Переведи страницу вручную.")
+                guard let app = front(), let bundle = app.bundleID, catalog.app(bundleID: bundle)?.isWebBrowser == true,
+                      let snapshot = try axHand.captureActiveWindow(maxElements: 200).snapshot,
+                      let page = currentPage(), let document = page.document, TabDestination.allowed(document),
+                      let control = translation.control(snapshot, page: page), front() == app,
+                      !translation.confirmed(snapshot, page: page) else { throw manual }
+                return try await press(control.ref, in: snapshot, query: query, step: step, ctx: ctx, session: session)
+            }
             return try await clickFind(OpCall("ax.click_name", ["query": query, "role": preferredRole ?? ""]),
                                        step: step, ctx: ctx, session: session)
 
@@ -1312,8 +1321,26 @@ public actor ExecutionEngine {
             playbackResults = nil
         }
         let effect = ElementEffect(control: target, window: observed, title: snap.windowTitle, page: currentPage())
+        let beforeDocument = step.translation == nil ? nil : currentPage()?.document
         var result = try focus ? axHand.focus(ref: ref, onFirstAction: ctx.onFirstAction)
                                : axHand.click(ref: ref, onFirstAction: ctx.onFirstAction)
+        if let translation = step.translation {
+            for attempt in 0..<5 {
+                if attempt > 0 { try await waitForWindowChange(limit: .milliseconds(250)) }
+                try checkStop()
+                guard front()?.pid == observed.pid, shieldRefusal(for: step.action) == nil,
+                      let after = try axHand.captureActiveWindow(maxElements: 200).snapshot,
+                      after.bundleID == observed.bundle, observed.identity?.window == currentObservation()?.identity?.window,
+                      let original = beforeDocument, currentPage()?.document == original else { break }
+                if translation.confirmed(after, page: currentPage()) {
+                    try checkStop()
+                    let message = "Страница переведена на \(translation.language)."
+                    events?.emit(.caption(message))
+                    return HandActionResult(tier: .accessibility, summary: message, visualEvidence: .targetActive, target: result.target)
+                }
+            }
+            throw EngineError.refused("Браузер не подтвердил перевод страницы. Проверь язык.")
+        }
         if let desired = step.playbackTarget {
             for delay in [0, 50, 120, 250, 500] {
                 if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }

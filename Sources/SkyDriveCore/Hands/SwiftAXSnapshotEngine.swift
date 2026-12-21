@@ -200,7 +200,7 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
         handleMap.reserveCapacity(min(limit, 128))
 
         // BFS traversal so top-level / primary visible controls are discovered before deep nested lists.
-        var queue: [(AXUIElement, Bool)] = [(windowElement, false)]
+        var queue: [(AXUIElement, Bool, Bool, Bool)] = [(windowElement, false, false, false)]
         var page = BrowserObservation(document: document)
         var videoPage = document.flatMap(PlaybackGoal.youtube) != nil
         var head = 0
@@ -214,7 +214,7 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
                 break
             }
             if visited.isMultiple(of: 32) { try Task.checkCancellation() }
-            let (current, parentAd) = queue[head]
+            let (current, parentAd, inPage, inChrome) = queue[head]
             head += 1
             visited += 1
 
@@ -260,6 +260,7 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
                 )
                 collected.append(item)
                 handleMap[ref] = (current, item)
+                if inChrome, !inPage, role != "AXWebArea" { page.browserControls.insert(ref) }
                 if promoted { page.promoted.insert(ref) }
                 if role == "AXLink", let url = address(current), TabDestination.allowed(url) {
                     page.links[ref] = url
@@ -274,7 +275,8 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
             if let children = attrs.children, !children.isEmpty {
                 for child in children {
                     if queue.count == maxVisited { truncated = true; break }
-                    queue.append((child, promoted))
+                    let chrome = inChrome || ["AXToolbar", "AXMenuBar", "AXMenu", "AXPopover"].contains(role)
+                    queue.append((child, promoted, inPage || role == "AXWebArea", chrome))
                 }
             }
         }
