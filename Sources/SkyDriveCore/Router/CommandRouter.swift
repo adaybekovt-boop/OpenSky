@@ -36,6 +36,9 @@ public struct CommandRouter: Sendable {
             if SpokenReminder.isRecall(clean) {
                 return policy.simpleOnly ? nil : EverydaySpeech.say(rawInput, "Не нашёл ответа в текущем разговоре.")
             }
+            if !EverydaySpeech.nonAction(clean), let message = TelegramIntent.parse(rawInput, catalog: catalog) {
+                return message.plan(rawInput)
+            }
             if let direct = EverydaySpeech.direct(rawInput, tables: library?.tables ?? .empty) { return direct }
         }
         if let plan = localDialoguePlan(rawInput) { return plan }

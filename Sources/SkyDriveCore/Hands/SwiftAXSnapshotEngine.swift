@@ -16,6 +16,7 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
     /// Which window the live refs belong to: a ref is pressed only while that window is still the one in front of its app.
     private var liveWindow: WindowIdentity?
     private var identity: AXWindowIdentity?
+    private var fieldIDs: [Int: UUID] = [:]
 
     func currentIdentity() -> AXWindowIdentity? { lock.withLock { identity } }
     func browserObservation() -> BrowserObservation? { lock.withLock { liveWindow?.page } }
@@ -37,6 +38,19 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
             }
         identity = AXWindowIdentity(window: sameWindow ? identity?.window ?? UUID() : UUID(),
                                     revision: sameRevision ? identity?.revision ?? UUID() : UUID())
+        let sameAudience = TelegramIntent.handles(snapshot.bundleID) && sameWindow && handles.allSatisfy { ref, entry in
+            guard ["AXRow", "AXTab", "AXRadioButton"].contains(entry.meta.axRole),
+                  entry.meta.states.contains("выбрана") else { return true }
+            guard let old = liveElements[ref] else { return false }
+            return CFEqual(old.element, entry.element) && old.meta.title == entry.meta.title && old.meta.states.contains("выбрана")
+        }
+        var fields: [Int: UUID] = [:]
+        for (ref, entry) in handles where TelegramIntent.handles(snapshot.bundleID) && AXRoleMapper.textInputRoles.contains(entry.meta.axRole) {
+            if sameAudience, let old = liveElements[ref], CFEqual(old.element, entry.element), let id = fieldIDs[ref] {
+                fields[ref] = id
+            } else { fields[ref] = UUID() }
+        }
+        fieldIDs = fields
         lastSnapshot = snapshot
         liveElements = handles
         liveWindow = window
@@ -224,7 +238,9 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
                 continue
             }
 
-            if shouldInclude(role: role, subrole: subrole, attrs: attrs) {
+            let chatRow = role == "AXRow" && attrs.enabled != false && TelegramIntent.handles(bundleID) &&
+                !(attrs.title ?? attrs.description ?? "").isEmpty
+            if chatRow || shouldInclude(role: role, subrole: subrole, attrs: attrs) {
                 let ref = collected.count + 1
                 let label = resolveLabel(role: role, subrole: subrole, attrs: attrs)
                 let states = resolveStates(role: role, subrole: subrole, attrs: attrs)
@@ -596,5 +612,72 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
             states.append("фокус")
         }
         return states
+    }
+}
+
+extension SwiftAXSnapshotEngine: ChatComposer {
+    private func currentComposer(ref: Int, expected: AXWindowIdentity) throws -> (AXUIElement, ComposerValue) {
+        let (entry, id, window, key, app) = lock.withLock {
+            (liveElements[ref], fieldIDs[ref], liveWindow, identity, lastSnapshot?.bundleID)
+        }
+        guard isAccessibilityTrusted(), key == expected, TelegramIntent.handles(app),
+              let entry, let id, ["AXTextArea", "AXTextField"].contains(entry.meta.axRole),
+              copyStringAttribute(entry.element, kAXSubroleAttribute) != "AXSecureTextField" else {
+            throw HandError.actionFailed(ChatObservation.manual)
+        }
+        try validate(entry, window: window)
+        let focused = AXQuick.attr(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as String)
+        guard let focus = AXQuick.element(focused), CFEqual(focus, entry.element),
+              let text = copyStringAttribute(entry.element, kAXValueAttribute) else {
+            throw HandError.actionFailed(ChatObservation.manual)
+        }
+        return (entry.element, ComposerValue(field: id, text: text))
+    }
+
+    func composer(ref: Int, identity: AXWindowIdentity) throws -> ComposerValue {
+        try currentComposer(ref: ref, expected: identity).1
+    }
+
+    func insertDraft(_ text: String, ref: Int, identity: AXWindowIdentity) throws {
+        let (element, value) = try currentComposer(ref: ref, expected: identity)
+        var settable: DarwinBoolean = false
+        guard !text.isEmpty, value.text.isEmpty, TypedTextGuard.refusal(for: text) == nil,
+              AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue,
+              try composer(ref: ref, identity: identity) == value else { throw HandError.actionFailed(ChatObservation.manual) }
+        try Task.checkCancellation()
+        guard AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString) == .success else {
+            throw HandError.actionFailed("Не удалось проверить вставку. Проверь черновик вручную.")
+        }
+    }
+
+    /// Require an explicit outgoing semantic marker, never just a matching piece of
+    /// incoming text. Read only for a user-approved send, without keeping message bodies.
+    func outgoingCount(matching text: String, identity expected: AXWindowIdentity) throws -> Int {
+        let (window, key, app) = lock.withLock { (liveWindow, identity, lastSnapshot?.bundleID) }
+        guard let window, key == expected, TelegramIntent.handles(app), isAccessibilityTrusted(), isCurrent(window) else {
+            throw HandError.actionFailed(ChatObservation.manual)
+        }
+        var queue = [window.window]
+        var index = 0, matches = 0
+        while index < queue.count {
+            if index.isMultiple(of: 16) { try Task.checkCancellation() }
+            let el = queue[index]
+            index += 1
+            let role = copyStringAttribute(el, kAXRoleAttribute) ?? ""
+            if AXRoleMapper.textInputRoles.contains(role) { continue }
+            if ["AXRow", "AXGroup", "AXStaticText"].contains(role),
+               let marker = copyStringAttribute(el, kAXDescriptionAttribute)?.lowercased(),
+               ["исходящее сообщение", "outgoing message", "sent message", "отправленное сообщение"].contains(marker) {
+                let body = copyStringAttribute(el, kAXValueAttribute) ?? copyStringAttribute(el, kAXTitleAttribute)
+                if let body, body.utf8.elementsEqual(text.utf8) { matches += 1 }
+                continue
+            }
+            if let children = AXQuick.attr(el, kAXChildrenAttribute as String) as? [AXUIElement] {
+                guard queue.count + children.count <= 1_000 else { throw HandError.actionFailed(ChatObservation.manual) }
+                queue.append(contentsOf: children)
+            }
+        }
+        guard isCurrent(window) else { throw HandError.actionFailed(ChatObservation.changed) }
+        return matches
     }
 }

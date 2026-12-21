@@ -210,12 +210,16 @@ struct KeyOps: OperationHandler {
 /// The agent never types card numbers or into password fields.
 enum TypedTextGuard {
     static func refusal(for text: String) -> String? {
+        if focusedElementIsSecure() { return "Агент не вводит текст в поле пароля" }
+        return payloadRefusal(for: text)
+    }
+
+    static func payloadRefusal(for text: String) -> String? {
         let digits = text.filter(\.isNumber)
         let compact = text.filter { $0.isNumber || $0 == " " || $0 == "-" }
         if digits.count >= 13, digits.count <= 19, compact.count == text.count, luhn(digits) {
             return "Агент не вводит номера банковских карт"
         }
-        if focusedElementIsSecure() { return "Агент не вводит текст в поле пароля" }
         if mentionsSecret(text) { return "Агент не вводит пароли и данные карт" }
         return nil
     }

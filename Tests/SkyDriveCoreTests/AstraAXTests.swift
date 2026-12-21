@@ -25,6 +25,7 @@ final class AstraWindow: AXIdentityProviding, BrowserObservationSource, Sendable
         var permission = true
         var last: WindowSnapshot?
         var page: BrowserObservation?
+        var chat = AstraChatState()
         var key: AXWindowIdentity?
         var onRead: (@Sendable (inout State) -> Void)?
         var onClick: (@Sendable (inout State, Int) -> Void)?

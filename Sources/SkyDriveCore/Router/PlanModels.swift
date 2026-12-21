@@ -28,6 +28,7 @@ public enum StepAction: Sendable, Equatable {
     public var tier: HandTier {
         switch self {
         case .op(let call):
+            if ["telegram.send", "telegram.draft", "ax.play_result", "ax.observe"].contains(call.name) { return .accessibility }
             return OpRegistry.standard.tier(of: call)
         case .openApp, .hideApp, .openURL:
             return .urlAndWorkspace
@@ -51,6 +52,7 @@ public struct PlanStep: Sendable, Identifiable, Equatable {
     var observesAfterTurn = false
     var searchGoal: PlaybackGoal?
     var playbackTarget: PlaybackTarget?
+    var message: TelegramIntent?
 
     public init(
         id: String = UUID().uuidString,

@@ -311,6 +311,16 @@ public final class SkyDriveRuntime: Sendable {
             engine.conversation.resetFollowUp()
             return await engine.finishAborted(session: session)
         }
+        // Once an explicit recipient is known, the rest is literal user content.
+        // It must not redirect the request to vision, a routine, a model or a previous topic.
+        if let message = TelegramIntent.parse(command, catalog: catalog),
+           !EverydaySpeech.nonAction(EverydaySpeech.clean(command)), !EverydaySpeech.explanationOnly(command) {
+            let plan = message.plan(command)
+            session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
+            session.mark(.planSelected, detail: plan.routeName)
+            await reconcile(spec, with: plan, session: session)
+            return await engine.execute(plan: plan, session: session)
+        }
         if let request = SceneRequest.parse(command) {
             await undoLaunches(spec, keeping: { _ in false }, session: session)
             let agent = modelAgent

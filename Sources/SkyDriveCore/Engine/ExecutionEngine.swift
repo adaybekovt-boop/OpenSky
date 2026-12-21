@@ -417,7 +417,7 @@ public actor ExecutionEngine {
             return false
         }
         if outcome.trace.status == .succeeded, !isMeta, !wasDryRun,
-           !plan.steps.contains(where: { $0.playbackTarget != nil || $0.searchGoal != nil }) { repeatablePlan = plan }
+           !plan.steps.contains(where: { $0.playbackTarget != nil || $0.searchGoal != nil || $0.message != nil }) { repeatablePlan = plan }
         events?.emit(.phase(.idle))
         return outcome
     }
@@ -462,7 +462,7 @@ public actor ExecutionEngine {
         let outcome = ExecutionOutcome(trace: trace, plan: plan, stepResults: results, snapshot: snapshot, reply: reply)
         // On-device reads can contain private text. Never put a screen excerpt into
         // a later provider prompt, a saved artifact or the learned entity dictionary.
-        let sceneRead = plan?.routeName.hasPrefix("scene.") == true
+        let sceneRead = plan?.routeName.hasPrefix("scene.") == true || plan?.steps.contains { $0.message != nil } == true
         if maySpeak && !sceneRead { conversation.record(outcome) }
         // Learning from repeats only on the real Mac, never in tests that intercept the hands.
         if maySpeak, !sceneRead, usesLiveDesktop() { EntityDictionary.shared.observe(outcome, catalog: catalog) }
@@ -482,6 +482,8 @@ public actor ExecutionEngine {
                 if case .blockedAction(let reason) = step.action { msg = reason } else { msg = step.description }
                 return await finish(traceSession, plan: plan, status: .failed, error: EngineError.forbidden(msg).localizedDescription)
             case .requiresConfirmation:
+                // A chat approval can only be scoped once its audience and field are known.
+                if step.message != nil { continue }
                 if case .confirmableAction(let summary) = step.action {
                     // The router recognised a risky intent it has no way to carry out: report, never run.
                     return await finish(traceSession, plan: plan, status: .requiresConfirmation, summary: summary)
@@ -1074,6 +1076,11 @@ public actor ExecutionEngine {
                 results.append(r)
             }
             return HandActionResult(tier: .urlAndWorkspace, summary: "Повторено: " + prev.routeName, reply: results.last(where: { $0.reply != nil })?.reply)
+        case "telegram.draft", "telegram.send":
+            guard let message = step.message, message.send == (call.name == "telegram.send") else {
+                throw EngineError.refused(ChatObservation.manual)
+            }
+            return try await compose(message, ctx: ctx, session: session)
         case "ax.snapshot":
             return try await perform(PlanStep(id: step.id, action: .captureWindowSnapshot(maxElements: Int(call.args["max"] ?? "") ?? 300), description: step.description), session: session)
         case "ax.play_result":
@@ -1272,6 +1279,90 @@ public actor ExecutionEngine {
         throw HandError.elementNotFound(query)
     }
 
+    /// No pasteboard, simulated Return, global click or retry. A matching outgoing
+    /// item is evidence that this chat accepted the message, not a delivery receipt.
+    private func compose(_ intent: TelegramIntent, ctx: ExecContext, session: TraceSession) async throws -> HandActionResult {
+        guard let surface = axHand.snapshotEngine as? any ChatComposer,
+              let active = front(), TelegramIntent.handles(active.bundleID), axHand.isTrusted(),
+              !intent.text.isEmpty, intent.text.count <= 1_000,
+              TypedTextGuard.payloadRefusal(for: intent.text) == nil,
+              !intent.text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            throw EngineError.refused(ChatObservation.manual)
+        }
+        let changed = EngineError.refused(ChatObservation.changed)
+        func read() throws -> (WindowSnapshot, ObservedWindow) {
+            try checkStop()
+            guard front()?.pid == active.pid, axHand.isTrusted(),
+                  shieldRefusal(for: .captureWindowSnapshot(maxElements: 1)) == nil,
+                  let snap = try axHand.captureActiveWindow(maxElements: 300).snapshot,
+                  snap.bundleID == active.bundleID, let stamp = currentObservation(), stamp.pid == active.pid else { throw changed }
+            return (snap, stamp)
+        }
+        func inspect() throws -> ChatObservation {
+            let (snap, stamp) = try read()
+            return try ChatObservation(intent, snapshot: snap, stamp: stamp, surface: surface)
+        }
+        let (before, origin) = try read()
+        let recipient = try ChatObservation.recipient(intent, in: before)
+        if !recipient.states.contains("выбрана") {
+            let (again, current) = try read()
+            guard current == origin, try ChatObservation.recipient(intent, in: again) == recipient else { throw changed }
+            try checkStop()
+            _ = try axHand.click(ref: recipient.ref, onFirstAction: ctx.onFirstAction)
+            try await waitForWindowChange()
+        }
+        let initial = try inspect()
+        guard origin.identity?.window == initial.stamp.identity?.window, initial.row.title == recipient.title else { throw changed }
+        guard initial.value.text.isEmpty || initial.value.text.utf8.elementsEqual(intent.text.utf8) else {
+            throw EngineError.refused("В чате уже есть другой черновик. Я его сохранил без изменений.")
+        }
+        if intent.send {
+            let card = ConfirmationRequest(action: "Отправить сообщение в Telegram", recipient: initial.row.title, detail: intent.text)
+            guard confirmation != nil else { throw EngineError.requiresConfirmation(card.oneLine) }
+            let answer = await askDecision(card, session: session, explicit: true)
+            try checkStop()
+            guard answer.approved else { throw EngineError.declined(card.oneLine) }
+        }
+        let ready = try inspect()
+        guard ready == initial, let identity = ready.stamp.identity else { throw changed }
+        if ready.value.text.isEmpty {
+            try checkStop()
+            ctx.markFirst()
+            try surface.insertDraft(intent.text, ref: ready.field.ref, identity: identity)
+        }
+        var draft = try inspect()
+        if draft.value.text.isEmpty, draft.sameChat(as: ready) {
+            try await waitForWindowChange()
+            draft = try inspect()
+        }
+        guard draft.sameChat(as: ready), draft.value.text.utf8.elementsEqual(intent.text.utf8),
+              let written = draft.stamp.identity else { throw changed }
+        if !intent.send {
+            events?.emit(.caption("Черновик в Telegram готов."))
+            return HandActionResult(tier: .accessibility, summary: "Черновик готов. Сообщение не отправлено.", visualEvidence: .targetActive)
+        }
+        guard let send = draft.sendRef else {
+            throw EngineError.refused("Черновик готов. Не нашёл однозначной кнопки отправки. Отправь вручную.")
+        }
+        let old = try surface.outgoingCount(matching: intent.text, identity: written)
+        let confirmed = try inspect()
+        guard confirmed == draft, confirmed.value.text.utf8.elementsEqual(intent.text.utf8) else { throw changed }
+        try checkStop()
+        _ = try axHand.click(ref: send, onFirstAction: ctx.onFirstAction)
+        for delay in [0, 70, 180, 400] {
+            if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+            try checkStop()
+            guard let now = try? inspect(), now.sameChat(as: draft), let current = now.stamp.identity else { break }
+            if now.value.text.isEmpty, let count = try? surface.outgoingCount(matching: intent.text, identity: current), count == old + 1 {
+                try checkStop()
+                let result = "В чате появилось исходящее сообщение."
+                events?.emit(.caption(result))
+                return HandActionResult(tier: .accessibility, summary: result, visualEvidence: .targetActive)
+            }
+        }
+        throw EngineError.refused("Не удалось подтвердить отправку. Проверь чат. Повторно не отправляю.")
+    }
+
     private func currentPage() -> BrowserObservation? {
         (axHand.snapshotEngine as? any BrowserObservationSource)?.browserObservation()
     }
@@ -1449,6 +1540,7 @@ public actor ExecutionEngine {
         var scope = ConsentScope()
         for (i, st) in plan.steps.enumerated() {
             var risky = false
+            if st.message != nil { continue }
             if riskPolicy.classify(st.action) == .requiresConfirmation {
                 risky = true
                 items.append(ConsentItem(stepID: st.id, description: st.description, target: humanTarget(st, index: i, in: plan.steps)))

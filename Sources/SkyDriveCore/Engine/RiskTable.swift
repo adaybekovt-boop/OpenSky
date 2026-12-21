@@ -5,7 +5,7 @@ import Foundation
 public enum RiskTable {
     public static func classify(_ call: OpCall) -> RiskClass {
         switch call.name {
-        case "msg.send", "app.force_quit", "win.close_all", "fs.toggle_hidden", "br.window.close":
+        case "msg.send", "telegram.send", "app.force_quit", "win.close_all", "fs.toggle_hidden", "br.window.close":
             return .requiresConfirmation
         case "power.action":
             return ["restart", "shutdown", "logout"].contains(call.args["what"] ?? "lock") ? .requiresConfirmation : .reversible
