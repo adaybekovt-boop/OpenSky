@@ -154,6 +154,8 @@ public enum AgentEvent: Sendable, Equatable {
     /// A note pinned next to `near` (global screen rect, origin top-left), or at the top of the screen.
     case sticker(text: String, near: CGRect?)
     case stickersCleared
+    /// A ring, a box or an arrow drawn over the screen for a few seconds, to show the user something.
+    case annotation(Annotation)
     /// The last reversible command can be taken back (its title, for «↩ Отменить»), or nothing can (nil).
     case undoAvailable(String?)
 }
@@ -240,7 +242,7 @@ public final class OpRegistry: Sendable {
     ]
 
     public static let standard = OpRegistry(handlers: [
-        AppOps(), AppMakeOps(), SystemOps(), LocalOps(), ClipboardOps(), FileOps(), ChromiumOps(), UIOps(), KeyOps(), PasteOps(), MediaOps(), PIMOps(), ScreenOps(), StickerOps(),
+        AppOps(), AppMakeOps(), SystemOps(), LocalOps(), ClipboardOps(), FileOps(), ChromiumOps(), UIOps(), KeyOps(), PasteOps(), MediaOps(), PIMOps(), ScreenOps(), StickerOps(), PointerOps(),
         SelectionOps(), SystemContextOps(), SpotlightOps(), ScreenOCROps(),
     ])
 

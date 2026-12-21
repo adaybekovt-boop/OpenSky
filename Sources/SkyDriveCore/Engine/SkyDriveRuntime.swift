@@ -20,6 +20,8 @@ public final class SkyDriveRuntime: Sendable {
         var lastRunWasVoice = false
         var modelAgent: ModelAgent?
         var eventSink: (any AgentEventSink)?
+        /// The last task and when it was said: a correction («хотя нет, лучше …») changes it instead of starting another.
+        var lastTask: (text: String, at: Date)?
     }
     private let state = Guarded(State())
     public private(set) var lastRunWasVoice: Bool {
@@ -205,7 +207,11 @@ public final class SkyDriveRuntime: Sendable {
 
     /// Router first: a confident library or reflex match runs as a script, with no model call. Anything else goes to the model.
     /// `speculation`: what the voice loop already did while the phrase was being spoken; it is reconciled here.
-    public func run(command: String, voice: VoiceTiming? = nil, speculation: SpeculationReport? = nil) async -> ExecutionOutcome {
+    public func run(command said: String, voice: VoiceTiming? = nil, speculation: SpeculationReport? = nil) async -> ExecutionOutcome {
+        // «хотя нет, лучше в Астану» right after a task: the task is redone with the correction (the running one is replaced).
+        let previous = state.withLock { $0.lastTask }
+        let command = TaskCorrection.merge(previous: previous?.text, at: previous?.at, new: said) ?? said
+        state.withLock { $0.lastTask = (command, Date()) }
         let session: TraceSession
         if let v = voice, let capture = v.capture {
             session = TraceSession(voiceInputText: command, capture: capture, interimCount: v.interimCount)

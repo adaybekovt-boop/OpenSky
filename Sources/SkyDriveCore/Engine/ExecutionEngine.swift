@@ -1072,6 +1072,15 @@ public actor ExecutionEngine {
         try await Task.sleep(for: limit)
     }
 
+    /// The front window as text for the model between the steps of a longer task: it sees what changed without asking.
+    /// Password windows are never read; what the window shows is third-party content, so the run counts as having read it.
+    public func windowForModel(maxElements: Int = 200) -> String? {
+        guard axHand.isTrusted(), shieldRefusal(for: .captureWindowSnapshot(maxElements: maxElements)) == nil,
+              let snap = (try? axHand.captureActiveWindow(maxElements: maxElements))?.snapshot else { return nil }
+        runTaint.mark("содержимое окна")
+        return snap.formattedText
+    }
+
     /// Sending, paying, deleting: the label of the button decides, not the model or the library.
     private func confirmRiskyClick(label: String, step: PlanStep, session: TraceSession) async throws {
         guard let request = RiskTable.clickRequest(label: label) else { return }
@@ -1105,7 +1114,7 @@ public actor ExecutionEngine {
         case .op(let c):
             if c.name == "menu.click" || c.name == "win.action" || c.name == "win.close_all" { return (c.args["app"] ?? "front") == "front" }
             return ["keys.press", "keys.type", "keys.click_at", "text.paste", "ax.click_ref", "ax.click_name", "ax.click_find",
-                    "sel.replace", "sel.append"].contains(c.name)
+                    "sel.replace", "sel.append", "mouse.click", "mouse.drag", "mouse.scroll"].contains(c.name)
         default: return false
         }
     }

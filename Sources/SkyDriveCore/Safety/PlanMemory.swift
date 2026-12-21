@@ -37,7 +37,7 @@ public struct PlanMemory: Sendable {
     }
 
     /// Steps that depend on what happened to be on screen, or that talk to the user, are not worth keeping.
-    static let unkeepableOps: Set<String> = ["agent.ask", "agent.repeat", "agent.stop", "agent.mode", "agent.help", "ax.snapshot", "ax.click_ref", "keys.click_at", "screen.capture",
+    static let unkeepableOps: Set<String> = ["agent.ask", "agent.repeat", "agent.stop", "agent.mode", "agent.help", "ax.snapshot", "ax.click_ref", "keys.click_at", "screen.capture", "mouse.click", "mouse.drag", "mouse.scroll", "ui.annotate",
                                              // Content of the moment: replaying it would paste or send yesterday's text.
                                              "text.paste", "keys.type", "msg.send", "msg.compose", "mail.compose", "clip.set", "notes.new", "ui.sticker"]
 

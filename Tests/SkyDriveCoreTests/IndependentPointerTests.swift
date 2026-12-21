@@ -15,9 +15,12 @@ struct IndependentPointerTests {
                            hands: HandSet(url: URLWorkspaceHand(), script: ScriptHand(), ax: AccessibilityHand()), options: opts)
     }
 
-    @Test("A stale point tool is neither advertised nor executed (including a direct legacy call)")
+    @Test("A point is clicked only in a fresh screenshot; the old point op stays refused")
     func noPointTool() async throws {
-        #expect(!ModelTools.all.contains { $0.name == "click_at" })
+        #expect(ModelTools.all.contains { $0.name == "click_at" })
+        LastShot.forget()
+        let fresh = OpCall("mouse.click", ["x": "7", "y": "1"])
+        #expect(try await PointerOps().preflight(fresh, context: context()) == .refuse(PointerOps.noShot))
         let op = OpCall("keys.click_at", ["x":"7", "y":"1", "app":bundle])
         let ctx = context()
         let pre = try await KeyOps().preflight(op, context: ctx)

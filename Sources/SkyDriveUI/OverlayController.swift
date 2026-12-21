@@ -128,6 +128,7 @@ public final class OverlayController {
     private let stopPanel = StopPanel()
     private let card = CardPanel()
     private let stickers = StickerBoard()
+    private let annotations = AnnotationBoard()
     private var screenObserver: NSObjectProtocol?
     private var motionObserver: NSObjectProtocol?
     /// Bumped whenever pending completions must not fire any more: a new flight, a stop, a hide.
@@ -256,6 +257,9 @@ public final class OverlayController {
             stickers.place(text, near: near)
         case .stickersCleared:
             stickers.clear()
+            annotations.clear()
+        case .annotation(let a):
+            annotations.show(a)
         case .undoAvailable(let title):
             if let title, !title.isEmpty { card.showUndo(title) } else { card.dismissUndo() }
         }
@@ -325,6 +329,7 @@ public final class OverlayController {
         suspended = on
         stopPanel.setSuspended(on)
         stickers.setSuspended(on)
+        annotations.setSuspended(on)
         for w in windows.values {
             if on { w.orderOut(nil) } else if visible { w.orderFrontRegardless() }
         }

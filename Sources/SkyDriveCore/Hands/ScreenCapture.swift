@@ -100,6 +100,8 @@ struct ScreenOps: OperationHandler {
         defer { ctx.events?.emit(.overlaySuspended(false)) }
         try await Task.sleep(for: .milliseconds(80))         // the overlay needs a moment to step aside
         let shot = try await ScreenCapture.capture()
+        // The model may point into this picture next (click_at, drag, draw_on_screen): its place on the screen is kept.
+        LastShot.remember(ShotGeometry(pixelWidth: shot.pixelWidth, pixelHeight: shot.pixelHeight, frame: shot.displayFrame))
         return HandActionResult(tier: .screenshotModel, summary: "Снимок экрана \(shot.pixelWidth)×\(shot.pixelHeight)", image: shot)
     }
 }
