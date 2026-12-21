@@ -31,14 +31,35 @@ public enum UIFrames {
             out += try save(pill(vm, state: expanded, size: NotchLayout.pillSize), "pill_thinking_\(suffix)", dark: dark, radius: NotchLayout.pillSize.height / 2, to: directory)
 
             vm.preview(.executing(thinking: false))
+            vm.showStep(index: 1, total: 3, caption: "Открываю YouTube")
             out += try save(pill(vm, state: expanded, size: NotchLayout.pillSize), "pill_acting_\(suffix)", dark: dark, radius: 26, to: directory)
+            vm.clearStep()
             vm.preview(.awaitingConfirmation(listening: false))
             out += try save(pill(vm, state: expanded, size: NotchLayout.pillSize), "pill_approval_\(suffix)", dark: dark, radius: 26, to: directory)
+
+            // What a result may claim: the same classification the app uses, from fixture facts.
+            let done = ResultPresentation.make(RunFacts(status: .succeeded, planned: ["br.tab.open"],
+                                                        results: [StepFact(summary: "Открыт youtube.com в Brave")]))
+            let unverified = ResultPresentation.make(RunFacts(status: .succeeded, planned: ["ax.click_name"],
+                                                              results: [StepFact(summary: "Нажато «Воспроизвести»", confirmed: false)]))
+            vm.inputText = ""
+            vm.preview(.idle)
+            for (name, result) in [("done", done), ("unverified", unverified)] {
+                vm.preview(result)
+                out += try save(pill(vm, state: expanded, size: NotchLayout.pillSize), "pill_\(name)_\(suffix)", dark: dark, radius: NotchLayout.pillSize.height / 2, to: directory)
+            }
+            vm.clearResult()
 
             // Cards.
             let card = CardPanel()
             out += try save(card.makeContentView(kind: .question, lines: ["Отправить сообщение: «я опаздываю»", "Маша"], primary: "Отправить", secondary: "Отмена", width: CardPanel.width),
                             "card_question_\(suffix)", dark: dark, radius: 22, width: CardPanel.width, to: directory)
+            out += try save(card.makeContentView(kind: .question, lines: ["Отправить сообщение", "Маша"], primary: "Отправить", secondary: "Отмена",
+                                                 width: CardPanel.width, action: "Отправить сообщение",
+                                                 payload: "Я опаздываю минут на пятнадцать, начинайте без меня."),
+                            "card_payload_\(suffix)", dark: dark, radius: 22, width: CardPanel.width, to: directory)
+            out += try save(card.makeContentView(kind: .note, lines: [unverified.title, unverified.detail ?? ""], primary: nil, secondary: nil, width: CardPanel.width),
+                            "card_unverified_\(suffix)", dark: dark, radius: 22, width: CardPanel.width, to: directory)
             out += try save(card.makeContentView(kind: .permission, lines: ["Универсальный доступ", "Нажимать кнопки в других приложениях"], primary: "Открыть настройки", secondary: "Не сейчас", width: CardPanel.width),
                             "card_permission_\(suffix)", dark: dark, radius: 22, width: CardPanel.width, to: directory)
             for full in [false, true] {
@@ -53,13 +74,16 @@ public enum UIFrames {
             // Windows.
             let settings = SettingsView(model: SettingsModel(viewModel: vm))
             out += try saveWindow(AnyView(settings), "settings_\(suffix)", dark: dark, size: SettingsView.windowSize, to: directory)
+            let models = SettingsModel(viewModel: vm)
+            models.selectedTab = .model
+            out += try saveWindow(AnyView(SettingsView(model: models)), "settings_model_\(suffix)", dark: dark, size: CGSize(width: 800, height: 510), to: directory)
             vm.scanDone = 214; vm.scanTotal = 361
             out += try saveWindow(AnyView(StickerView(text: "Сегодня −12°, ветер. Надень шапку и тёплую куртку", tilt: -3, hover: StickerHover())),
                                   "sticker_\(suffix)", dark: dark, size: CGSize(width: 260, height: 130), to: directory)
             let setup = SetupModel(viewModel: vm)
             setup.preview([.microphone: .done, .accessibility: .missing, .voice: .working(0.42), .inputMonitoring: .done,
                            .automation: .missing, .screenRecording: .missing])
-            out += try saveWindow(AnyView(SetupView(model: setup, version: "0.0.1-alpha", appeared: true)), "setup_\(suffix)", dark: dark, size: CGSize(width: 560, height: 744), to: directory)
+            out += try saveWindow(AnyView(SetupView(model: setup, version: "0.0.2-beta", appeared: true)), "setup_\(suffix)", dark: dark, size: CGSize(width: 560, height: 744), to: directory)
         }
         return out
     }
