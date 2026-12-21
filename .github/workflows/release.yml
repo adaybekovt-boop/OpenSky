@@ -43,8 +43,9 @@ jobs:
           P12_PASSWORD: ${{ secrets.SKYDRIVE_SIGNING_P12_PASSWORD }}
         run: |
           if [[ -z "$P12" || -z "$P12_PASSWORD" ]]; then
-            echo "::error::Secrets SKYDRIVE_SIGNING_P12 and SKYDRIVE_SIGNING_P12_PASSWORD are not set. Run scripts/export_signing_for_ci.sh once."
-            exit 1
+            echo "::warning::Secrets SKYDRIVE_SIGNING_P12 and SKYDRIVE_SIGNING_P12_PASSWORD are not set: the build is ad-hoc signed (macOS will ask for permissions again after each update, and the app will not install updates over it). Run scripts/export_signing_for_ci.sh once for a signed build."
+            echo "SKYDRIVE_ADHOC=1" >> "$GITHUB_ENV"
+            exit 0
           fi
           KC="$RUNNER_TEMP/skydrive-signing.keychain-db"
           PW_FILE="$RUNNER_TEMP/keychain-password"
