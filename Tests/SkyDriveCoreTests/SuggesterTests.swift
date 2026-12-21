@@ -267,3 +267,74 @@ struct CrashGuardTests {
         #expect(CrashGuard.begin(defaults: d) == 0)
     }
 }
+
+@Suite("Own routines")
+struct UserRoutineTests {
+    private func work() -> UserRoutine {
+        UserRoutine(id: "ab12cd34", phrase: "  Режим (работы)  ", steps: [
+            RoutineStep(kind: .dnd, value: "on"),
+            RoutineStep(kind: .volume, value: "20"),
+            RoutineStep(kind: .openApp, value: "com.apple.dt.Xcode", label: "Открыть Xcode"),
+            RoutineStep(kind: .openURL, value: "https://figma.com", label: "Открыть figma.com"),
+            RoutineStep(kind: .theme, value: "dark"),
+        ])
+    }
+
+    @Test("a routine becomes one command with every argument written out")
+    func compiled() throws {
+        let file = RoutineCompiler.compile([work()])
+        #expect(file.commands.count == 1)
+        let c = try #require(file.commands.first)
+        #expect(c.id == "user.routine.ab12cd34" && c.title == "Режим работы" && c.origin == "user")
+        #expect(c.phrases.first == "Режим работы")
+        #expect(c.phrases.contains { $0.contains("[режим|сценарий] Режим работы") })
+        #expect(c.steps.map(\.op) == ["dnd.set", "vol.set", "app.open", "url.open", "appearance.set"])
+        #expect(c.steps[2].args?["app"] == "com.apple.dt.Xcode" && c.steps[1].args?["value"] == "20")
+        #expect(Set(c.steps.compactMap(\.id)).count == 5)           // ids are unique inside the command
+        #expect(c.slots == nil)                                      // nothing is left to be guessed from speech
+    }
+
+    @Test("pattern characters in a phrase never reach the pattern")
+    func cleaning() {
+        #expect(RoutineCompiler.cleanPhrase("  (режим|работы) [x] {app}\n") == "режим работы x app")
+        #expect(RoutineCompiler.cleanPhrase("") == "")
+        let r = UserRoutine(id: "1", phrase: "а | б", steps: [RoutineStep(kind: .dnd, value: "on")])
+        #expect(RoutineCompiler.compile([r]).commands.first?.phrases.first == "а б")
+    }
+
+    @Test("what cannot run is named, and left out")
+    func problems() {
+        #expect(RoutineCompiler.problems(work()).isEmpty)
+        #expect(!RoutineCompiler.problems(UserRoutine(phrase: "", steps: [])).isEmpty)
+        let bad = UserRoutine(id: "x", phrase: "тест", steps: [
+            RoutineStep(kind: .volume, value: "150"), RoutineStep(kind: .openURL, value: "javascript:alert(1)"),
+            RoutineStep(kind: .openURL, value: "file:///etc/passwd"), RoutineStep(kind: .openApp, value: ""),
+            RoutineStep(kind: .theme, value: "blue"), RoutineStep(kind: .dnd, value: "maybe"),
+        ])
+        #expect(RoutineCompiler.problems(bad).count == 6)
+        #expect(RoutineCompiler.compile([bad]).commands.isEmpty)
+        #expect(RoutineCompiler.problems(UserRoutine(phrase: String(repeating: "я", count: 61), steps: [RoutineStep(kind: .dnd, value: "on")])).count == 1)
+    }
+
+    @Test("two routines on one phrase: the first one wins")
+    func duplicates() {
+        let a = UserRoutine(id: "a", phrase: "Работа", steps: [RoutineStep(kind: .dnd, value: "on")])
+        let b = UserRoutine(id: "b", phrase: "работа", steps: [RoutineStep(kind: .dnd, value: "off")])
+        #expect(RoutineCompiler.compile([a, b]).commands.map(\.id) == ["user.routine.a"])
+    }
+
+    @Test("saved and read back; no routine means no command file left behind")
+    func store() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("skydrive-routines-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = RoutineStore(root: dir)
+        #expect(store.load().isEmpty)
+        let routine = work()
+        try store.save([routine])
+        #expect(store.load() == [routine])
+        let data = try Data(contentsOf: dir.appendingPathComponent("commands/routines.json"))
+        #expect(try JSONDecoder().decode(CommandFile.self, from: data).commands.count == 1)
+        try store.save([])
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("commands/routines.json").path))
+    }
+}

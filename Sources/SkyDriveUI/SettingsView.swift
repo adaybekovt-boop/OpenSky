@@ -39,12 +39,13 @@ public enum HotKeyPreset: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, model, permissions
+    case general, model, routines, permissions
     public var id: String { rawValue }
     var title: String {
         switch self {
         case .general: return "Основные"
         case .model: return "Модель"
+        case .routines: return "Сценарии"
         case .permissions: return "Разрешения"
         }
     }
@@ -52,6 +53,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "slider.horizontal.3"
         case .model: return "sparkles"
+        case .routines: return "list.bullet.rectangle"
         case .permissions: return "lock.shield"
         }
     }
@@ -92,6 +94,10 @@ public final class SettingsModel: ObservableObject {
     /// Hold the hotkey to talk, release to run (no waiting for a pause).
     @Published public var pushToTalk: Bool { didSet { UserDefaults.standard.set(pushToTalk, forKey: "skydrive.pushToTalk") } }
     @Published public var showPlans = false
+    /// The person's own phrases that run several actions at once.
+    @Published public var routines: [UserRoutine] = []
+    @Published public private(set) var routinesNote: String?
+    private let routineStore = RoutineStore()
     /// «История очищена»: shown for a moment after the button.
     @Published public private(set) var historyCleared = false
     @Published public private(set) var plans: [PlanMemory.Summary] = []
@@ -126,10 +132,56 @@ public final class SettingsModel: ObservableObject {
         secondaryEnabled = m.secondary != nil
         pushToTalk = UserDefaults.standard.bool(forKey: "skydrive.pushToTalk")
         dryRun = UserDefaults.standard.bool(forKey: "skydrive.dryRun")
+        routines = routineStore.load()
         loading = false
         primary.onChange = { [weak self] in self?.saveModel() }
         secondary.onChange = { [weak self] in self?.saveModel() }
         refresh(includeKeychain: true)
+    }
+
+    // MARK: routines
+
+    /// Installed apps for the picker, by name.
+    public var appChoices: [AppEntry] {
+        viewModel.apps.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+    }
+
+    public func addRoutine() { routines.append(UserRoutine()); routinesNote = nil }
+
+    public func deleteRoutine(_ id: String) { routines.removeAll { $0.id == id }; routinesNote = nil }
+
+    public func addStep(_ kind: RoutineStep.Kind, to routineID: String) {
+        guard let i = routines.firstIndex(where: { $0.id == routineID }) else { return }
+        let value: String
+        switch kind {
+        case .openApp: value = ""
+        case .openURL: value = "https://"
+        case .volume: value = "30"
+        case .theme: value = "dark"
+        case .dnd: value = "on"
+        }
+        routines[i].steps.append(RoutineStep(kind: kind, value: value))
+        routinesNote = nil
+    }
+
+    /// Saves the list and makes the agent read it. What cannot run is said, and stays unsaved as a command.
+    public func saveRoutines() {
+        let names = Dictionary(viewModel.apps.map { ($0.bundleID, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+        for i in routines.indices {
+            for j in routines[i].steps.indices {
+                let s = routines[i].steps[j]
+                switch s.kind {
+                case .openApp: routines[i].steps[j].label = "Открыть " + (names[s.value] ?? "приложение")
+                case .openURL: routines[i].steps[j].label = "Открыть " + (URL(string: s.value)?.host ?? "ссылку")
+                default: break
+                }
+            }
+        }
+        let broken = routines.filter { !RoutineCompiler.problems($0).isEmpty }
+        do { try routineStore.save(routines) } catch { routinesNote = "Не удалось сохранить: \(error.localizedDescription)"; return }
+        let applied = viewModel.reloadCommands()
+        if !broken.isEmpty { routinesNote = "Сохранено, но не заработают: \(broken.count). Подсказка у каждого сценария" }
+        else { routinesNote = applied ? "Готово: можно говорить" : "Сохранено. Применится, когда агент закончит: нажмите ещё раз" }
     }
 
     // MARK: hotkey
@@ -283,6 +335,7 @@ public struct SettingsView: View {
                 switch model.selectedTab {
                 case .general: generalTab
                 case .model: modelTab
+                case .routines: routinesTab
                 case .permissions: permissionsTab
                 }
             }
@@ -388,6 +441,47 @@ public struct SettingsView: View {
         .formStyle(.grouped)
     }
 
+    private var routinesTab: some View {
+        Form {
+            ForEach($model.routines) { $routine in
+                Section {
+                    TextField("", text: $routine.phrase, prompt: Text("Фраза, например: режим работы"))
+                    ForEach($routine.steps) { $step in
+                        RoutineStepRow(step: $step, apps: model.appChoices) { routine.steps.removeAll { $0.id == step.id } }
+                    }
+                    HStack {
+                        Menu("Добавить действие") {
+                            Button("Открыть приложение") { model.addStep(.openApp, to: routine.id) }
+                            Button("Открыть ссылку") { model.addStep(.openURL, to: routine.id) }
+                            Button("Громкость") { model.addStep(.volume, to: routine.id) }
+                            Button("Тема оформления") { model.addStep(.theme, to: routine.id) }
+                            Button("Не беспокоить") { model.addStep(.dnd, to: routine.id) }
+                        }
+                        .controlSize(.small)
+                        Spacer()
+                        Button("Удалить сценарий", role: .destructive) { model.deleteRoutine(routine.id) }
+                            .controlSize(.small)
+                    }
+                    let problems = RoutineCompiler.problems(routine)
+                    if !problems.isEmpty && !(routine.phrase.isEmpty && routine.steps.isEmpty) {
+                        Text(problems.joined(separator: ". ")).font(.caption).foregroundStyle(.orange)
+                    }
+                }
+            }
+            Section {
+                HStack(spacing: 10) {
+                    Button("Новый сценарий") { model.addRoutine() }.controlSize(.small)
+                    Button("Сохранить") { model.saveRoutines() }
+                        .controlSize(.small)
+                        .keyboardShortcut(.defaultAction)
+                    if let note = model.routinesNote { Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
     private var permissionsTab: some View {
         Form {
             Section {
@@ -471,5 +565,63 @@ struct PlansSheet: View {
             }
         }
         .frame(width: 520, height: 460)
+    }
+}
+
+
+/// One action of a routine: what it is, its value, and a way to remove it.
+struct RoutineStepRow: View {
+    @Binding var step: RoutineStep
+    let apps: [AppEntry]
+    let onRemove: () -> Void
+
+    private var symbol: String {
+        switch step.kind {
+        case .openApp: return "app"
+        case .openURL: return "link"
+        case .volume: return "speaker.wave.2"
+        case .theme: return "circle.lefthalf.filled"
+        case .dnd: return "moon"
+        }
+    }
+
+    private var volume: Binding<Double> {
+        Binding(get: { Double(step.value) ?? 30 }, set: { step.value = String(Int($0)) })
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).frame(width: 18).foregroundStyle(.secondary)
+            switch step.kind {
+            case .openApp:
+                Picker("", selection: $step.value) {
+                    Text("Выберите приложение").tag("")
+                    ForEach(apps) { Text($0.displayName).tag($0.bundleID) }
+                }
+                .labelsHidden()
+            case .openURL:
+                TextField("", text: $step.value, prompt: Text("https://…")).textFieldStyle(.roundedBorder)
+            case .volume:
+                Slider(value: volume, in: 0...100, step: 5)
+                Text("\(step.value)%").monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
+            case .theme:
+                Picker("", selection: $step.value) {
+                    Text("Тёмная").tag("dark")
+                    Text("Светлая").tag("light")
+                    Text("Переключить").tag("toggle")
+                }
+                .labelsHidden()
+            case .dnd:
+                Picker("", selection: $step.value) {
+                    Text("Включить «Не беспокоить»").tag("on")
+                    Text("Выключить «Не беспокоить»").tag("off")
+                }
+                .labelsHidden()
+            }
+            Button(action: onRemove) { Image(systemName: "minus.circle") }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Убрать действие")
+        }
     }
 }

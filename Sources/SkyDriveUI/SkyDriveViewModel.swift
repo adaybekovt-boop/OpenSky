@@ -453,9 +453,15 @@ public final class SkyDriveViewModel: ObservableObject {
 
     private var forceNextScan = false
 
-    private func restartRuntime(forceScan: Bool) {
+    /// New own commands are read by the library when the agent starts: it restarts, if nothing is running right now.
+    /// False when it is busy (the person is told to try again).
+    @discardableResult
+    public func reloadCommands() -> Bool { restartRuntime(forceScan: false) }
+
+    @discardableResult
+    private func restartRuntime(forceScan: Bool) -> Bool {
         guard startup == nil, preparing == nil, !isListening, !isStartingVoice,
-              uiState != .running, agentPhase == .idle else { return }
+              uiState != .running, agentPhase == .idle else { return false }
         forceNextScan = forceScan
         let old = voiceController
         runtime = nil
@@ -465,6 +471,7 @@ public final class SkyDriveViewModel: ObservableObject {
             if let old { await old.stopListening(); let mic = await old.microphone; mic.stopEngine() }
             await bootstrap()
         }
+        return true
     }
 
     public func executeCurrentInput() {

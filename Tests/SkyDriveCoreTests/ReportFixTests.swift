@@ -75,4 +75,23 @@ struct ReportFixTests {
         center.restore(top)
         #expect(center.latest?.id == top.id && center.latest?.title == "B" && center.count == 2)
     }
+
+    @Test("a routine runs through the real library and router, and every operation in it is one the engine knows")
+    func routineThroughLibrary() {
+        let routine = UserRoutine(id: "t1", phrase: "режим работы", steps: [
+            RoutineStep(kind: .dnd, value: "on"), RoutineStep(kind: .volume, value: "20"),
+            RoutineStep(kind: .openApp, value: "com.apple.dt.Xcode", label: "Открыть Xcode"),
+        ])
+        let file = RoutineCompiler.compile([routine])
+        let library = CommandLibrary(commands: file.commands, tables: .empty, knownOps: OpRegistry.allKnownOps)
+        #expect(library.issues.isEmpty, "\(library.issues)")
+        let xcode = AppEntry(bundleID: "com.apple.dt.Xcode", englishName: "Xcode", localizedName: "Xcode", aliases: ["Xcode"],
+                             appURL: URL(fileURLWithPath: "/Applications/Xcode.app"), urlSchemes: [], hasScriptingDictionary: false)
+        let router = CommandRouter(catalog: AppCatalog(entries: [xcode]), library: library)
+        for phrase in ["режим работы", "включи режим работы", "запусти сценарий режим работы"] {
+            let plan = router.route(phrase)
+            #expect(plan?.commandID == "user.routine.t1", "phrase: \(phrase)")
+            #expect(plan?.steps.count == 3, "phrase: \(phrase)")
+        }
+    }
 }
