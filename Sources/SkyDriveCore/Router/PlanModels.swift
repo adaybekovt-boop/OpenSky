@@ -51,6 +51,8 @@ public struct PlanStep: Sendable, Identifiable, Equatable {
     var observation: ObservedWindow?
     /// The prior step must have focused this field in the same window.
     var needsFocusFrom: String?
+    /// The mapper will target this app's active window immediately after activation.
+    var bindsNextTarget = false
     var observesAfterTurn = false
     var searchGoal: PlaybackGoal?
     var playbackTarget: PlaybackTarget?

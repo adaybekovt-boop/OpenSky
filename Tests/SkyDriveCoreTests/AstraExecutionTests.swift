@@ -139,6 +139,53 @@ func astraRuntime(_ w: AstraWindow, _ provider: any ModelProvider, events: Astra
         }
     }
 
+    @Test func namingTheAppCannotDiscardTheOriginalWindowOrAnActivation() async throws {
+        struct TakeFocus: AgentEventSink {
+            let w: AstraWindow
+            let changeProcess: Bool
+            func emit(_ event: AgentEvent) {
+                if case .stepFinished(0, true, _) = event {
+                    w.state.withLock { s in
+                        if changeProcess { s.pid += 1 }
+                        s.window = UUID()
+                    }
+                }
+            }
+        }
+        for change in ["before", "process", "window", "none"] {
+            let w = AstraWindow()
+            w.state.withLock { $0.rows = [astraElement(7, "AXTextField", "Текст", ["фокус"])] }
+            let old = try w.captureActiveWindow(maxElements: 120)
+            let app = change == "before" ? "Brave" : "Notes"
+            let stub = StubProvider(turns: [.init(events: [
+                astraTool("p", "focus_and_paste", #"{"app":"\#(app)","text":"черновик"}"#),
+                astraTool("r", "reply", #"{"text":"Готово"}"#), astraDone], delaysMs: [80, 0, 0])])
+            let writes = CountingHandler(ops: ["text.paste"])
+            let rt = await astraRuntime(w, stub, registry: OpRegistry(handlers: [writes]))
+            if change == "process" || change == "window" {
+                await rt.setEvents(TakeFocus(w: w, changeProcess: change == "process"))
+            }
+            let hand = await rt.engine.urlHand
+            hand.interceptor = { _ in
+                w.state.withLock { s in
+                    s.pid = 900
+                    s.bundle = "com.apple.Notes"
+                    s.app = "Notes"
+                    s.window = UUID()
+                }
+                return true
+            }
+            let model = try #require(rt.modelAgent)
+            let task = Task { await model.run(text: "Вставь черновик", snapshot: old.formattedText) }
+            try #require(await astraEventually { !stub.requests.isEmpty })
+            if change == "before" { w.state.withLock { $0.window = UUID() } }
+            let out = await task.value
+            #expect(writes.count == (change == "none" ? 1 : 0), "\(change)")
+            #expect((out.trace.status == .succeeded) == (change == "none"), "\(change)")
+            if change != "none" { #expect(out.reply == nil) }
+        }
+    }
+
     @Test func focusStolenWhileTheProviderIsThinking() async throws {
         for tool in [astraTool("t", "type_text", #"{"text":"черновик"}"#),
                      astraTool("p", "paste_text", #"{"text":"черновик"}"#),

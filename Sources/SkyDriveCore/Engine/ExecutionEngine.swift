@@ -122,6 +122,7 @@ public actor ExecutionEngine {
     private var runUndo: [UndoRecord] = []
     /// The run takes back an earlier command: its own steps are not recorded for undo.
     private var runIsUndo = false
+    private var activations: [String: (app: FrontApp, input: InputTarget?)] = [:]
     private var confirmedField: (id: String, stamp: ObservedWindow, input: InputTarget?)?
     private var reviewedClicks: [String: (ref: Int, observation: ObservedWindow)] = [:]
     /// Tests put a fake front app here; nil ⇒ the real one (and none at all while the hands are intercepted).
@@ -151,6 +152,7 @@ public actor ExecutionEngine {
         runUndo = []
         runIsUndo = isUndo
         reviewedClicks = [:]
+        activations = [:]
         confirmedField = nil
         playbackResults = nil
     }
@@ -456,6 +458,7 @@ public actor ExecutionEngine {
     ) async -> ExecutionOutcome {
         if session.id == activeSession?.id {
             playbackResults = nil
+            activations = [:]
             confirmedField = nil
         }
         let status: TraceStatus = Task.isCancelled ? .cancelled : status
@@ -1012,9 +1015,19 @@ public actor ExecutionEngine {
         let unverified = EngineError.refused("Не удалось подтвердить результат. Проверь приложение.")
         switch step.action {
         case .openApp(let app):
-            guard front()?.bundleID == app.bundleID else {
+            guard let active = front(), active.bundleID == app.bundleID else {
                 throw EngineError.refused("Не удалось подтвердить, что \(app.displayName) на переднем плане.")
             }
+            // Capture before stepFinished. The user can switch apps or
+            // windows while a dependent input step is still queued.
+            var input: InputTarget?
+            if step.bindsNextTarget {
+                guard shieldRefusal(for: .captureWindowSnapshot(maxElements: 1)) == nil,
+                      canObserveWindow(), active == front() else { throw EngineError.refused(ObservedWindow.changed) }
+                input = try (axHand.snapshotEngine as? any InputTargetProviding)?.inputTarget()
+                guard active == front() else { throw EngineError.refused(ObservedWindow.changed) }
+            }
+            activations[step.id] = (active, input)
             return HandActionResult(tier: result.tier, summary: result.summary, visualEvidence: .targetActive,
                                     detail: result.detail, target: result.target)
         case .openURL(let url, let app) where ["https", "http"].contains(url.scheme?.lowercased()):
@@ -1088,6 +1101,10 @@ public actor ExecutionEngine {
     }
 
     private func perform(_ step: PlanStep, session: TraceSession, input: InputTarget? = nil) async throws -> HandActionResult {
+        if Self.aimsAtFront(step.action), let id = step.dependsOn.last, let activated = activations[id] {
+            guard front() == activated.app else { throw EngineError.refused(ObservedWindow.changed) }
+            try activated.input?.validate()
+        }
         var ctx = makeContext(session: session, step: step)
         ctx.inputTarget = input
         if let seen = step.observation, !step.action.isElementAction, Self.aimsAtFront(step.action) {

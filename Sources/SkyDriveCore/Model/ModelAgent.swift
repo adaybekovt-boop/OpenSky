@@ -23,11 +23,16 @@ struct MappedTool {
         }
     }
 
-    var firstEffect: Int? {
-        steps.firstIndex { step in
-            if case .op(let op) = step.action, op.name == "agent.consent" { return false }
-            return true
+    // An explicit app name in click_element or focus_and_paste adds a
+    // launch step. Naming the app already in front cannot erase the read.
+    var firstTarget: (index: Int, app: String?)? {
+        var app: String?
+        for (index, step) in steps.enumerated() {
+            if case .op(let op) = step.action, op.name == "agent.consent" { continue }
+            if case .openApp(let entry) = step.action { app = entry.bundleID; continue }
+            return ExecutionEngine.aimsAtFront(step.action) ? (index, app) : nil
         }
+        return nil
     }
 }
 
@@ -749,7 +754,7 @@ public final class ModelAgent: Sendable {
                                 awaitingClick = nil
                             }
                             let refers = mapped.steps.contains { $0.action.elementReference != nil }
-                            let aimed = mapped.firstEffect.map { ExecutionEngine.aimsAtFront(mapped.steps[$0].action) } == true
+                            let aimed = mapped.firstTarget != nil
                             let stale = (mutated && binding != nil) ||
                                 (binding == nil && (lastSeen != nil || window?.observation != nil))
                             // A verified field focus can authorize one dependent insertion.
@@ -789,7 +794,7 @@ public final class ModelAgent: Sendable {
                                 next.consentSteps = first.consentSteps
                                 mapped.steps[0] = next
                             }
-                            let firstEffect = mapped.firstEffect
+                            let target = mapped.firstTarget
                             for (index, item) in mapped.steps.enumerated() {
                                 var st = item
                                 if index == 0 { st.needsFocusFrom = focusFrom }
@@ -799,8 +804,15 @@ public final class ModelAgent: Sendable {
                                     st.needsFocusFrom = mapped.steps[index - 1].id
                                 }
                                 if call.name == "run_command" { st.invokedCommandID = call.input.stringArguments["id"] }
-                                if !mutated, ExecutionEngine.aimsAtFront(st.action),
-                                   index == firstEffect || st.action.elementReference != nil { st.observation = binding }
+                                if let target, index + 1 == target.index, case .openApp = st.action {
+                                    st.bindsNextTarget = true
+                                }
+                                if !mutated, let binding, ExecutionEngine.aimsAtFront(st.action),
+                                   st.action.elementReference != nil ||
+                                   (index == target?.index && (target?.app == nil ||
+                                     target?.app?.caseInsensitiveCompare(binding.bundle ?? "") == .orderedSame)) {
+                                    st.observation = binding
+                                }
                                 st.observesAfterTurn = observing && mapped.changesScreen(call)
                                 if case .openURL = st.action, searching { st.searchGoal = goal }
                                 try Task.checkCancellation()
