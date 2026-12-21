@@ -4,7 +4,7 @@ import Foundation
 
 /// «вставь этот промпт в Gemini и отправь»: the exact text goes in through the pasteboard in one step
 /// (typing a long prompt key by key takes seconds), and the user's clipboard comes back afterwards.
-/// With submit, Return is pressed once and the field is read again: if the text is still there, it says so and never sends twice.
+/// With submit, read back the entire field before the one Return. Do not infer delivery from the key event.
 struct PasteOps: OperationHandler {
     let ops = ["text.paste"]
 
@@ -34,6 +34,9 @@ struct PasteOps: OperationHandler {
         try KeyOps.requirePosting()
         try ctx.inputTarget?.validate()
         let submit = op["submit"] == "1"
+        if let why = InputPolicy.refusal(op, bundle: NSWorkspace.shared.frontmostApplication?.bundleIdentifier, target: ctx.inputTarget) {
+            throw HandError.actionFailed(why)
+        }
         guard let target = Self.focusTarget(), target.isVerifiable, target.isTextInput, !target.secure,
               let before = Self.focusedValue(), let proof = InsertionEvidence(before: before, selection: target.selection, text: text),
               !submit || (before.isEmpty && ctx.confirmed && ctx.inputTarget != nil &&
@@ -41,7 +44,9 @@ struct PasteOps: OperationHandler {
         else { throw HandError.actionFailed("Проверь поле ввода. Не удалось убедиться, что текст можно вставить безопасно.") }
 
         let pb = NSPasteboard.general
-        if let saved = Self.saveWhole(pb) {
+        if text.contains(where: \.isNewline) {
+            try await Self.insertMultiline(text, target: target, proof: proof, context: ctx)
+        } else if let saved = Self.saveWhole(pb) {
             let item = NSPasteboardItem()
             item.setString(text, forType: .string)
             item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
@@ -82,6 +87,22 @@ struct PasteOps: OperationHandler {
         try Task.checkCancellation()
         Self.press(36, [])
         throw HandError.actionFailed("Нажат Return. Отправку подтвердить не удалось. Проверь результат вручную.")
+    }
+
+    /// Shift+Return is a send shortcut in some apps. Insert line breaks
+    /// literally into a writable selection. Never fall back to a key event.
+    static func insertMultiline(_ text: String, target: FocusTarget, proof: InsertionEvidence, context: ExecContext) async throws {
+        let manual = HandError.actionFailed("Не удалось проверить многострочный ввод. Проверь поле вручную.")
+        var settable: DarwinBoolean = false
+        guard let field = target.element, target.isTextInput, !target.secure,
+              AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &settable) == .success,
+              settable.boolValue else { throw manual }
+        try context.inputTarget?.validate()
+        guard target.stillFocused(), !TypedTextGuard.focusedElementIsSecure() else { throw manual }
+        context.markFirst()
+        try Task.checkCancellation()
+        guard AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success else { throw manual }
+        try await verify(proof, target: target)
     }
 
     static func verify(_ proof: InsertionEvidence, target: FocusTarget) async throws {

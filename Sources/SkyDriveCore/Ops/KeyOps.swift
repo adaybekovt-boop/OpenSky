@@ -149,6 +149,10 @@ struct KeyOps: OperationHandler {
                 throw HandError.actionFailed("Не удалось проверить поле ввода.")
             }
             try ctx.inputTarget?.validate()
+            if text.contains(where: \.isNewline) {
+                try await PasteOps.insertMultiline(text, target: target, proof: proof, context: ctx)
+                return HandActionResult(tier: .keyEvents, summary: "Вставлено: \(text.count) симв.", visualEvidence: .targetActive)
+            }
             var count = 0
             for ch in text {
                 try Task.checkCancellation()
@@ -157,17 +161,6 @@ struct KeyOps: OperationHandler {
                 }
                 if count == 0 { ctx.markFirst() }
                 count += 1
-                if ch == "\n" {
-                    // Shift+Return: a new line in an editor and in a chat, where a bare Return would send the message half-typed.
-                    for down in [true, false] {
-                        if let e = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: down) {
-                            e.flags = .maskShift
-                            SyntheticEvent.tag(e)
-                            e.post(tap: .cghidEventTap)
-                        }
-                    }
-                    continue
-                }
                 var units = Array(String(ch).utf16)
                 for down in [true, false] {
                     guard let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down) else { continue }
@@ -239,7 +232,7 @@ struct KeyOps: OperationHandler {
                 guard next != value else { throw HandError.actionFailed(manualScroll) }
                 try revalidate(bar)
                 ctx.markFirst()
-                guard AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, next as CFNumber) == .success else {
+                guard AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: next)) == .success else {
                     throw HandError.actionFailed(manualScroll)
                 }
             } else { continue }

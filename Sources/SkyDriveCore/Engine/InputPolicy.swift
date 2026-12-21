@@ -62,9 +62,16 @@ enum InputPolicy {
         let submit = isSubmission(op)
         let telegram = TelegramIntent.handles(bundle) || TelegramIntent.handles(op["app"])
         if telegram && (submit || rawSend(menu) || (space && rawSend(label))) { return manual }
-        if op.name == "keys.type", let text = op["text"],
-           text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && (telegram || $0 != "\n") }) {
-            return "Вставь многострочный текст без отправки."
+        if ["keys.type", "text.paste"].contains(op.name), let text = op["text"] {
+            if text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0 != "\n" }) {
+                return "Убери управляющие символы из текста."
+            }
+            if text.contains(where: \.isNewline) {
+                let terminal = ["com.apple.terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.warp-stable"]
+                if telegram || [bundle, op["app"]].compactMap({ $0?.lowercased() }).contains(where: terminal.contains) {
+                    return "Вставь многострочный текст вручную."
+                }
+            }
         }
         if RiskTable.humanOnly(label: menu, role: "AXMenuItem", context: window) { return human }
         if submit || space {

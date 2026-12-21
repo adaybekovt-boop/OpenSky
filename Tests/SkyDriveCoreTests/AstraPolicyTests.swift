@@ -91,6 +91,23 @@ extension AstraWindow: InputTargetProviding {
         }
     }
 
+    @Test func controlCharactersAreNeverAnImplicitSubmission() async {
+        for name in ["keys.type", "text.paste"] {
+            for (app, text) in [("com.apple.Terminal", "строка\nвторая"),
+                                ("com.googlecode.iterm2", "строка\n"),
+                                ("com.apple.Notes", "текст\u{1b}"),
+                                ("com.apple.Notes", "текст\r"),
+                                ("ru.keepcoder.Telegram", "один\nдва")] {
+                let w = AstraWindow()
+                w.state.withLock { $0.bundle = app }
+                let (out, cards, n) = await execute(OpCall(name, ["text": text]), in: w, approve: true)
+                #expect(out.trace.status == .failed && n == 0 && cards.isEmpty, "\(app) \(name)")
+            }
+            let note = OpCall(name, ["text": "Строка один\nСтрока два"])
+            #expect(InputPolicy.refusal(note, bundle: "com.apple.Notes", target: nil) == nil)
+        }
+    }
+
     @Test func comparesMiddleSelectionAndSurroundingText() throws {
         let pad = String(repeating: "abc ", count: 130)
         let exact = pad + "А" + pad
