@@ -239,6 +239,10 @@ public final class SkyDriveRuntime: Sendable {
         let spec = speculation ?? SpeculationReport(records: [])
         spec.mark(on: session)
 
+        if voice != nil, YesNo.ignoreVoice(command, awaitingAnswer: false) {
+            await undoLaunches(spec, keeping: { _ in false }, session: session)
+            return await engine.finishAborted(session: session)
+        }
         lastRunWasVoice = voice != nil
         if SpeechTextProcessor.isAddressOnly(command) {
             await undoLaunches(spec, keeping: { _ in false }, session: session)

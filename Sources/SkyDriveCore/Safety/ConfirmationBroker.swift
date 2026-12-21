@@ -64,9 +64,9 @@ public enum YesNo {
         let words = text.lowercased().split { !$0.isLetter && !$0.isNumber }
         guard !words.isEmpty else { return true }
         if words.contains(where: { $0.contains(where: \.isNumber) }) { return false }
-        if words.allSatisfy({ $0.count == 1 }) { return true }
+        if words.allSatisfy({ $0.count == 1 || fillers.contains(String($0)) }) { return true }
         guard !awaitingAnswer else { return false }
-        if words.count <= 4 && words.allSatisfy({ fillers.contains(String($0)) ||
+        if words.allSatisfy({ $0.count == 1 || fillers.contains(String($0)) ||
             ["да", "ага", "угу", "ээ", "ах", "ох", "мм", "мгм"].contains($0) }) { return true }
         return isNoiseHearing(text)
     }
@@ -76,7 +76,7 @@ public enum YesNo {
         let letters = text.filter(\.isLetter)
         guard !letters.isEmpty, !letters.contains(where: isCyrillic) else { return false }
         let tokens = RuMorph.tokenize(text).map(\.norm)
-        return !tokens.isEmpty && tokens.count <= 4 && tokens.allSatisfy { noiseWords.contains($0) }
+        return !tokens.isEmpty && tokens.allSatisfy { noiseWords.contains($0) }
     }
     static let noiseWords: Set<String> = [
         "ye", "yeah", "yes", "yep", "no", "nope", "uh", "um", "uhm", "oh", "ah", "hmm", "mm", "mhm", "ok", "okay", "key", "remote",
@@ -145,44 +145,53 @@ public final class ConfirmationBroker: ConfirmationProvider, Sendable {
 
     public var pending: ConfirmationRequest? { state.withLock { $0.current?.request } }
 
+    /// A capture belongs to one question, even if the next card has identical wording.
+    var pendingID: Int? { state.withLock { $0.current?.id } }
+
     // MARK: ConfirmationProvider
 
     public func confirm(_ request: ConfirmationRequest) async -> Bool {
+        await decide(request).approved
+    }
+
+    public func decide(_ request: ConfirmationRequest) async -> ConfirmationDecision {
         await acquire()
         defer { release() }
-        state.withLock { $0.unticked = [] }
+        let id = state.withLock { s in
+            s.unticked = []
+            s.nextID += 1
+            return s.nextID
+        }
         let answer = await withTaskCancellationHandler {
             await withCheckedContinuation { (cont: CheckedContinuation<Answer, Never>) in
-                // Stopped before the question was even put: nothing is shown, nobody waits a minute for an answer to nothing.
-                if Task.isCancelled { cont.resume(returning: .cancelled); return }
-                let (id, shown): (Int, (@Sendable (ConfirmationRequest) -> Void)?) = state.withLock { s in
-                    s.nextID += 1
-                    s.current = Waiter(id: s.nextID, request: request, cont: cont)
-                    return (s.nextID, s.onWaiting)
+                let (registered, shown) = state.withLock { s -> (Bool, (@Sendable (ConfirmationRequest) -> Void)?) in
+                    guard !Task.isCancelled else { return (false, nil) }
+                    s.current = Waiter(id: id, request: request, cont: cont)
+                    return (true, s.onWaiting)
                 }
-                shown?(request)
+                guard registered else { cont.resume(returning: .cancelled); return }
+                if pendingID == id { shown?(request) }
                 Task { [weak self, timeout] in
                     try? await Task.sleep(for: .seconds(timeout))
                     self?.resolve(id: id, .timeout)
                 }
             }
-        } onCancel: { [weak self] in self?.resolveCurrent(.cancelled) }
+        } onCancel: { [weak self] in self?.resolve(id: id, .cancelled) }
         let resolved: (@Sendable (Answer) -> Void)? = state.withLock { s in
             s.lastAnswer = answer
             return s.onResolved
         }
+        let excluded = state.withLock { s in
+            defer { s.unticked = [] }
+            return s.unticked
+        }
         resolved?(answer)
-        return answer == .yes
+        let approved = answer == .yes && !Task.isCancelled
+        return ConfirmationDecision(approved: approved, excluded: approved ? excluded : [])
     }
 
     /// The card reports every change of the ticks; they belong to the question that is open now.
     public func setUnticked(_ items: Set<Int>) { state.withLock { s in if s.current != nil { s.unticked = items } } }
-
-    public func decide(_ request: ConfirmationRequest) async -> ConfirmationDecision {
-        let ok = await confirm(request)
-        let items: Set<Int> = state.withLock { s in let u = s.unticked; s.unticked = []; return u }
-        return ConfirmationDecision(approved: ok, excluded: ok ? items : [])
-    }
 
     // MARK: answers
 
@@ -195,13 +204,19 @@ public final class ConfirmationBroker: ConfirmationProvider, Sendable {
     /// `spoken`: from the microphone. Stray hearing (noise read as «Yeah», «No key») is used up and the card stays:
     /// only a clear «да» / «нет», the buttons or a real new command end the question.
     public func handleSpoken(_ text: String, spoken: Bool = false) -> Bool {
-        guard pending != nil else { return false }
+        guard let id = pendingID else { return false }
+        return handleSpoken(text, spoken: spoken, for: id)
+    }
+
+    /// A mismatched answer is consumed and can neither dismiss a new card nor become a command.
+    func handleSpoken(_ text: String, spoken: Bool, for id: Int) -> Bool {
+        guard pendingID == id else { return true }
         if spoken, YesNo.ignoreVoice(text, awaitingAnswer: true) || YesNo.isStrayHearing(text) { return true }
         switch YesNo.classify(text) {
-        case .yes: resolveCurrent(.yes); return true
-        case .no: resolveCurrent(.no); return true
-        case .unclear: return true          // used up; the card stays and waits for a plain «да» or «нет»
-        case .notAnswer: resolveCurrent(.no); return false
+        case .yes: resolve(id: id, .yes); return true
+        case .no: resolve(id: id, .no); return true
+        case .unclear: return true
+        case .notAnswer: return !resolve(id: id, .no)
         }
     }
 
@@ -218,13 +233,15 @@ public final class ConfirmationBroker: ConfirmationProvider, Sendable {
         return true
     }
 
-    private func resolve(id: Int, _ a: Answer) {
+    @discardableResult
+    private func resolve(id: Int, _ a: Answer) -> Bool {
         let w: Waiter? = state.withLock { s in
             guard let w = s.current, w.id == id else { return nil }
             s.current = nil
             return w
         }
         w?.cont.resume(returning: a)
+        return w != nil
     }
 
     /// One question at a time: the gate is taken before the question is asked and handed to the next in line afterwards.

@@ -58,6 +58,7 @@ public actor SileroVADDetector {
 
     private var vadManager: VadManager?
     private var settings: SileroVADSettings
+    private let score: (@Sendable ([Float]) async throws -> Float)?
 
     // Per-utterance streaming state
     private var sileroState: VadStreamState = .initial()
@@ -66,13 +67,36 @@ public actor SileroVADDetector {
     private var speechStarted: Bool = false
     private var speechStartSample: Int = 0
     private var lastSpeechSample: Int = 0
-    private var sileroSpeechConfirmed: Bool = false
+    private var reportedStart = false
     private var lastSileroProbability: Float = 0
     private var totalVadComputeMs: Double = 0
-    private var vadCalls: Int = 0
+    private var generation = 0
+    private var evidence = SpeechEvidence()
+    private var activityRMS: Float?
+    private var backgroundRMS: Float = 0
+
+    // A reset can interleave with asynchronous inference. Its late result must
+    // never re-arm the next capture, even if the new recording already started.
+    func releaseSamples() {
+        generation &+= 1
+        backgroundRMS = 0
+        pendingSileroSamples = []
+        speechStarted = false
+        reportedStart = false
+        lastSpeechSample = 0
+        evidence.reset()
+        activityRMS = nil
+    }
 
     public init(settings: SileroVADSettings = SileroVADSettings()) {
         self.settings = settings
+        self.score = nil
+    }
+
+    /// Substitute only neural inference. Framing, speech evidence and endpoint logic stay on the live path.
+    init(settings: SileroVADSettings = SileroVADSettings(), score: @escaping @Sendable ([Float]) async throws -> Float) {
+        self.settings = settings
+        self.score = score
     }
 
     public func initialize() async throws -> Double {
@@ -104,8 +128,12 @@ public actor SileroVADDetector {
     }
 
     public func reset() async {
+        releaseSamples()
+        let id = generation
         if let manager = vadManager {
-            sileroState = await manager.makeStreamState()
+            let state = await manager.makeStreamState()
+            guard id == generation else { return }
+            sileroState = state
         } else {
             sileroState = .initial()
         }
@@ -114,21 +142,21 @@ public actor SileroVADDetector {
         speechStarted = false
         speechStartSample = 0
         lastSpeechSample = 0
-        sileroSpeechConfirmed = false
+        reportedStart = false
         lastSileroProbability = 0
         totalVadComputeMs = 0
-        vadCalls = 0
     }
 
     /// Feeds raw 16 kHz mono Float32 samples (typically 512 samples = 32 ms) and returns any VAD transitions.
     public func process(samples: [Float]) async throws -> [VADEvent] {
-        guard let manager = vadManager else {
+        guard vadManager != nil || score != nil else {
             throw NSError(domain: "SkyDrive.VAD", code: 1, userInfo: [NSLocalizedDescriptionKey: "SileroVADDetector not initialized"])
         }
         guard !samples.isEmpty else { return [] }
 
         var events: [VADEvent] = []
-        let step = settings.subFrameSamples
+        let id = generation
+        let step = min(Self.sileroChunkSize, max(1, settings.subFrameSamples))
         var offset = 0
 
         let segConfig = VadSegmentationConfig(
@@ -139,7 +167,7 @@ public actor SileroVADDetector {
         )
 
         while offset < samples.count {
-            let end = min(samples.count, offset + step)
+            let end = min(samples.count, offset + step, offset + Self.sileroChunkSize - pendingSileroSamples.count)
             let frame = Array(samples[offset..<end])
             offset = end
 
@@ -155,35 +183,56 @@ public actor SileroVADDetector {
 
                 let clock = ContinuousClock()
                 let t0 = clock.now
-                let streamRes = try await manager.processStreamingChunk(
-                    chunk,
-                    state: sileroState,
-                    config: segConfig,
-                    returnSeconds: false
-                )
+                let probability: Float
+                if let score {
+                    probability = try await score(chunk)
+                } else if let manager = vadManager {
+                    let result = try await manager.processStreamingChunk(
+                        chunk, state: sileroState, config: segConfig, returnSeconds: false
+                    )
+                    guard generation == id else { throw CancellationError() }
+                    sileroState = result.state
+                    probability = result.probability
+                } else { throw CancellationError() }
+                guard generation == id else { throw CancellationError() }
                 let dt = t0.duration(to: clock.now)
                 let ms = Double(dt.components.seconds) * 1000.0 + Double(dt.components.attoseconds) / 1e15
                 totalVadComputeMs += ms
-                vadCalls += 1
 
-                sileroState = streamRes.state
-                lastSileroProbability = streamRes.probability
+                lastSileroProbability = probability
 
-                if streamRes.probability >= settings.speechProbabilityThreshold {
-                    sileroSpeechConfirmed = true
+                let weak = probability < settings.speechProbabilityThreshold
+                // Ambient mode's raised threshold can miss a quiet word. Allow
+                // the calibrated default only with stronger acoustic evidence.
+                let candidate = probability.isFinite && (!weak || (settings.speechProbabilityThreshold == 0.62 && probability >= 0.45))
+                if !candidate {
+                    evidence.reset()
+                    if !speechStarted {
+                        let rms = Self.computeRMS(chunk)
+                        if rms.isFinite { backgroundRMS += (rms - backgroundRMS) * 0.25 }
+                    }
+                }
+                if candidate, speechStarted || evidence.accepts(chunk, weak: weak) {
+                    // Estimate the tail from the voice level and pre-phrase floor.
+                    // A quieter block must not train the threshold down into hiss.
+                    let level = Self.computeRMS(chunk)
+                    if level > 0, level.isFinite {
+                        let floor = min(backgroundRMS * 1.8, level * 0.7)
+                        activityRMS = min(settings.subFrameSilenceRMS, max(activityRMS ?? 0, floor, level * 0.35))
+                    }
                     if !speechStarted {
                         speechStarted = true
                         speechStartSample = max(0, frameEndSample - Self.sileroChunkSize)
-                        events.append(.speechStarted(sampleIndex: speechStartSample))
+                        lastSpeechSample = speechStartSample
                     }
                     // Find exact last active 32 ms sub-frame inside this 256 ms Silero speech chunk
                     let activeSubEnd = Self.lastActiveSubframeEnd(
                         in: chunk,
                         chunkStartSample: max(0, frameEndSample - Self.sileroChunkSize),
                         subFrameSize: step,
-                        rmsThreshold: settings.subFrameSilenceRMS
+                        rmsThreshold: activityRMS ?? settings.subFrameSilenceRMS
                     )
-                    if activeSubEnd > lastSpeechSample {
+                    if activeSubEnd > lastSpeechSample, activeSubEnd > frameEndSample - Self.sileroChunkSize {
                         lastSpeechSample = activeSubEnd
                     }
                 }
@@ -192,26 +241,34 @@ public actor SileroVADDetector {
             totalProcessedSamples = frameEndSample
 
             // Sub-frame activity tracking between 256 ms Silero chunks once Silero has confirmed speech
-            if speechStarted && frameRMS >= settings.subFrameSilenceRMS {
+            if speechStarted && frameRMS >= (activityRMS ?? settings.subFrameSilenceRMS) {
                 lastSpeechSample = frameEndSample
             }
 
             // Check end-of-utterance silence threshold with 32 ms resolution
-            if speechStarted && sileroSpeechConfirmed {
+            if speechStarted {
                 let speechDurationMs = Double(lastSpeechSample - speechStartSample) / Double(Self.sampleRate) * 1000.0
                 let silenceDurationMs = Double(totalProcessedSamples - lastSpeechSample) / Double(Self.sampleRate) * 1000.0
 
-                if speechDurationMs >= settings.minSpeechDurationMs
-                    && silenceDurationMs >= settings.silenceThresholdMs {
-                    let avgComputeMs = vadCalls > 0 ? totalVadComputeMs : 0
-                    events.append(.speechEnded(
-                        lastSpeechSample: lastSpeechSample,
-                        detectedAtSample: totalProcessedSamples,
-                        vadComputeMs: avgComputeMs
-                    ))
+                // Publish only after the configured minimum. A shorter candidate
+                // must not leave interim, replay or barge-in waiting indefinitely.
+                if !reportedStart, speechDurationMs >= settings.minSpeechDurationMs {
+                    reportedStart = true
+                    events.append(.speechStarted(sampleIndex: speechStartSample))
+                }
+                if silenceDurationMs >= settings.silenceThresholdMs {
+                    if reportedStart {
+                        events.append(.speechEnded(
+                            lastSpeechSample: lastSpeechSample,
+                            detectedAtSample: totalProcessedSamples,
+                            vadComputeMs: totalVadComputeMs
+                        ))
+                    }
                     // Reset speech active flags for next utterance while preserving Silero model instance
                     speechStarted = false
-                    sileroSpeechConfirmed = false
+                    reportedStart = false
+                    evidence.reset()
+                    activityRMS = nil
                 }
             }
         }
@@ -219,12 +276,22 @@ public actor SileroVADDetector {
         return events
     }
 
+    /// A push-to-talk release may fall between inference windows. Pad only
+    /// the detector's last window, never the PCM supplied to the recognizer.
+    func finishHeldSpeech() async throws -> Bool {
+        if reportedStart { return true }
+        guard !pendingSileroSamples.isEmpty else { return false }
+        let padding = Self.sileroChunkSize - pendingSileroSamples.count
+        let events = try await process(samples: Array(repeating: 0, count: padding))
+        return reportedStart || !events.isEmpty
+    }
+
     public func currentProbability() -> Float {
         lastSileroProbability
     }
 
     public func isCurrentlySpeaking() -> Bool {
-        speechStarted
+        reportedStart
     }
 
     private static func computeRMS(_ samples: [Float]) -> Float {

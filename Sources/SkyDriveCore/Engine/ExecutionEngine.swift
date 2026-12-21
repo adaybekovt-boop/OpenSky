@@ -299,6 +299,7 @@ public actor ExecutionEngine {
             asrMs: asrMs,
             interimCount: interimCount
         )
+        if YesNo.ignoreVoice(text, awaitingAnswer: false) { return await finishAborted(session: session) }
         return await routeAndExecute(text: text, session: session, using: router)
     }
 

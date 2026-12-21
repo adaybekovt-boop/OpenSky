@@ -195,6 +195,12 @@ public final class WarmMicrophone: @unchecked Sendable {
     /// Returns toggle latency in milliseconds and emits any pre-roll samples first.
     @discardableResult
     public func startRecording(onChunk: @escaping @Sendable (AudioChunk) -> Void) throws -> Double {
+        try startRecording(includePreRoll: true, onChunk: onChunk)
+    }
+
+    /// Audio captured before an approval card appeared must never answer it.
+    @discardableResult
+    func startRecording(includePreRoll: Bool, onChunk: @escaping @Sendable (AudioChunk) -> Void) throws -> Double {
         if !isWarm {
             _ = try warmUp()
         }
@@ -202,7 +208,7 @@ public final class WarmMicrophone: @unchecked Sendable {
         let t0 = clock.now
 
         lock.lock()
-        let preRoll = preRollBuffer
+        let preRoll = includePreRoll ? preRollBuffer : []
         preRollBuffer.removeAll(keepingCapacity: true)
         self.onChunk = onChunk
         self.isCapturing = true

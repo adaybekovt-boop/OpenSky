@@ -14,7 +14,10 @@ public struct BargeBuffer: Sendable {
 
     /// Adds one chunk with the VAD events it produced. Returns each finished short phrase to read.
     public mutating func feed(_ chunk: [Float], events: [VADEvent]) -> [[Float]] {
-        if !tooLong { samples.append(contentsOf: chunk) }
+        if !tooLong, samples.count + chunk.count > Self.preRollSamples + Self.maxSpeechSamples {
+            tooLong = speaking || !events.isEmpty
+            samples = tooLong ? [] : Array(chunk.suffix(Self.preRollSamples))
+        } else if !tooLong { samples.append(contentsOf: chunk) }
         var ready: [[Float]] = []
         for event in events {
             switch event {
@@ -26,10 +29,6 @@ public struct BargeBuffer: Sendable {
                 speaking = false
                 tooLong = false
             }
-        }
-        if speaking, !tooLong, samples.count > Self.preRollSamples + Self.maxSpeechSamples {
-            tooLong = true
-            samples.removeAll(keepingCapacity: true)
         }
         if !speaking, samples.count > Self.preRollSamples {
             samples.removeFirst(samples.count - Self.preRollSamples)
