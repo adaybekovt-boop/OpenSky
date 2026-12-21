@@ -236,7 +236,7 @@ public final class OverlayController {
         let once = ReachOnce()
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             once.resume = { c.resume() }
-            fly(to: center, ringRect: ring) { [weak self] in
+            fly(to: CursorAim.point(in: ring), ringRect: ring) { [weak self] in
                 if click, let self, let w = self.current {
                     w.cursor.click()
                     if let l = self.local(of: ring, in: w) { w.flashTarget(l) }
@@ -293,7 +293,7 @@ public final class OverlayController {
             guard cursorEnabled, let w = current else { break }
             if let r = rect, ok {
                 // A quiet landing: the step was sent. Whether it worked is for the result to say.
-                fly(to: CGPoint(x: r.midX, y: r.midY), ringRect: r, then: { [weak self] in
+                fly(to: CursorAim.point(in: r), ringRect: r, then: { [weak self] in
                     self?.current?.cursor.ripple(strong: false)
                     self?.current?.hideTarget()
                 })

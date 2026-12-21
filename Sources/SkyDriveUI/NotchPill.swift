@@ -742,7 +742,8 @@ struct PillView: View {
 @MainActor
 enum LogoMark {
     static let image: NSImage = {
-        if let url = Bundle.main.url(forResource: "LogoMark", withExtension: "png"), let img = NSImage(contentsOf: url) { return img }
+        if let url = Bundle.main.url(forResource: "LogoMark", withExtension: "png") ?? AgentCursor.markFile,
+           let img = NSImage(contentsOf: url) { return img }
         return NSApp?.applicationIconImage ?? NSImage(systemSymbolName: "cursorarrow", accessibilityDescription: nil) ?? NSImage()
     }()
 }

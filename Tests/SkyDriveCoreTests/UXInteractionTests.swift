@@ -276,6 +276,19 @@ struct UXResultTests {
     }
 }
 
+@Suite("UX: the mascot")
+struct UXCursorAimTests {
+    @Test("On a control the tip sits low on the right edge, clear of the label; a large area is aimed in the middle")
+    func aim() {
+        let button = CGRect(x: 100, y: 200, width: 160, height: 40)
+        let point = CursorAim.point(in: button)
+        #expect(button.contains(point))
+        #expect(point.x > button.midX + button.width / 4 && point.y > button.midY + button.height / 4)
+        let window = CGRect(x: 0, y: 0, width: 900, height: 600)
+        #expect(CursorAim.point(in: window) == CGPoint(x: 450, y: 300))
+    }
+}
+
 @Suite("UX: the island")
 struct UXIslandTests {
     @Test("Every busy state has Stop and a status; typing stays possible when the microphone is lost")

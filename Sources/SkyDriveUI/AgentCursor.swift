@@ -29,10 +29,13 @@ public final class AgentCursor {
     static let accentSoft = NSColor(srgbRed: 0.25, green: 0.59, blue: 1.0, alpha: 1)
     private var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
+    /// Renderers run outside the app bundle: they point here at Resources/LogoMark.png before the first cursor is made.
+    public static var markFile: URL?
+
     // A single small texture shared by all monitors. The tip is the anchor,
     // so breathing and banking do not displace the destination of a click.
     private static let mascot: CGImage? = {
-        guard let url = Bundle.main.url(forResource: "LogoMark", withExtension: "png"),
+        guard let url = Bundle.main.url(forResource: "LogoMark", withExtension: "png") ?? markFile,
               let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,

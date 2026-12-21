@@ -7,6 +7,7 @@ import SkyDriveUI
 enum CursorBench {
     @MainActor
     static func frames(args: [String]) {
+        UIBench.useRepositoryMark()
         let dir = URL(fileURLWithPath: value("--out", in: args) ?? FileManager.default.currentDirectoryPath + "/docs/cursor", isDirectory: true)
         do {
             let files = try CursorFrames.renderAll(to: dir)
