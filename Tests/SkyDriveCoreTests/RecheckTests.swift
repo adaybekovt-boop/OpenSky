@@ -7,13 +7,14 @@ private final class Hold: @unchecked Sendable {
     private let lock = NSLock()
     private var waiting: CheckedContinuation<Void, Never>?
     private var released = false
-    private(set) var started = false
+    private var _started = false
+    var started: Bool { lock.withLock { _started } }
     private var log: [String] = []
     func add(_ s: String) { lock.withLock { log.append(s) } }
     var all: [String] { lock.withLock { log } }
     func wait() async {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            let go: Bool = lock.withLock { started = true; if released { return true }; waiting = c; return false }
+            let go: Bool = lock.withLock { _started = true; if released { return true }; waiting = c; return false }
             if go { c.resume() }
         }
     }
