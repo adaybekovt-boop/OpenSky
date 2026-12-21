@@ -38,7 +38,7 @@ struct RouterFuzzTests {
     @Test("text can never leave the AppleScript string it is put into")
     func quotingHolds() {
         var rng = FuzzRandom(seed: 10)
-        for _ in 0..<3000 {
+        for _ in 0..<FuzzRounds.count(default: 3000) {
             let s = rng.hostile(maxPieces: 20)
             #expect(unquoteAS(quoteAS(s)) == s, "text: \(s.debugDescription)")
         }
@@ -78,7 +78,8 @@ struct RouterFuzzTests {
         var times: [Double] = []
         var unknown: [String] = []
         // 500 inputs, not thousands: this is CPU-heavy in a debug build and the timing tests next to it stall when it hogs the machine.
-        for i in 0..<500 {
+        // SKYDRIVE_FUZZ_ROUNDS raises it for a long manual run; the thresholds below do not change.
+        for i in 0..<FuzzRounds.count(default: 500) {
             let input = i % 4 == 0 ? rng.hostile(maxPieces: 18) : mutate(rng.pick(seeds))
             let start = ContinuousClock.now
             let plan = router.route(input)
@@ -99,7 +100,7 @@ struct RouterFuzzTests {
     @Test("speech cleanup and tokenizing survive hostile text")
     func speechSurvives() {
         var rng = FuzzRandom(seed: 12)
-        for _ in 0..<2000 {
+        for _ in 0..<FuzzRounds.count(default: 2000) {
             let s = rng.hostile(maxPieces: 20)
             _ = SpeechTextProcessor.resolveSelfCorrection(s)
             _ = SpeechTextProcessor.isLikelyIncomplete(s)

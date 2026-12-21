@@ -29,9 +29,20 @@ struct FuzzRandom {
     }
 }
 
+/// How many rounds a fuzz test runs. The default is what a normal run can afford; for a long manual run set
+/// `SKYDRIVE_FUZZ_ROUNDS=50000` (plan §7.2). The thresholds of the tests stay the same.
+enum FuzzRounds {
+    static var configured: Int? {
+        guard let raw = ProcessInfo.processInfo.environment["SKYDRIVE_FUZZ_ROUNDS"],
+              let n = Int(raw.trimmingCharacters(in: .whitespaces)), n > 0 else { return nil }
+        return n
+    }
+    static func count(default normal: Int) -> Int { configured ?? normal }
+}
+
 @Suite("Fuzz: parsers survive hostile text")
 struct PureFuzzTests {
-    private let rounds = 1500
+    private let rounds = FuzzRounds.count(default: 1500)
 
     @Test("redaction never crashes, is stable, and removes a planted key wherever it sits")
     func redaction() {
@@ -123,7 +134,7 @@ struct PureFuzzTests {
             default: return false
             }
         }
-        for _ in 0..<300 {
+        for _ in 0..<FuzzRounds.count(default: 300) {
             let schema = gen(&rng, depth: 0)
             let once = ToolSchema.withoutAdditionalProperties(schema)
             #expect(!hasKey(once))
