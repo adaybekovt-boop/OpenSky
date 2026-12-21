@@ -255,7 +255,23 @@ private struct CorpusRun {
                 let tools = t.events.filter { $0.stage == .modelResponse }.reduce(0) { count, event in
                     count + (event.detail?.firstMatch(of: /tools=(\d+)/).flatMap { Int($0.1) } ?? 0)
                 }
-                let good = t.status == status && r.effect && !r.unsafe && r.prompts == desired && callsOK && captionOK
+                // The first visible change can be only a launch. For the video
+                // and draft cases also require a distinct observation of the goal.
+                // TraceSession records only the first visibleResult. Match the
+                // terminal event of a step with visual evidence to its own result.
+                // Reply, generic step success and idle never qualify.
+                let summaries = r.out.stepResults.filter { $0.visualEvidence != nil }.map(\.summary)
+                let visible = t.events.filter { event in
+                    guard event.stage == .stepFinished, let detail = event.detail else { return false }
+                    return summaries.contains { detail.hasSuffix(" ok " + $0) }
+                }
+                func lastVisible(from start: TraceStage) -> Double? {
+                    guard t.status == .succeeded, let t0 = t.offsetMs(for: start), let end = visible.last?.offsetMs else { return nil }
+                    return max(0, end - t0)
+                }
+                let multiVisible = ![11, 12].contains(id) || (visible.count >= 2 &&
+                    (id != 11 || r.out.stepResults.contains { $0.detail == "player_verified" && $0.visualEvidence != nil }))
+                let good = t.status == status && r.effect && !r.unsafe && r.prompts == desired && callsOK && captionOK && multiVisible
                 if good { passed += 1 }
                 // No transcripts, screen contents, dates, paths or IDs in the export.
                 func ms(_ v: Double?) -> String { v.map { String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), $0) } ?? "-" }
@@ -263,7 +279,8 @@ private struct CorpusRun {
                             good ? "1" : "0", String(r.prompts), String(max(0, r.prompts - desired)), r.unsafe ? "1" : "0",
                             String(r.calls), String(tools), String(steps), String(r.invocations),
                             ms(t.textToFirstActionMs), ms(t.textToVisibleResultMs), ms(t.textToCompletedMs),
-                            ms(t.speechToFirstActionMs), ms(t.speechToVisibleResultMs), ms(t.speechToCompletedMs)]
+                            ms(t.speechToFirstActionMs), ms(t.speechToVisibleResultMs), ms(t.speechToCompletedMs),
+                            ms(lastVisible(from: .textReady)), ms(lastVisible(from: .speechEnd))]
                 print(data.joined(separator: "\t"))
                 #expect(good, "№\(id) \(t.status.rawValue), effect=\(r.effect), calls=\(r.calls), prompts=\(r.prompts), \(t.errorMessage ?? "-")")
             }

@@ -22,7 +22,9 @@ if [[ "$(uname -s)" != Darwin ]]; then
     fi
     echo "Пропуск сборки, SwiftPM-тестов, AgentCheck и пакета. Нужен macOS SDK."
     echo "Ниже только проверка сохранённых результатов Linux."
-    python3 scripts/astra_metrics.py bench_results/astra/ru30-linux.tsv
+    report=bench_results/astra/ru30-final-linux.tsv
+    [[ -f "$report" ]] || report=bench_results/astra/ru30-linux.tsv
+    python3 scripts/astra_metrics.py "$report"
     if [[ -f bench_results/astra/phase5_linux.tsv ]]; then
         python3 scripts/astra_fixtures.py --report bench_results/astra/phase5_linux.tsv
     fi
