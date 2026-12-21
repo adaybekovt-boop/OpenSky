@@ -71,8 +71,9 @@ public enum ScriptTemplate: Sendable, Equatable {
     }
 }
 
-/// Tier 2: In-process precompiled NSAppleScript execution on MainActor (macOS OSA / AppleEvent
-/// replies require main-thread RunLoop dispatch; background GCD queues can deadlock on Finder replies).
+/// Tier 2: AppleScript. A script that talks to another app runs in its own `osascript` process under watch (see `runIsolated`):
+/// a hung app or «Стоп» ends the process and the main thread is never held. A script that needs no app (set the volume) runs in
+/// this process, precompiled, on the main actor (AppleEvent replies need the main run loop; background queues can deadlock).
 /// Also provides a subprocess `osascript` benchmark helper to measure process spawn overhead.
 // Not Sendable on its own: the cache of compiled `NSAppleScript` objects is touched on the main actor only.
 public final class ScriptHand: @unchecked Sendable {
@@ -80,6 +81,9 @@ public final class ScriptHand: @unchecked Sendable {
     private var compiledCache: [String: NSAppleScript] = [:]
 
     public init() {}
+
+    /// Whether the script names another app (`tell application "Safari"`, `application id "…"`).
+    static func talksToApps(_ source: String) -> Bool { !ScriptTargets.names(in: source).isEmpty }
 
     /// Pre-compiles frequently used templates so runtime execution takes ~2-8 ms.
     @MainActor
@@ -101,6 +105,14 @@ public final class ScriptHand: @unchecked Sendable {
         try Task.checkCancellation()
         let source = ScriptTimeout.guarded(template.source)
         let label = template.label
+
+        // A script that talks to another app never runs on the main thread: it runs in its own process, which can be stopped.
+        if Self.talksToApps(template.source) {
+            onFirstAction?()
+            let output = try await Self.runIsolated(source, probe: { AppResponsiveness.hungApp(for: template.source, timeout: 0.5) })
+            return HandActionResult(tier: .appScript, summary: output.isEmpty ? label : "\(label) → \(output)", visibleConfirmed: true,
+                                    detail: "osascript_isolated")
+        }
 
         return try await MainActor.run {
             let script: NSAppleScript
@@ -146,8 +158,11 @@ public final class ScriptHand: @unchecked Sendable {
             throw HandError.actionFailed("«\(name)» сейчас не отвечает. Попробуйте чуть позже")
         }
         let source = ScriptTimeout.guarded(raw)
-        if case .slow = health {
-            // A sluggish app: the script runs in a process that is ended if the app stops answering (the main thread stays free).
+        var sluggish = false
+        if case .slow = health { sluggish = true }
+        if sluggish || Self.talksToApps(raw) {
+            // Whatever talks to another app runs in a process of its own that is ended if the app stops answering, or on «Стоп»:
+            // the main thread, the button and the island stay free. Only scripts that need no app (the volume) stay in this process.
             onFirstAction?()
             return try await Self.runIsolated(source, probe: { AppResponsiveness.hungApp(for: raw, timeout: 0.5) })
         }

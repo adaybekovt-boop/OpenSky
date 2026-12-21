@@ -6,7 +6,7 @@ import Foundation
 /// Accessibility first (no clipboard touched); apps that hide the selection (Electron, some web views) get a
 /// transient ⌘C / ⌘V, and the user's clipboard comes back whole.
 struct SelectionOps: OperationHandler {
-    let ops = ["sel.read", "sel.replace", "sel.append"]
+    let ops = ["sel.read", "sel.replace", "sel.append", "sel.undo"]
 
     func tier(of op: OpCall) -> HandTier { op.name == "sel.read" ? .accessibility : .keyEvents }
 
@@ -28,22 +28,46 @@ struct SelectionOps: OperationHandler {
         case "sel.replace":
             let text = try OpArgs.string(op, "text")
             ctx.markFirst()
+            // What was selected is read first: «отмени» puts it back (when the field cannot be read there is nothing to put back).
+            let original = Self.axSelectedText()
+            let undo = original.map { SelectionUndo.record(title: "Выделение заменено", inserted: text, original: $0) }
             if Self.axReplaceSelection(with: text) {
-                return HandActionResult(tier: .accessibility, summary: "Выделение заменено: \(text.count) симв.")
+                return HandActionResult(tier: .accessibility, summary: "Выделение заменено: \(text.count) симв.").withUndo(undo)
             }
             // A paste replaces the selection in every app that has one.
-            return try await PasteOps().perform(OpCall("text.paste", ["text": text]), context: ctx)
+            let pasted = try await PasteOps().perform(OpCall("text.paste", ["text": text]), context: ctx)
+            return pasted.undo == nil ? pasted.withUndo(undo) : pasted
         case "sel.append":
             let text = try OpArgs.string(op, "text")
             ctx.markFirst()
             if let sel = Self.axSelectedText(), !sel.isEmpty, Self.axReplaceSelection(with: sel + text) {
                 return HandActionResult(tier: .accessibility, summary: "Добавлено после выделения: \(text.count) симв.")
+                    .withUndo(SelectionUndo.record(title: "Текст добавлен", inserted: sel + text, original: sel))
             }
             // → moves the caret to the end of the selection without deleting it; then the text goes in there.
             try KeyOps.requirePosting()
             PasteOps.press(124, [])
             try await Task.sleep(for: .milliseconds(40))
-            return try await PasteOps().perform(OpCall("text.paste", ["text": text]), context: ctx)
+            let pasted = try await PasteOps().perform(OpCall("text.paste", ["text": text]), context: ctx)
+            return pasted.undo == nil ? pasted.withUndo(SelectionUndo.record(title: "Текст добавлен", inserted: text, original: "")) : pasted
+        case "sel.undo":
+            // The text that was put in is found in the field again (only when it is there once) and the old text takes its place.
+            let inserted = try OpArgs.string(op, "inserted")
+            let original = op.args["original"] ?? ""
+            ctx.markFirst()
+            guard let el = PasteOps.focusedElement(), let value = AXQuick.string(el, kAXValueAttribute as String) else {
+                throw HandError.actionFailed("Не вижу поле с этим текстом. Верните его сами: ⌘Z")
+            }
+            guard let found = SelectionUndo.locate(inserted, in: value) else {
+                throw HandError.actionFailed("Вставленный текст в поле не найден или встречается дважды. Верните его сами: ⌘Z")
+            }
+            var range = CFRange(location: found.location, length: found.length)
+            guard let axRange = AXValueCreate(.cfRange, &range),
+                  AXUIElementSetAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, axRange) == .success,
+                  AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute as CFString, original as CFString) == .success else {
+                throw HandError.actionFailed("Поле не даёт заменить текст. Верните его сами: ⌘Z")
+            }
+            return HandActionResult(tier: .accessibility, summary: "Прежний текст возвращён")
         default:
             throw HandError.unsupported("Неизвестная операция \(op.name)")
         }
