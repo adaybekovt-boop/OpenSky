@@ -71,7 +71,7 @@ public actor SileroVADDetector {
     private var lastSileroProbability: Float = 0
     private var totalVadComputeMs: Double = 0
     private var generation = 0
-    private var evidence = SpeechEvidence()
+    private var evidence: SpeechEvidence
     private var activityRMS: Float?
     private var backgroundRMS: Float = 0
 
@@ -91,11 +91,14 @@ public actor SileroVADDetector {
     public init(settings: SileroVADSettings = SileroVADSettings()) {
         self.settings = settings
         self.score = nil
+        self.evidence = SpeechEvidence()
     }
 
     /// Substitute only neural inference. Framing, speech evidence and endpoint logic stay on the live path.
-    init(settings: SileroVADSettings = SileroVADSettings(), score: @escaping @Sendable ([Float]) async throws -> Float) {
+    init(settings: SileroVADSettings = SileroVADSettings(), cues: SpeechEvidence.Cues = .bundled,
+         score: @escaping @Sendable ([Float]) async throws -> Float) {
         self.settings = settings
+        self.evidence = SpeechEvidence(cues: cues)
         self.score = score
     }
 

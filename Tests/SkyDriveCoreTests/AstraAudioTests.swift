@@ -4,6 +4,11 @@ import Testing
 
 // Synthetic PCM only. These fixtures exercise framing and dispatch, not the accuracy of a neural model.
 enum AstraPCM {
+    static let sounds = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("Resources/Sounds")
+    static let names = ["heard", "done", "call_start", "call_end", "error", "question", "sticker"]
+    static let profiles = SpeechEvidence.Cues(names.map { sounds.appendingPathComponent($0 + ".wav") })
+
     static func silence(_ n: Int) -> [Float] { [Float](repeating: 0, count: n) }
 
     static func noise(_ n: Int, gain: Float) -> [Float] {
@@ -27,8 +32,7 @@ enum AstraPCM {
 
     // The bundled earcons are 48 kHz 16-bit stereo PCM. Read their data chunk without starting audio I/O.
     static func cue(_ name: String) throws -> [Float] {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Resources/Sounds/\(name).wav")
+        let url = sounds.appendingPathComponent("\(name).wav")
         let data = try Data(contentsOf: url)
         let start = try #require(data.range(of: Data("data".utf8))?.upperBound)
         let count = data[start...].withUnsafeBytes { Int(UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self))) }
@@ -45,8 +49,19 @@ enum AstraPCM {
     static func rejected() throws -> [(String, [Float])] {
         let tap = silence(2_900) + noise(98, gain: 0.65) + silence(1_098)
         let bump = (0..<4096).map { i in Float(exp(-Double(i) / 900) * sin(2 * .pi * 43 * Double(i) / 16_000)) }
-        let cues = ["heard", "done", "call_start", "call_end", "error", "question", "sticker"]
+        // Constant, harmonically rich motor noise can have both a strong pitch
+        // and several overtones. Test different phases and a noisy air vent.
+        func motor(_ hz: Double, _ hiss: Float) -> [Float] {
+            var s = noise(12_800, gain: hiss)
+            for i in s.indices {
+                let a = 2 * Double.pi * hz * Double(i) / 16_000
+                s[i] += 0.04 * Float(sin(a) + 0.45 * sin(2 * a) + 0.21 * sin(3 * a))
+            }
+            return s
+        }
+        let cues = names
         return [("silence", silence(8192)), ("tap", tap), ("bump", bump), ("rustle", noise(8192, gain: 0.07))]
+            + [("motor", motor(117, 0)), ("vent", motor(218, 0.004))]
             + (try cues.map { ($0, try cue($0)) })
     }
 
@@ -105,7 +120,7 @@ private final class SpeechRig: Sendable {
             return true
         }
         await rt.engine.setFrontAppResolver { [active] in active.withLock { $0 } }
-        vc = VoiceSessionController(runtime: rt, vad: SileroVADDetector(score: score), bargeInput: interruption.start) { [decodes, text] pcm in
+        vc = VoiceSessionController(runtime: rt, vad: SileroVADDetector(cues: AstraPCM.profiles, score: score), bargeInput: interruption.start) { [decodes, text] pcm in
             decodes.withLock { $0.append(pcm.count) }
             return AstraPCM.hearing(text.withLock { $0 }, count: pcm.count)
         }
@@ -125,11 +140,47 @@ struct AstraAudioTests {
             for offset in [0, 243, 1703] {
                 let pcm = AstraPCM.silence(offset) + samples + AstraPCM.silence(16_384)
                 let outcomes = try await rig.vc.replayAudioStream(samples16k: pcm)
-                #expect(outcomes.isEmpty, "\(name) offset=\(offset)")
+                let count = outcomes.count
+                #expect(count == 0, "\(name) offset=\(offset)")
             }
         }
         #expect(rig.decodes.withLock { $0.isEmpty })
         #expect(rig.requests == startup && rig.effects == 0 && rig.questions.withLock { $0 } == 0)
+    }
+
+    @Test func bundledCuesAtFrameBoundariesAndWithReflections() async throws {
+        let rig = await SpeechRig()
+        #expect((1...1_600).contains(AstraPCM.profiles.count))
+        // A reflection at 14 ms and a quieter one at 36 ms. No output device,
+        // microphone or actual conversation is involved in the replay.
+        for name in AstraPCM.names {
+            let cue = try AstraPCM.cue(name)
+            var reflected = cue + AstraPCM.silence(650)
+            for i in cue.indices {
+                reflected[i + 220] += 0.36 * cue[i]
+                reflected[i + 574] += 0.18 * cue[i]
+            }
+            for sound in [cue, reflected] {
+                for phase in stride(from: 0, to: 512, by: 16) {
+                    let pcm = AstraPCM.silence(phase) + sound + AstraPCM.silence(15_360)
+                    let outcomes = try await rig.vc.replayAudioStream(samples16k: pcm)
+                    let n = outcomes.count
+                    #expect(n == 0, "\(name) phase=\(phase)")
+                }
+            }
+        }
+        #expect(rig.decodes.withLock { $0.isEmpty })
+        #expect(rig.effects == 0 && rig.requests == 0 && rig.questions.withLock { $0 } == 0)
+    }
+
+    @Test func missingOrInvalidCueFilesCannotDisableSpeech() throws {
+        let noCues = SpeechEvidence.Cues([AstraPCM.sounds.appendingPathComponent("absent.wav"),
+                                          AstraPCM.sounds.appendingPathComponent("earshot-spec.json")])
+        #expect(noCues.count == 0)
+        var evidence = SpeechEvidence(cues: noCues)
+        let noise = evidence.accepts(AstraPCM.noise(4096, gain: 0.05), weak: false)
+        let voice = evidence.accepts(AstraPCM.voice(4096), weak: false)
+        #expect(!noise && voice)
     }
 
     @Test func quietShortAndPaused() async throws {
