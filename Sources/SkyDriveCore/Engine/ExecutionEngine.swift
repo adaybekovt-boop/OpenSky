@@ -1285,7 +1285,8 @@ public actor ExecutionEngine {
             let chosen = step.playbackTarget ?? step.searchGoal.flatMap { goal in
                 playbackResults?.goal == goal ? playbackPick(goal.ordinal) : nil
             }
-            guard let item = chosen, let snap = latestWindow(), item.observation == currentObservation() else {
+            guard let item = chosen, item.expiresAt > .now,
+                  let snap = latestWindow(), item.observation == currentObservation() else {
                 throw EngineError.refused("Нужна свежая выдача поиска.")
             }
             var selection = step
@@ -1463,9 +1464,9 @@ public actor ExecutionEngine {
         try checkStop()
         guard currentObservation() == observed else { throw EngineError.refused(ObservedWindow.changed) }
         if let desired = step.playbackTarget {
-            guard !focus, desired.ref == ref, desired.observation == observed,
-                  target.axRole == "AXLink", currentPage()?.videos[ref] == desired.id,
-                  currentPage()?.promoted.contains(ref) == false else { throw EngineError.refused(ObservedWindow.changed) }
+            guard !focus, desired.ref == ref, desired.observation == observed, desired.expiresAt > .now,
+                  target.axRole == "AXLink", let page = currentPage(), page.videos[ref] == desired.id,
+                  page.onPage(target) else { throw EngineError.refused(ObservedWindow.changed) }
             playbackResults = nil
         }
         let effect = ElementEffect(control: target, window: observed, title: snap.windowTitle, page: currentPage())

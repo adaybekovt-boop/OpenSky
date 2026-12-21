@@ -102,6 +102,28 @@ struct AstraVideoRig: Sendable {
         #expect(results.pick(2)?.id == AstraVideoRig.second)
     }
 
+    @Test func queuedCorrectionCannotOutliveItsResults() async throws {
+        let w = AstraWindow()
+        let engine = await w.engine()
+        let url = try #require(URL(string: AstraVideoRig.search))
+        let goal = PlaybackGoal(app: nil, url: url, query: "Mac", ordinal: 1)
+        w.state.withLock { s in
+            s.rows = [astraElement(34, "AXLink", "Обзор")]
+            s.page = BrowserObservation(document: url.absoluteString, videos: [34: AstraVideoRig.first], webContent: [34])
+        }
+        let snap = try w.captureActiveWindow(maxElements: 120)
+        let stamp = await engine.currentObservation()
+        let old = try #require(PlaybackResults(goal: goal, snapshot: snap, page: w.browserObservation(),
+                                             stamp: stamp, observedAt: .now.advanced(by: .seconds(-31))))
+        #expect(old.pick(1) == nil)
+        // A previous pick could still be queued with the very same window and ref.
+        let plan = ExecutionPlan(inputText: "Нет, первый", routeName: "playback.correction",
+                                 confidence: 1, steps: [old.items[0].step()])
+        let out = await engine.execute(plan: plan)
+        #expect(out.trace.status == .failed)
+        #expect(w.state.withLock { $0.clicks.isEmpty })
+    }
+
     @Test func rawToolArgumentsCannotManufacturePlaybackEvidence() async {
         let rig = await AstraVideoRig.make()
         let raw = OpCall("ax.play_result", ["ordinal": "2", "ref": "34", "id": AstraVideoRig.second])
