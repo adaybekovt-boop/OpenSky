@@ -33,7 +33,7 @@ struct ReviewFixTests {
         let mock = MockSnapshotEngine(elements: elements)
         let engine = ExecutionEngine(axHand: AccessibilityHand(snapshotEngine: mock), traceRecorder: TraceRecorder(logFileURL: nil),
                                      registry: OpRegistry(handlers: [RecordingOp(ops: ["text.paste", "keys.type"], log: log)]))
-        await engine.setFrontAppResolver { FrontApp(pid: 1, bundleID: "test.front", name: "Окно") }
+        await engine.useFixtureFront()
         let stub = StubProvider(turns: turns)
         let agent = ModelAgent(provider: stub, engine: engine, catalog: AppCatalog(entries: []),
                                library: CommandLibrary(commands: [], tables: .empty, knownOps: nil), speed: .fast)

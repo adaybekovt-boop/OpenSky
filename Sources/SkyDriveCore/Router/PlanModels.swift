@@ -49,6 +49,8 @@ public struct PlanStep: Sendable, Identifiable, Equatable {
     public let description: String
     // Runtime-only, never serialised or restored from command data or tool arguments.
     var observation: ObservedWindow?
+    /// The prior step must have focused this field in the same window.
+    var needsFocusFrom: String?
     var observesAfterTurn = false
     var searchGoal: PlaybackGoal?
     var playbackTarget: PlaybackTarget?

@@ -105,6 +105,40 @@ func astraRuntime(_ w: AstraWindow, _ provider: any ModelProvider, events: Astra
         #expect(w.state.withLock { $0.clicks.isEmpty } && result.trace.status == .failed && result.reply == nil)
     }
 
+    @Test func onlyTheVerifiedFieldCanReceiveDependentInput() async throws {
+        for named in [false, true] {
+            for change in ["none", "otherField", "window", "afterFocus"] {
+                let w = AstraWindow()
+                w.state.withLock { s in
+                    s.rows = [astraElement(7, "AXTextField", "Текст"), astraElement(8, "AXTextField", "Тема")]
+                    s.onClick = { s, _ in
+                        s.revision = UUID()
+                        if change == "window" { s.window = UUID() }
+                        s.rows = [astraElement(7, "AXTextField", "Текст", change == "otherField" ? [] : ["фокус"]),
+                                  astraElement(8, "AXTextField", "Тема", change == "otherField" ? ["фокус"] : [])]
+                        if change == "afterFocus" {
+                            let first = s.reads + 1
+                            s.onRead = { if $0.reads > first { $0.revision = UUID() } }
+                        }
+                    }
+                }
+                let old = try w.captureActiveWindow(maxElements: 120)
+                let tools = named ? [astraTool("p", "focus_and_paste", #"{"field":"Текст","text":"черновик"}"#)] :
+                    [astraTool("c", "click", #"{"ref":"@7"}"#), astraTool("t", "type_text", #"{"text":"черновик"}"#)]
+                let stub = StubProvider(turns: [.init(events: tools + [
+                    astraTool("r", "reply", #"{"text":"Готово"}"#), astraDone])])
+                let writes = CountingHandler(ops: ["keys.type", "text.paste"])
+                let rt = await astraRuntime(w, stub, registry: OpRegistry(handlers: [writes]))
+                let model = try #require(rt.modelAgent)
+                let out = await model.run(text: "Внеси черновик в поле Текст", snapshot: old.formattedText)
+                #expect(w.state.withLock { $0.clicks } == [7])
+                #expect(writes.count == (change == "none" ? 1 : 0))
+                #expect((out.trace.status == .succeeded) == (change == "none"))
+                if change != "none" { #expect(out.reply == nil) }
+            }
+        }
+    }
+
     @Test func focusStolenWhileTheProviderIsThinking() async throws {
         for tool in [astraTool("t", "type_text", #"{"text":"черновик"}"#),
                      astraTool("p", "paste_text", #"{"text":"черновик"}"#),

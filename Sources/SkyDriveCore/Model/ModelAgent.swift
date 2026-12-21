@@ -732,6 +732,7 @@ public final class ModelAgent: Sendable {
                             failure = EngineError.refused("Окно недоступно для проверки.")
                             break turns
                         }
+                        var focusFrom: String?
                         if mapped.error == nil, !dryRun {
                             if pendingEvidence && mapped.changesScreen(call) {
                                 // Only a different, reversible link on the same unchanged page
@@ -751,7 +752,17 @@ public final class ModelAgent: Sendable {
                             let aimed = mapped.firstEffect.map { ExecutionEngine.aimsAtFront(mapped.steps[$0].action) } == true
                             let stale = (mutated && binding != nil) ||
                                 (binding == nil && (lastSeen != nil || window?.observation != nil))
-                            if (refers && (mutated || binding == nil)) || (aimed && stale) {
+                            // A verified field focus can authorize one dependent insertion.
+                            // It cannot refresh the other refs or authorize submission.
+                            if mutated, binding != nil, mapped.steps.count == 1,
+                               ["type_text", "paste_text"].contains(call.name),
+                               case .op(let op) = mapped.steps[0].action, !InputPolicy.isSubmission(op),
+                               let prior = tracked.last?.mapped.steps.last, let ref = prior.action.elementReference,
+                               let target = lastSeen?.elements.first(where: { $0.ref == ref }),
+                               AXRoleMapper.textInputRoles.contains(target.axRole), target.axRole != "AXSecureTextField" {
+                                focusFrom = prior.id
+                            }
+                            if (refers && (mutated || binding == nil)) || (aimed && stale && focusFrom == nil) {
                                 failure = EngineError.refused(ObservedWindow.changed)
                                 break turns
                             }
@@ -781,6 +792,12 @@ public final class ModelAgent: Sendable {
                             let firstEffect = mapped.firstEffect
                             for (index, item) in mapped.steps.enumerated() {
                                 var st = item
+                                if index == 0 { st.needsFocusFrom = focusFrom }
+                                else if call.name == "focus_and_paste", case .op(let next) = st.action,
+                                        next.name == "text.paste", case .op(let prev) = mapped.steps[index - 1].action,
+                                        prev.name == "ax.click_find", prev["focus"] == "1" {
+                                    st.needsFocusFrom = mapped.steps[index - 1].id
+                                }
                                 if call.name == "run_command" { st.invokedCommandID = call.input.stringArguments["id"] }
                                 if !mutated, ExecutionEngine.aimsAtFront(st.action),
                                    index == firstEffect || st.action.elementReference != nil { st.observation = binding }

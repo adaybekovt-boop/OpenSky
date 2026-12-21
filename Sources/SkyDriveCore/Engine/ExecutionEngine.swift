@@ -122,6 +122,7 @@ public actor ExecutionEngine {
     private var runUndo: [UndoRecord] = []
     /// The run takes back an earlier command: its own steps are not recorded for undo.
     private var runIsUndo = false
+    private var confirmedField: (id: String, stamp: ObservedWindow, input: InputTarget?)?
     private var reviewedClicks: [String: (ref: Int, observation: ObservedWindow)] = [:]
     /// Tests put a fake front app here; nil ⇒ the real one (and none at all while the hands are intercepted).
     private var frontResolver: (@Sendable () -> FrontApp?)?
@@ -150,6 +151,7 @@ public actor ExecutionEngine {
         runUndo = []
         runIsUndo = isUndo
         reviewedClicks = [:]
+        confirmedField = nil
         playbackResults = nil
     }
 
@@ -452,7 +454,10 @@ public actor ExecutionEngine {
         _ session: TraceSession, plan: ExecutionPlan?, status: TraceStatus, summary: String? = nil, error: String? = nil,
         results: [HandActionResult] = [], snapshot: WindowSnapshot? = nil
     ) async -> ExecutionOutcome {
-        if session.id == activeSession?.id { playbackResults = nil }
+        if session.id == activeSession?.id {
+            playbackResults = nil
+            confirmedField = nil
+        }
         let status: TraceStatus = Task.isCancelled ? .cancelled : status
         let trace = session.finish(status: status, summary: status == .cancelled ? nil : summary, error: error)
         await persist(trace)
@@ -892,7 +897,15 @@ public actor ExecutionEngine {
         var step = step
         if step.action.elementReference != nil, step.observation == nil { step.observation = currentObservation() }
         var input: InputTarget?
-        if case .op(let op) = step.action, InputPolicy.bindsFocus(op),
+        if let id = step.needsFocusFrom {
+            guard step.dependsOn.contains(id), let field = confirmedField, field.id == id else {
+                throw EngineError.refused(ObservedWindow.changed)
+            }
+            confirmedField = nil
+            step.observation = field.stamp
+            input = field.input
+        }
+        if input == nil, case .op(let op) = step.action, InputPolicy.bindsFocus(op),
            shieldRefusal(for: step.action) == nil,
            usesLiveDesktop() || !(axHand.snapshotEngine is SwiftAXSnapshotEngine),
            let source = axHand.snapshotEngine as? any InputTargetProviding {
@@ -1367,7 +1380,8 @@ public actor ExecutionEngine {
               observed == ObservedWindow(snap, engine: axHand.snapshotEngine, front: front()) else {
             throw EngineError.refused(ObservedWindow.changed)
         }
-        if focus, !["AXTextArea", "AXTextField", "AXSearchField", "AXComboBox"].contains(target.axRole) {
+        let field = AXRoleMapper.textInputRoles.contains(target.axRole)
+        if focus && !field {
             throw EngineError.refused("Не нашёл однозначного поля ввода.")
         }
         let label = target.title
@@ -1424,7 +1438,9 @@ public actor ExecutionEngine {
             playbackResults = nil
         }
         let effect = ElementEffect(control: target, window: observed, title: snap.windowTitle, page: currentPage())
-        let beforeDocument = step.translation == nil ? nil : currentPage()?.document
+        let native = field ? (axHand.snapshotEngine as? SwiftAXSnapshotEngine) : nil
+        let focusProbe = native?.focusProbe(ref: ref)
+        let beforeDocument = field || step.translation != nil ? currentPage()?.document : nil
         var result = try axHand.act(ref: ref, expected: observed.identity, focus: focus, onFirstAction: ctx.onFirstAction)
         if let translation = step.translation {
             for attempt in 0..<5 {
@@ -1465,7 +1481,7 @@ public actor ExecutionEngine {
         }
         // A model turn will verify the intended goal from its observation. For local
         // navigation check the specific control or a transition in this window here.
-        if step.observesAfterTurn && !focus {
+        if step.observesAfterTurn && !focus && !field {
             result.pendingElement = effect
             return result
         }
@@ -1476,7 +1492,16 @@ public actor ExecutionEngine {
                   let after = try axHand.captureActiveWindow(maxElements: observed.limit).snapshot,
                   after.bundleID == observed.bundle, observed.identity?.window == currentObservation()?.identity?.window
             else { break }
-            if effect.confirmed(in: after, current: currentObservation(), page: currentPage(), focus: focus) {
+            if effect.confirmed(in: after, current: currentObservation(), page: currentPage(), focus: field) {
+                if field {
+                    let input = try native?.inputTarget()
+                    guard let stamp = currentObservation(), after.windowTitle == snap.windowTitle,
+                          currentPage()?.document == beforeDocument, focusProbe?() != false,
+                          after.elements.filter({ $0.states.contains("фокус") }).count == 1 else {
+                        throw EngineError.refused(ObservedWindow.changed)
+                    }
+                    confirmedField = (step.id, stamp, input)
+                }
                 return HandActionResult(tier: result.tier, summary: result.summary, visualEvidence: .targetActive,
                                         detail: result.detail, target: result.target)
             }

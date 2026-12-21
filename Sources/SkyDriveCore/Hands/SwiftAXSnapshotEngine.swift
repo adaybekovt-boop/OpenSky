@@ -21,6 +21,16 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
     func currentIdentity() -> AXWindowIdentity? { lock.withLock { identity } }
     func browserObservation() -> BrowserObservation? { lock.withLock { liveWindow?.page } }
 
+    // A ref, title and role can all be recycled when a page redraws on focus.
+    // Keep the original handle only until we observe the effect of this step.
+    func focusProbe(ref: Int) -> () -> Bool {
+        let expected = lock.withLock { liveElements[ref]?.element }
+        return {
+            guard let expected, let now = PasteOps.focusedElement() else { return false }
+            return CFEqual(expected, now)
+        }
+    }
+
     private func address(_ element: AXUIElement) -> String? {
         let raw = AXQuick.attr(element, "AXURL")
         return (raw as? URL)?.absoluteString ?? raw as? String
