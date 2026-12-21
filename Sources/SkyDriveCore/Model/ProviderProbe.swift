@@ -9,6 +9,13 @@ public struct ProviderProbeResult: Sendable, Equatable {
     /// A sentence for the person: «Подключено · 142 мс», «Ключ не подходит».
     public var message: String
     public var isConnected: Bool { verdict == .ok || verdict == .limited }
+
+    public init(verdict: Verdict, latencyMs: Int, models: [String], message: String) {
+        self.verdict = verdict
+        self.latencyMs = latencyMs
+        self.models = models
+        self.message = message
+    }
 }
 
 /// The «Проверить» button: one light request that says whether the key works, how fast the service answers
