@@ -12,6 +12,7 @@ public final class OpenAICompatibleProvider: ModelProvider, Sendable {
     private let addressProblem: String?
     private let session: URLSession
     private let ownsSession: Bool
+    package let attemptBudget = Guarded<ModelAttemptBudget?>(nil)
 
     private struct State {
         /// This host once refused `tool_choice: "required"`: it is not sent again.
@@ -87,6 +88,8 @@ public final class OpenAICompatibleProvider: ModelProvider, Sendable {
                     for attempt in 0..<2 {
                         try Task.checkCancellation()
                         let req = try self.makeRequest(request, forceAuto: forceAuto)
+                        try self.attemptBudget.withLock { $0 }?.reserve(retry: attempt > 0)
+                        try Task.checkCancellation()
                         let (bytes, response) = try await self.session.bytes(for: req)
                         guard let http = response as? HTTPURLResponse else { throw ModelError.transport("нет HTTP-ответа") }
                         if http.statusCode != 200 {
@@ -140,6 +143,10 @@ public final class OpenAICompatibleProvider: ModelProvider, Sendable {
         req.httpMethod = "GET"
         req.timeoutInterval = 4
         if let key = apiKey, !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "authorization") }
-        _ = try? await session.data(for: req)
+        do {
+            try attemptBudget.withLock { $0 }?.reserve(warmup: true)
+            try Task.checkCancellation()
+            _ = try await session.data(for: req)
+        } catch { return }
     }
 }

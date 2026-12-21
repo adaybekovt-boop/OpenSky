@@ -169,6 +169,7 @@ public final class AnthropicProvider: ModelProvider, Sendable {
     private let addressProblem: String?
     private let session: URLSession
     private let ownsSession: Bool
+    package let attemptBudget = Guarded<ModelAttemptBudget?>(nil)
     /// This model once refused `thinking: disabled`: it is left out of the request from then on.
     private let omitThinking: Guarded<Bool>
 
@@ -218,6 +219,8 @@ public final class AnthropicProvider: ModelProvider, Sendable {
                         try Task.checkCancellation()
                         let omit = self.omitThinking.withLock { $0 }
                         let req = try self.makeRequest(body: AnthropicWire.body(request, model: self.modelID, stream: true, omitThinking: omit), stream: true)
+                        try self.attemptBudget.withLock { $0 }?.reserve(retry: attempt > 0)
+                        try Task.checkCancellation()
                         let (bytes, response) = try await self.session.bytes(for: req)
                         guard let http = response as? HTTPURLResponse else { throw ModelError.transport("нет HTTP-ответа") }
                         if http.statusCode != 200 {
@@ -266,6 +269,10 @@ public final class AnthropicProvider: ModelProvider, Sendable {
         guard addressProblem == nil else { return }
         let r = ModelRequest(system: system, tools: tools, messages: [.user(".")], speed: speed, maxTokens: 0)
         guard let req = try? makeRequest(body: AnthropicWire.body(r, model: modelID, stream: false, warm: true, omitThinking: omitThinking.withLock { $0 }), stream: false) else { return }
-        _ = try? await session.data(for: req)
+        do {
+            try attemptBudget.withLock { $0 }?.reserve(warmup: true)
+            try Task.checkCancellation()
+            _ = try await session.data(for: req)
+        } catch { return }
     }
 }

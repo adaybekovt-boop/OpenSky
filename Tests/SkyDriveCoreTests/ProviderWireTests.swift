@@ -188,6 +188,41 @@ struct ProviderWireReplayTests {
         #expect(s.keyIsOptional && s.providerID == .openAI)
     }
 
+    @Test("a benchmark reserves every HTTP attempt even for a failed retry, warmup or fallback")
+    func boundedTransport() async throws {
+        let denied = ScriptedHTTP.Reply(status: 400, body: #"{"error":{"message":"tool_choice required is not supported for this model"}}"#)
+        let limit = try #require(ModelAttemptBudget(calls: 8, cents: 7, reserveCents: 2))
+        ScriptedHTTP.reset([.init(status: 200, body: "{}"), denied, .init(status: 429, body: "{}"),
+                            .init(status: 200, body: replyStream)])
+        let a = OpenAICompatibleProvider(apiKey: "fixture", model: "m", baseURL: "https://a.invalid/v1",
+                                         providerID: .custom, session: session())
+        let b = AnthropicProvider(apiKey: "fixture", session: session())
+        a.attemptBudget.withLock { $0 = limit }
+        b.attemptBudget.withLock { $0 = limit }
+        await a.warmUp(system: "S", tools: [], speed: .fast)
+        let provider = FallbackProvider(primary: a, secondary: b)
+        let result = try? await ask(provider)
+        await b.warmUp(system: "S", tools: [], speed: .fast)
+        #expect(result == nil)
+        #expect(limit.exhausted && limit.counts.reservedCents == 6)
+        #expect(limit.counts.attempts == 3 && limit.counts.retries == 1 && limit.counts.warmups == 1)
+        #expect(ScriptedHTTP.seen.count == 3)
+    }
+
+    @Test("a shared ceiling is atomic under concurrent streams")
+    func atomicLimit() async throws {
+        #expect(ModelAttemptBudget(calls: 0, cents: 10, reserveCents: 1) == nil)
+        #expect(ModelAttemptBudget(calls: 5, cents: 10, reserveCents: 0) == nil)
+        let limit = try #require(ModelAttemptBudget(calls: 7, cents: 100, reserveCents: 3))
+        let count = await withTaskGroup(of: Bool.self, returning: Int.self) { group in
+            for _ in 0..<64 { group.addTask { (try? limit.reserve()) != nil } }
+            var accepted = 0
+            for await ok in group where ok { accepted += 1 }
+            return accepted
+        }
+        #expect(count == 7 && limit.exhausted && limit.counts.reservedCents == 21)
+    }
+
     @Test("a 400 about thinking is answered by one retry without it, and the next request does not try again")
     func anthropicRetry() async throws {
         let ok = [
