@@ -65,10 +65,10 @@ struct FileOps: OperationHandler {
             return HandActionResult(tier: .urlAndWorkspace, summary: "Открыто: " + url.lastPathComponent)
         case "fs.open_folder":
             let path = OpArgs.expandHome(try OpArgs.string(op, "path"))
-            guard FileManager.default.fileExists(atPath: path) else { throw HandError.actionFailed("Папки нет: \(path)") }
-            ctx.markFirst()
-            let ok = ws.open(URL(fileURLWithPath: path))
-            return HandActionResult(tier: .urlAndWorkspace, summary: ok ? "Открыта папка: \(op.args["display"] ?? path)" : "Не удалось открыть \(path)", visibleConfirmed: ok)
+            let url = URL(fileURLWithPath: path, isDirectory: true)
+            let opened = try await ctx.hands.url.openURL(url, onFirstAction: ctx.onFirstAction)
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Папка: \(op.args["display"] ?? url.lastPathComponent)",
+                                    visibleConfirmed: opened.visibleConfirmed)
 
         case "fs.open_named", "fs.reveal_named":
             let name = try OpArgs.string(op, "name")

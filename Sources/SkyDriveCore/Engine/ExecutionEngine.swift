@@ -1001,11 +1001,39 @@ public actor ExecutionEngine {
                 }
             }
             throw EngineError.refused("Не удалось подтвердить адрес активной страницы. Проверь вкладку.")
+        case .op(let op) where op.name == "fs.open_folder":
+            return try await verifyFolder(try OpArgs.string(op, "path"), result)
+        case .runScript(.finderOpenFolder(let path, _)):
+            return try await verifyFolder(path, result)
         case .op(let op) where op.name == "ax.observe": return result
         default:
             guard result.visibleConfirmed || Self.leftChoiceOpen(result) || result.pendingElement != nil else { throw unverified }
             return result
         }
+    }
+
+    private func verifyFolder(_ path: String, _ result: HandActionResult) async throws -> HandActionResult {
+        let wanted = URL(fileURLWithPath: OpArgs.expandHome(path), isDirectory: true).standardizedFileURL.path
+        let active = front()
+        if let active, active.bundleID == "com.apple.finder", axHand.isTrusted() {
+            for delay in [0, 40, 100, 200] {
+                if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+                try checkStop()
+                guard front() == active else { break }
+                let raw: String?
+                if usesLiveDesktop(), let source = axHand.snapshotEngine as? any ActiveDocumentProviding {
+                    raw = source.activeDocument(pid: active.pid)
+                } else if !(axHand.snapshotEngine is SwiftAXSnapshotEngine) {
+                    raw = currentPage()?.document
+                } else { break }
+                if let raw, let url = URL(string: raw), url.isFileURL, ["", "localhost"].contains(url.host ?? ""),
+                   url.standardizedFileURL.path == wanted, active == front() {
+                    return HandActionResult(tier: result.tier, summary: result.summary, visualEvidence: .targetActive,
+                                            detail: "finder_folder_verified")
+                }
+            }
+        }
+        throw EngineError.refused("Не удалось подтвердить, какая папка открыта в Finder.")
     }
 
     func confirmedEffect(_ observed: ElementEffect, in snapshot: WindowSnapshot) -> Bool {

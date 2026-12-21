@@ -102,3 +102,29 @@ final class AstraDevice: Sendable {
         }
     }
 }
+
+extension AstraNativeTests {
+    @Test func requireTheFrontFinderFolder() async {
+        for scenario in ["correct", "wrongPath", "frontChanged", "noAccess"] {
+            let w = AstraWindow()
+            let calls = Guarded(0)
+            let stub = StubProvider(turns: [])
+            let rt = await astraRuntime(w, stub, registry: OpRegistry(handlers: [FileOps()]))
+            let hand = await rt.engine.urlHand
+            hand.interceptor = { action in
+                guard case .openURL(let url, _) = action else { return true }
+                calls.withLock { $0 += 1 }
+                w.state.withLock { s in
+                    s.permission = scenario != "noAccess"
+                    if scenario != "frontChanged" { s.bundle = "com.apple.finder"; s.app = "Finder" }
+                    s.page = BrowserObservation(document: scenario == "wrongPath" ? "file:///other/Downloads/" : url.absoluteString)
+                }
+                return true
+            }
+            let out = await rt.run(command: "Открой загрузки")
+            #expect(out.trace.status == (scenario == "correct" ? .succeeded : .failed))
+            #expect((out.trace.offsetMs(for: .visibleResult) != nil) == (scenario == "correct"))
+            #expect(stub.requests.isEmpty && calls.withLock { $0 } == 1)
+        }
+    }
+}

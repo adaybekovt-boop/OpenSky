@@ -99,6 +99,13 @@ public final class URLWorkspaceHand: @unchecked Sendable {
     ) async throws -> HandActionResult {
         try Task.checkCancellation()
         if let r = intercepted(.openURL(url, app), summary: "Открыт URL (перехвачено): \(url.absoluteString)", onFirstAction: onFirstAction) { return r }
+        if url.isFileURL, url.hasDirectoryPath {
+            guard let info = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]),
+                  info.isDirectory == true, info.isPackage == false else {
+                throw HandError.actionFailed("Не удалось проверить папку.")
+            }
+            try Task.checkCancellation()
+        }
 
         let config = NSWorkspace.OpenConfiguration()
         config.activates = activates

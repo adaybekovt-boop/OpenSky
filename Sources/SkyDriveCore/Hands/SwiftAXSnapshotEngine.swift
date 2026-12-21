@@ -691,7 +691,7 @@ extension SwiftAXSnapshotEngine: ActiveDocumentProviding {
               let window = AXQuick.element(AXQuick.attr(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute as String))
         else { return nil }
         let doc = copyStringAttribute(window, kAXDocumentAttribute)
-        if let doc, TabDestination.allowed(doc) { return doc }
+        if let doc, TabDestination.allowed(doc) || URL(string: doc)?.isFileURL == true { return doc }
         // Chromium may expose the address only on the top-level web area.
         var queue = [window]
         var i = 0
