@@ -88,7 +88,7 @@ public final class OpenAICompatibleProvider: ModelProvider, @unchecked Sendable 
                             }
                             throw ModelError.http(status: http.statusCode, message: Secrets.redact(AnthropicProvider.errorText(body), secrets: [key ?? ""]))
                         }
-                        let decoder = OpenAIStreamDecoder(stripsReasoningTags: self.capabilities.stripsReasoningTags)
+                        let decoder = OpenAIStreamDecoder(stripsReasoningTags: self.capabilities.stripsReasoningTags, streamsReply: true)
                         for try await line in bytes.lines {
                             try Task.checkCancellation()
                             guard line.hasPrefix("data:") else { continue }

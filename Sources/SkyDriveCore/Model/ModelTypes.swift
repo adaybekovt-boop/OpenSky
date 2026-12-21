@@ -150,6 +150,8 @@ public enum ModelEvent: Sendable, Equatable {
     /// One finished tool call: it is emitted the moment its block closes, not when the whole answer ends.
     case toolCall(ToolCall)
     case opaque(JSONValue)
+    /// The next piece of the text the model is writing into `reply`, before that call is finished (the card shows it at once).
+    case replyDelta(String)
     case finished(ModelStop, ModelUsage)
 }
 

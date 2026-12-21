@@ -463,3 +463,69 @@ struct ConfirmationLabelsTests {
         #expect(ConfirmationLabels.primary(action: "Что-то странное", selected: 1, total: 3) == "Подтвердить: 1 из 3")
     }
 }
+
+@Suite("Answer shown while it is written")
+struct PartialAnswerTests {
+    @Test("a string of a half-written object is read as far as it has come")
+    func partial() {
+        #expect(PartialJSON.stringValue(forKey: "text", in: #"{"text":"Привет, как"#) == "Привет, как")
+        #expect(PartialJSON.stringValue(forKey: "text", in: #"{"text":"Привет, как дела?"}"#) == "Привет, как дела?")
+        #expect(PartialJSON.stringValue(forKey: "text", in: #"{"text":""#) == "")
+        #expect(PartialJSON.stringValue(forKey: "text", in: #"{"tex"#) == nil)
+        #expect(PartialJSON.stringValue(forKey: "text", in: #"{"text"#) == nil)
+        #expect(PartialJSON.stringValue(forKey: "text", in: "") == nil)
+        #expect(PartialJSON.stringValue(forKey: "text", in: #"{"artifact":"длинный \"текст\", {не ключ}","text":"ответ"#) == "ответ")
+        #expect(PartialJSON.stringValue(forKey: "text", in: #"{"n":12,"o":{"text":"вложенный"},"text":"верхний"}"#) == "верхний")
+        #expect(PartialJSON.stringValue(forKey: "text", in: #"{"n":[1,2,{"x":"}"}],"text":"после"#) == "после")
+        #expect(PartialJSON.stringValue(forKey: "text", in: #"{"other":"x"}"#) == nil)
+    }
+
+    @Test("escapes: quotes, line breaks, unicode; one cut in half waits for the rest")
+    func escapes() {
+        #expect(PartialJSON.stringValue(forKey: "text", in: #"{"text":"a\"b\\c\nd\t\/e"#) == "a\"b\\c\nd\t/e")
+        #expect(PartialJSON.stringValue(forKey: "text", in: #"{"text":"\u041f\u0440\u0438"#) == "При")
+        #expect(PartialJSON.stringValue(forKey: "text", in: #"{"text":"ab\u04"#) == "ab")
+        #expect(PartialJSON.stringValue(forKey: "text", in: #"{"text":"ab\"#) == "ab")
+        #expect(PartialJSON.stringValue(forKey: "text", in: #"{"text":"x\ud83d"#) == "x")                    // half of a pair waits
+        #expect(PartialJSON.stringValue(forKey: "text", in: #"{"text":"x\ud83d\ude00y"#) == "x😀y")
+    }
+
+    @Test("any cut of a real argument list gives a prefix of the final text, growing and never shrinking")
+    func everyCut() {
+        let whole = #"{"text":"Привет! Я открыл «Заметки» и написал \"план\"\nна день 😀","artifact":"x"}"#
+        let final = "Привет! Я открыл «Заметки» и написал \"план\"\nна день 😀"
+        var previous = ""
+        var index = whole.startIndex
+        while index < whole.endIndex {
+            index = whole.index(after: index)
+            let text = PartialJSON.stringValue(forKey: "text", in: String(whole[..<index])) ?? ""
+            #expect(final.hasPrefix(text), "cut: \(whole[..<index])")
+            #expect(text.unicodeScalars.count >= previous.unicodeScalars.count)
+            previous = text
+        }
+        #expect(previous == final)
+    }
+
+    @Test("the decoder passes the text on piece by piece, and the finished call still arrives whole")
+    func decoderStreams() throws {
+        let d = OpenAIStreamDecoder(streamsReply: true)
+        let pieces = [#"{\"te"#, #"xt\":\"При"#, #"вет, "#, #"мир\"}"#]
+        var deltas = ""
+        var calls: [ToolCall] = []
+        for (n, piece) in pieces.enumerated() {
+            let head = n == 0 ? #""id":"c1","function":{"name":"reply","arguments":"# : #""function":{"arguments":"#
+            let payload = #"{"choices":[{"delta":{"tool_calls":[{"index":0,"# + head + "\"" + piece + #""}}]}}]}"#
+            for e in try d.feed(payload) {
+                if case .replyDelta(let t) = e { deltas += t }
+                if case .toolCall(let c) = e { calls.append(c) }
+            }
+        }
+        for e in try d.feed(#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#) { if case .toolCall(let c) = e { calls.append(c) } }
+        #expect(deltas == "Привет, мир")
+        #expect(calls.count == 1 && calls[0].input.object?["text"]?.string == "Привет, мир")
+        // without the switch, no pieces: the recorded-stream tests keep their exact event lists
+        let quiet = OpenAIStreamDecoder()
+        let first = try quiet.feed(#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"reply","arguments":"{\"text\":\"x"}}]}}]}"#)
+        #expect(first.isEmpty)
+    }
+}

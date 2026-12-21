@@ -427,6 +427,7 @@ public final class ModelAgent: @unchecked Sendable {
             var stop: ModelStop = .other
             var usage = ModelUsage()
             var spoken = ""
+            var replyShown = ""
             // No first byte after 3.5 s: the island says the connection is slow, and clears it on the first event.
             let slowWatch = Task { [events] in
                 try await Task.sleep(for: .seconds(3.5))
@@ -443,8 +444,10 @@ public final class ModelAgent: @unchecked Sendable {
                     }
                     switch ev {
                     case .textDelta(let t): spoken += t
+                    case .replyDelta(let t): replyShown += t; events?.emit(.replyStreaming(replyShown))
                     case .opaque(let v): assistant.append(.opaque(v))
                     case .toolCall(let call):
+                        if call.name == "reply" { replyShown = "" }
                         assistant.append(.toolUse(call))
                         var mapped = mapper.map(call)
                         if mapped.error == nil {

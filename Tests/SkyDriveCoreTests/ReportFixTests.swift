@@ -204,6 +204,36 @@ struct ReportFixTests {
     }
 }
 
+
+@Suite("Reply streamed from Anthropic")
+struct AnthropicReplyStreamTests {
+    @Test("the text of reply grows while its block is open, and the finished call is whole")
+    func growing() throws {
+        let d = AnthropicStreamDecoder(streamsReply: true)
+        var shown = ""
+        var calls: [ToolCall] = []
+        let lines = [
+            #"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"reply","input":{}}}"#,
+            #"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"text\":\"При"}}"#,
+            #"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"вет, "}}"#,
+            #"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"мир\"}"}}"#,
+            #"{"type":"content_block_stop","index":0}"#,
+        ]
+        for line in lines {
+            for e in try d.feed(line) {
+                if case .replyDelta(let t) = e { shown += t }
+                if case .toolCall(let c) = e { calls.append(c) }
+            }
+        }
+        #expect(shown == "Привет, мир")
+        #expect(calls.count == 1 && calls[0].input.object?["text"]?.string == "Привет, мир")
+        // other tools never stream, and without the switch nothing does
+        let quiet = AnthropicStreamDecoder()
+        _ = try quiet.feed(lines[0])
+        #expect(try quiet.feed(lines[1]).isEmpty)
+    }
+}
+
 private actor TickBrowser: ChromiumBackend {
     nonisolated let name = "fixture"
     private var tabs: [TabInfo]

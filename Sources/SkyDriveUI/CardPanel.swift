@@ -37,6 +37,7 @@ final class CardPanel {
     private var permissionTitle = ""
     private var presentationID = 0
     private var undoShownAt = Date.distantPast
+    private var lastStreamed = Date.distantPast
     private(set) var isShowingQuestion = false
 
     private final class CardWindow: NSPanel {
@@ -83,6 +84,13 @@ final class CardPanel {
     /// The command can no longer be taken back (the card stays if it is something else).
     func dismissUndo() {
         if kind == .undo, panel?.isVisible == true { dismiss() }
+    }
+
+    /// The answer being written: the note grows in place, at most ten times a second. The whole reply replaces it right after.
+    func showStreaming(_ text: String) {
+        guard !text.isEmpty, Date().timeIntervalSince(lastStreamed) >= 0.1 else { return }
+        lastStreamed = Date()
+        showNote([text], seconds: 30)
     }
 
     func showNote(_ lines: [String], seconds: TimeInterval) {

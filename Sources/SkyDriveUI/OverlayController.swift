@@ -236,6 +236,8 @@ public final class OverlayController {
             card.showQuestion(request)
         case .planPreview(let lines):
             card.showNote(lines, seconds: 7)
+        case .replyStreaming(let text):
+            card.showStreaming(text)
         case .reply(let text):
             card.showNote([text], seconds: max(3.5, min(9, Double(text.count) / 18)))
         case .permissionNeeded(let title, let reason):

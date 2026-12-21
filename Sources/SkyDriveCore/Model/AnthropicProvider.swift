@@ -66,8 +66,12 @@ final class AnthropicStreamDecoder {
         var thinking = ""
         var signature = ""
         var data = ""
+        var replySent = 0
     }
     private var blocks: [Int: Block] = [:]
+    private let streamsReply: Bool
+
+    init(streamsReply: Bool = false) { self.streamsReply = streamsReply }
     private var usage = ModelUsage()
     private var stop: ModelStop = .other
     private(set) var finished = false
@@ -91,7 +95,12 @@ final class AnthropicStreamDecoder {
             var out: [ModelEvent] = []
             switch d["type"]?.string {
             case "text_delta": if let t = d["text"]?.string, !t.isEmpty { out.append(.textDelta(t)) }
-            case "input_json_delta": b.json += d["partial_json"]?.string ?? ""
+            case "input_json_delta":
+                b.json += d["partial_json"]?.string ?? ""
+                if streamsReply, b.name == "reply", let text = PartialJSON.stringValue(forKey: "text", in: b.json) {
+                    let (part, total) = PartialJSON.newPart(of: text, afterScalars: b.replySent)
+                    if !part.isEmpty { out.append(.replyDelta(part)); b.replySent = total }
+                }
             case "thinking_delta": b.thinking += d["thinking"]?.string ?? ""
             case "signature_delta": b.signature += d["signature"]?.string ?? ""
             default: break
@@ -197,7 +206,7 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
                         for try await line in bytes.lines { body += line; if body.count > 600 { break } }
                         throw ModelError.http(status: http.statusCode, message: Secrets.redact(Self.errorText(body), secrets: [key]))
                     }
-                    let decoder = AnthropicStreamDecoder()
+                    let decoder = AnthropicStreamDecoder(streamsReply: true)
                     for try await line in bytes.lines {
                         try Task.checkCancellation()
                         guard line.hasPrefix("data:") else { continue }

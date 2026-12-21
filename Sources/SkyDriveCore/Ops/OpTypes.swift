@@ -140,6 +140,8 @@ public enum AgentEvent: Sendable, Equatable {
     case caption(String)
     case confirmation(ConfirmationRequest)
     case reply(String)
+    /// The answer as far as the model has written it (the card shows it growing; `reply` follows with the whole text).
+    case replyStreaming(String)
     case planPreview([String])
     case stopped
     /// The overlay steps aside (true) and comes back (false): a screenshot must not contain the agent's own cursor.

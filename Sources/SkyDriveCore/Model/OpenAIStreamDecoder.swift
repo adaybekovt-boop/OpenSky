@@ -9,11 +9,17 @@ final class OpenAIStreamDecoder {
     private var usage = ModelUsage()
     private var think = ThinkTagFilter()
     private let stripsThinking: Bool
+    /// Pass the text of `reply` on while it is being written (the providers do; the recorded-stream tests do not need it).
+    private let streamsReply: Bool
+    private var replySent: [Int: Int] = [:]
     private(set) var finished = false
     /// A host that sends no call id gets one from here: unique across the turns of one task, so two calls never share a result.
     private let idPrefix = String(UUID().uuidString.prefix(8))
 
-    init(stripsReasoningTags: Bool = false) { stripsThinking = stripsReasoningTags }
+    init(stripsReasoningTags: Bool = false, streamsReply: Bool = false) {
+        stripsThinking = stripsReasoningTags
+        self.streamsReply = streamsReply
+    }
 
     func feed(_ payload: String) throws -> [ModelEvent] {
         if payload == "[DONE]" {
@@ -48,6 +54,10 @@ final class OpenAIStreamDecoder {
                         p.args += f["arguments"]?.string ?? ""
                     }
                     calls[idx] = p
+                    if streamsReply, p.name == "reply", let text = PartialJSON.stringValue(forKey: "text", in: p.args) {
+                        let (part, total) = PartialJSON.newPart(of: text, afterScalars: replySent[idx] ?? 0)
+                        if !part.isEmpty { out.append(.replyDelta(part)); replySent[idx] = total }
+                    }
                 }
             }
         }
