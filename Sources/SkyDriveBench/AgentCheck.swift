@@ -89,10 +89,16 @@ enum AgentCheck {
             let rt = SkyDriveRuntime(catalog: catalog, store: nil, traceRecorder: TraceRecorder(logFileURL: nil),
                                      library: library, registry: OpRegistry(handlers: [hands]), routineStore: store)
             rt.router.policy.simpleOnly = true
+            // A launch changes the fixture's active application. The verifier
+            // must see this state, including when the host screen is locked.
+            let active = Guarded<FrontApp?>(nil)
+            await rt.engine.setFrontAppResolver { active.withLock { $0 } }
             let hand = await rt.engine.urlHand
             hand.interceptor = { event in
-                if case .openApp(let app) = event { hands.log.withLock { $0.append(app.englishName) } }
-                else { hands.log.withLock { $0.append("unexpected") } }
+                if case .openApp(let app) = event {
+                    active.withLock { $0 = FrontApp(pid: .max, bundleID: app.bundleID, name: app.displayName) }
+                    hands.log.withLock { $0.append(app.englishName) }
+                } else { hands.log.withLock { $0.append("unexpected") } }
                 return true
             }
             await rt.engine.configure(confirmation: .some(hands))
@@ -132,6 +138,9 @@ enum AgentCheck {
                     latencies.append(result.vadPauseMs + result.asrDurationMs)
                     text = result.finalTranscript
                 } else { text = example }
+                // Each check starts outside the requested app, so even a
+                // repeated command must exercise its launch, not a no-op.
+                active.withLock { $0 = FrontApp(pid: .max, bundleID: "fixture.Desktop", name: "Desktop") }
                 hands.log.withLock { $0.removeAll() }
                 let result = await rt.run(command: text)
                 let actual = hands.log.withLock { $0 }
