@@ -151,7 +151,11 @@ public actor ExecutionEngine {
         runUndo = []
         runIsUndo = isUndo
         runApprovedSteps = []
+        runAnchor = front()
     }
+
+    /// The app this command was given over; a step of the command's own that brings another one forward moves it.
+    private var runAnchor: FrontApp?
 
     public private(set) var catalog: AppCatalog
     public private(set) var tables: LibraryTables
@@ -792,17 +796,35 @@ public actor ExecutionEngine {
         )
     }
 
-    /// The real user touched the mouse or keyboard: wait until they have been quiet for a moment (or stop).
-    private func pauseWhileUserActive(session: TraceSession) async throws {
-        guard let gate = activityGate, gate.isActive else { return }
-        session.mark(.userPause)
-        events?.emit(.caption("Пауза"))
-        while gate.isActive {
+    /// The real user touched the mouse or keyboard: a step that needs their hands or the front window waits until they
+    /// have been quiet for a moment (or stop). Everything else goes on at once.
+    private func pauseWhileUserActive(before step: PlanStep, session: TraceSession) async throws {
+        guard !Self.worksInBackground(step.action) else { return }
+        if let gate = activityGate, gate.isActive {
+            session.mark(.userPause)
+            events?.emit(.caption("Жду, пока освободятся руки"))
+            while gate.isActive {
+                try checkStop()
+                try await Task.sleep(for: .milliseconds(50))
+            }
             try checkStop()
-            try await Task.sleep(for: .milliseconds(50))
+            session.mark(.userResume)
         }
-        try checkStop()
-        session.mark(.userResume)
+    }
+
+    /// Asks before a front-aimed step when the app in front is not the one the command was given over.
+    private func confirmSameApp(before step: PlanStep, session: TraceSession) async throws {
+        // Keys never land in an app the command was not given over: the person may have moved on while it was thought about.
+        // A risky step asks by itself, with its «да» already bound to the window in front.
+        guard Self.aimsAtFront(step.action), riskPolicy.classify(step.action) != .requiresConfirmation else { return }
+        // Again if they moved on while the card was open: a «да» is for the app named on it.
+        while let anchor = runAnchor, let now = front(), now.pid != anchor.pid {
+            let request = ConfirmationRequest(action: step.description, recipient: now.name, detail: "Команда была дана в «\(anchor.name)»")
+            guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
+            guard await askDecision(request, session: session, explicit: true).approved else { throw EngineError.declined(request.oneLine) }
+            try checkStop()
+            runAnchor = now
+        }
     }
 
     /// Where the cursor should fly for this step, when it is known before the step runs.
@@ -823,13 +845,14 @@ public actor ExecutionEngine {
 
     private func runStep(_ step: PlanStep, index: Int, total: Int, session: TraceSession) async throws -> HandActionResult {
         try checkStop()
-        try await pauseWhileUserActive(session: session)
+        try await pauseWhileUserActive(before: step, session: session)
         // Sensitive Window Shield: a password manager or a system password sheet in front is never read or typed into.
         if let why = shieldRefusal(for: step.action) {
             session.mark(.stepFinished, detail: "\(index + 1)/\(total) shielded")
             await logStep(step, session: session, result: "shielded", summary: why, ms: 0)
             throw EngineError.refused(why)
         }
+        try await confirmSameApp(before: step, session: session)
         // Untrusted Context Firewall: after reading third-party text, anything that carries data out asks first,
         // with the exact place and text on the card. The «да» covers this one step.
         if runTaint.isTainted, let egress = UntrustedContextFirewall.egress(step.action, composed: runTaint.composedText) {
@@ -874,6 +897,7 @@ public actor ExecutionEngine {
         }
         do {
             let result = try await perform(step, session: session)
+            if Self.bringsForward(step.action) { runAnchor = front() }
             runTaint.observe(step.action)
             if let u = result.undo, !runIsUndo, !runOptions.dryRun { runUndo.append(u) }
             // More steps follow a page that is still loading: the next one would act on a blank tab.
@@ -1050,10 +1074,11 @@ public actor ExecutionEngine {
             var results: [HandActionResult] = []
             for (i, st) in prev.steps.enumerated() {
                 try checkStop()
-                try await pauseWhileUserActive(session: session)
+                try await pauseWhileUserActive(before: st, session: session)
                 let risk = riskPolicy.classify(st.action)
                 if risk == .forbidden { throw EngineError.forbidden(st.description) }
                 if let why = shieldRefusal(for: st.action) { throw EngineError.refused(why) }
+                try await confirmSameApp(before: st, session: session)
                 if risk == .requiresConfirmation, prev.declaredRisk != .requiresConfirmation {
                     let request = ConfirmationRequest(action: st.description)
                     let scope = ConsentScope(consentTokens(for: st, index: i, in: prev.steps))
@@ -1063,6 +1088,7 @@ public actor ExecutionEngine {
                     runConsent.formUnion(scope)
                 }
                 let r = try await perform(st, session: session)
+                if Self.bringsForward(st.action) { runAnchor = front() }
                 if let u = r.undo, !runIsUndo, !runOptions.dryRun { runUndo.append(u) }
                 results.append(r)
             }
@@ -1261,6 +1287,39 @@ public actor ExecutionEngine {
             if c.name == "menu.click" || c.name == "win.action" || c.name == "win.close_all" { return (c.args["app"] ?? "front") == "front" }
             return ["keys.press", "keys.type", "keys.click_at", "text.paste", "ax.click_ref", "ax.click_name", "ax.click_find",
                     "sel.replace", "sel.append"].contains(c.name)
+        default: return false
+        }
+    }
+
+    /// Steps that neither press, type, open nor bring anything forward. Everything not listed waits for a quiet moment.
+    static let backgroundOps: Set<String> = [
+        "reply", "say", "agent.repeat", "agent.help", "agent.mode", "ui.sticker", "ui.stickers_clear",
+        "vol.set", "vol.change", "vol.mute", "vol.get", "bright.set", "bright.change", "bright.get",
+        "appearance.set", "appearance.get", "dnd.set", "wifi.set", "wifi.status", "caffeinate.set", "display.count",
+        "media.now_playing", "agent.stop",
+        "timer.start", "timer.adjust", "timer.cancel", "timer.status", "reminders.add",
+        "calc.eval", "convert.unit", "random.roll", "time.in_city", "info.get",
+        "weather.get", "schedule.read", "profile.set", "profile.get", "sys.diagnose", "sys.notifications",
+        "app.list_running", "app.frontmost", "br.tabs.list", "br.tab.info", "fs.startup_disk",
+    ]
+    static func worksInBackground(_ action: StepAction) -> Bool {
+        // What asks for a «да» waits too: its card must not come up over a game.
+        guard case .op(let c) = action else { return false }
+        return backgroundOps.contains(c.name) && RiskTable.classify(c) != .requiresConfirmation
+    }
+
+    /// Own steps after which another app is rightly in front: only after them the command belongs to the new window.
+    /// Anything else (a copy, a read, typed text) leaves it where it was given.
+    static func bringsForward(_ action: StepAction) -> Bool {
+        switch action {
+        case .openApp, .openURL, .hideApp: return true
+        case .op(let c):
+            return ["app.open", "app.activate", "app.previous", "app.reveal", "app.quit", "app.force_quit",
+                    "app.hide", "app.hide_all_windows", "url.open", "clip.open_url", "media.search",
+                    "notes.new", "calendar.new_event", "mail.compose", "msg.compose",
+                    "br.tab.goto", "br.tab.new", "br.tab.restore", "br.tabs.reopen", "br.window",
+                    "fs.open_folder", "fs.open_named", "fs.open_result", "fs.reveal_named", "fs.finder_new_window", "fs.latest",
+                    "fs.new_folder", "fs.new_file"].contains(c.name)
         default: return false
         }
     }
