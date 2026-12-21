@@ -3,34 +3,37 @@ import Foundation
 /// App names as the ear hears them. Parakeet writes «прийв» for Brave and «джемини» for Gemini: the letters differ,
 /// the consonants do not. Used only where an app is expected (AppCatalog.bestMatch), never on dictated text,
 /// and only after the ordinary fuzzy match found nothing.
-public final class EntityDictionary: @unchecked Sendable {
+public final class EntityDictionary: Sendable {
     public static let shared = EntityDictionary()
 
     static let learnedKey = "skydrive.entities.learned"
     static let phoneticScore = 0.82
     static let learnedScore = 0.95
 
-    private let defaults: UserDefaults
-    private let lock = NSLock()
-    private var learned: [String: String]
-    private var pending: (heard: String, at: Date)?
+    private struct State {
+        var learned: [String: String]
+        var pending: (heard: String, at: Date)?
+    }
+    /// `UserDefaults` is not marked `Sendable` on every SDK, so it is kept behind the same lock type as the rest.
+    private let defaults: Guarded<UserDefaults>
+    private let state: Guarded<State>
 
     public init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        self.learned = defaults.dictionary(forKey: Self.learnedKey) as? [String: String] ?? [:]
+        self.defaults = Guarded(defaults)
+        self.state = Guarded(State(learned: defaults.dictionary(forKey: Self.learnedKey) as? [String: String] ?? [:], pending: nil))
     }
 
     /// A correction the user taught by repeating: «открой прийвер» failed, «открой Brave» right after worked.
     public func learnedBundleID(for query: String) -> String? {
         let k = FuzzyMatcher.normalize(query)
-        return lock.withLock { learned[k] }
+        return state.withLock { $0.learned[k] }
     }
 
-    public var learnedCount: Int { lock.withLock { learned.count } }
+    public var learnedCount: Int { state.withLock { $0.learned.count } }
 
     public func forgetAll() {
-        lock.withLock { learned.removeAll() }
-        defaults.removeObject(forKey: Self.learnedKey)
+        state.withLock { $0.learned.removeAll() }
+        defaults.withLock { $0.removeObject(forKey: Self.learnedKey) }
     }
 
     /// «первую», «новой», «следующий»: ordinary Russian words with a case ending are words, not a misheard brand.
@@ -121,22 +124,22 @@ public final class EntityDictionary: @unchecked Sendable {
         }()
         let heard = Self.appPhrase(outcome.trace.inputText)
         if outcome.trace.status == .succeeded, let app = opened {
-            let previous: String? = lock.withLock {
-                defer { pending = nil }
-                guard let p = pending, now.timeIntervalSince(p.at) < 60 else { return nil }
+            let previous: String? = state.withLock { s in
+                defer { s.pending = nil }
+                guard let p = s.pending, now.timeIntervalSince(p.at) < 60 else { return nil }
                 return p.heard
             }
             guard let previous, previous != heard, catalog.bestMatch(for: previous, threshold: 0.72) == nil else { return }
             let aliases = [app.englishName, app.localizedName] + app.aliases
             let k = Self.key(previous)
             guard k.count >= 3, aliases.contains(where: { Self.near(Self.key($0), k) }) else { return }
-            let snapshot: [String: String] = lock.withLock { learned[previous] = app.bundleID; return learned }
-            defaults.set(snapshot, forKey: Self.learnedKey)
+            let snapshot: [String: String] = state.withLock { s in s.learned[previous] = app.bundleID; return s.learned }
+            defaults.withLock { $0.set(snapshot, forKey: Self.learnedKey) }
             return
         }
         // An «открой X» that opened nothing: remember what was heard for the next turn.
         if let heard, opened == nil || outcome.trace.status != .succeeded {
-            lock.withLock { pending = (heard, now) }
+            state.withLock { $0.pending = (heard, now) }
         }
     }
 }

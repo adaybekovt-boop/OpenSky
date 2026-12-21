@@ -24,9 +24,8 @@ public struct DoubleTapDetector: Sendable {
 
 /// Remembers when the real user last touched the mouse or the keyboard. The engine does not start a new step
 /// until the user has been quiet for `quiet` seconds. Events the engine posts itself never count (see `SyntheticEvent`).
-public final class UserActivityGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var last: TimeInterval = -.infinity
+public final class UserActivityGate: Sendable {
+    private let last = Guarded<TimeInterval>(-.infinity)
     public let quiet: TimeInterval
     private let clock: @Sendable () -> TimeInterval
 
@@ -35,10 +34,19 @@ public final class UserActivityGate: @unchecked Sendable {
         self.clock = clock
     }
 
-    public func touch() { lock.withLock { last = clock() } }
+    public func touch() {
+        let t = clock()
+        last.withLock { $0 = t }
+    }
 
-    public var isActive: Bool { lock.withLock { clock() - last < quiet } }
+    public var isActive: Bool {
+        let t = clock()
+        return last.withLock { t - $0 < quiet }
+    }
 
     /// Seconds until the user counts as idle again (0 when already idle).
-    public var remaining: TimeInterval { lock.withLock { max(0, quiet - (clock() - last)) } }
+    public var remaining: TimeInterval {
+        let t = clock()
+        return last.withLock { max(0, quiet - (t - $0)) }
+    }
 }

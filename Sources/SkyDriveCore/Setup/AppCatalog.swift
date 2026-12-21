@@ -198,16 +198,15 @@ public struct AppCatalog: Sendable {
     }
 }
 
-final class MatchMemo: @unchecked Sendable {
+final class MatchMemo: Sendable {
     struct Slot { let value: AppMatch? }
-    private let lock = NSLock()
-    private var table: [String: Slot] = [:]
-    func get(_ key: String) -> Slot? { lock.lock(); defer { lock.unlock() }; return table[key] }
+    private let table = Guarded<[String: Slot]>([:])
+    func get(_ key: String) -> Slot? { table.withLock { $0[key] } }
     func set(_ key: String, _ value: AppMatch?) {
-        lock.lock()
-        if table.count > 8192 { table.removeAll(keepingCapacity: true) }
-        table[key] = Slot(value: value)
-        lock.unlock()
+        table.withLock { t in
+            if t.count > 8192 { t.removeAll(keepingCapacity: true) }
+            t[key] = Slot(value: value)
+        }
     }
 }
 

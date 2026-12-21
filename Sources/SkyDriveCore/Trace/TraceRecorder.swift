@@ -1,13 +1,15 @@
 import Foundation
 
-public final class TraceSession: @unchecked Sendable {
-    private let lock = NSLock()
+public final class TraceSession: Sendable {
+    private struct State {
+        var trace: CommandTrace
+        var markedFirstAction = false
+        var markedFirstEffect = false
+    }
     private let clock = ContinuousClock()
     private let startInstant: ContinuousClock.Instant
     private let baseOffsetMs: Double
-    private var trace: CommandTrace
-    private var markedFirstAction = false
-    private var markedFirstEffect = false
+    private let state: Guarded<State>
 
     public init(inputText: String, includeSpeechEnd: Bool = false) {
         self.startInstant = clock.now
@@ -18,11 +20,11 @@ public final class TraceSession: @unchecked Sendable {
             initialEvents.append(TraceEvent(stage: .speechEnd, offsetMs: 0, timestamp: nowDate, detail: nil))
         }
         initialEvents.append(TraceEvent(stage: .textReady, offsetMs: 0, timestamp: nowDate, detail: "chars=\(inputText.count)"))
-        self.trace = CommandTrace(
+        self.state = Guarded(State(trace: CommandTrace(
             inputText: inputText,
             startedAt: nowDate,
             events: initialEvents
-        )
+        )))
     }
 
     /// Creates a voice-anchored TraceSession where `speech_end = 0.00 ms`,
@@ -40,11 +42,11 @@ public final class TraceSession: @unchecked Sendable {
             TraceEvent(stage: .vadPauseEnd, offsetMs: max(0, vadPauseMs), timestamp: vadEndDate, detail: String(format: "vad_pause=%.2fms", vadPauseMs)),
             TraceEvent(stage: .textReady, offsetMs: textReadyOffset, timestamp: nowDate, detail: String(format: "asr=%.2fms interims=%d chars=%d", asrMs, interimCount, voiceInputText.count)),
         ]
-        self.trace = CommandTrace(
+        self.state = Guarded(State(trace: CommandTrace(
             inputText: voiceInputText,
             startedAt: speechEndDate,
             events: initialEvents
-        )
+        )))
     }
 
     /// Capture callbacks and ASR use the same monotonic clock as the hands. Never
@@ -59,29 +61,29 @@ public final class TraceSession: @unchecked Sendable {
             return TraceEvent(stage: stage, offsetMs: offset,
                               timestamp: originDate.addingTimeInterval(offset / 1000), detail: note)
         }
-        self.trace = CommandTrace(inputText: voiceInputText, startedAt: originDate, events: [
+        self.state = Guarded(State(trace: CommandTrace(inputText: voiceInputText, startedAt: originDate, events: [
             event(.speechEnd, capture.speechEnd, "last_speech_sample/capture_callback"),
             event(.vadPauseEnd, capture.vadDetected, "detector_returned"),
             event(.asrStarted, capture.asrStarted),
             event(.textReady, capture.textReady, "interims=\(interimCount) chars=\(voiceInputText.count)")
-        ])
+        ])))
     }
 
-    public var id: UUID { lock.lock(); defer { lock.unlock() }; return trace.id }
-    public var inputText: String { lock.lock(); defer { lock.unlock() }; return trace.inputText }
-    public var routeName: String { lock.lock(); defer { lock.unlock() }; return trace.routeName ?? "" }
+    public var id: UUID { state.withLock { $0.trace.id } }
+    public var inputText: String { state.withLock { $0.trace.inputText } }
+    public var routeName: String { state.withLock { $0.trace.routeName ?? "" } }
 
     public func mark(_ stage: TraceStage, detail: String? = nil) {
-        lock.lock()
-        defer { lock.unlock() }
-        if stage == .firstAction {
-            guard !markedFirstAction else { return }
-            markedFirstAction = true
-        } else if stage == .visibleResult {
-            guard !markedFirstEffect else { return }
-            markedFirstEffect = true
+        state.withLock { s in
+            if stage == .firstAction {
+                guard !s.markedFirstAction else { return }
+                s.markedFirstAction = true
+            } else if stage == .visibleResult {
+                guard !s.markedFirstEffect else { return }
+                s.markedFirstEffect = true
+            }
+            s.trace.events.append(TraceEvent(stage: stage, offsetMs: elapsedMs(), timestamp: Date(), detail: detail))
         }
-        trace.events.append(TraceEvent(stage: stage, offsetMs: elapsedMs(), timestamp: Date(), detail: detail))
     }
 
     /// Marks something that happened at `instant` (e.g. during speech, before this session existed). The offset may be negative.
@@ -89,59 +91,53 @@ public final class TraceSession: @unchecked Sendable {
         let d = startInstant.duration(to: instant).components
         let offset = baseOffsetMs + Double(d.seconds) * 1000 + Double(d.attoseconds) / 1e15
         let date = Date().addingTimeInterval(-LiveVoiceMarks.ms(instant, clock.now) / 1000)
-        lock.lock()
-        defer { lock.unlock() }
-        // Kept in time order: the timeline reads top to bottom even though the step happened before speech_end.
-        let at = trace.events.firstIndex { $0.offsetMs > offset } ?? trace.events.endIndex
-        trace.events.insert(TraceEvent(stage: stage, offsetMs: offset, timestamp: date, detail: detail), at: at)
+        state.withLock { s in
+            // Kept in time order: the timeline reads top to bottom even though the step happened before speech_end.
+            let at = s.trace.events.firstIndex { $0.offsetMs > offset } ?? s.trace.events.endIndex
+            s.trace.events.insert(TraceEvent(stage: stage, offsetMs: offset, timestamp: date, detail: detail), at: at)
+        }
     }
 
     public func setSource(_ source: PlanSource) {
-        lock.lock()
-        defer { lock.unlock() }
-        trace.planSource = source.rawValue
+        state.withLock { $0.trace.planSource = source.rawValue }
     }
 
     /// Offset (ms from the session origin) of now.
     public func nowOffsetMs() -> Double { elapsedMs() }
 
     public func setRoute(name: String, handTier: Int?) {
-        lock.lock()
-        defer { lock.unlock() }
-        trace.routeName = name
-        trace.handTier = handTier
+        state.withLock { s in
+            s.trace.routeName = name
+            s.trace.handTier = handTier
+        }
     }
 
     public func finish(status: TraceStatus, summary: String? = nil, error: String? = nil) -> CommandTrace {
         let elapsed = elapsedMs()
         let nowDate = Date()
-        lock.lock()
-        defer { lock.unlock() }
-        trace.status = status
-        trace.outputSummary = summary
-        trace.errorMessage = error
-        switch status {
-        case .succeeded:
-            if !trace.events.contains(where: { $0.stage == .completed }) {
-                trace.events.append(TraceEvent(stage: .completed, offsetMs: elapsed, timestamp: nowDate, detail: summary))
+        return state.withLock { s in
+            s.trace.status = status
+            s.trace.outputSummary = summary
+            s.trace.errorMessage = error
+            switch status {
+            case .succeeded:
+                if !s.trace.events.contains(where: { $0.stage == .completed }) {
+                    s.trace.events.append(TraceEvent(stage: .completed, offsetMs: elapsed, timestamp: nowDate, detail: summary))
+                }
+            case .failed:
+                s.trace.events.append(TraceEvent(stage: .failed, offsetMs: elapsed, timestamp: nowDate, detail: error))
+            case .cancelled:
+                s.trace.events.append(TraceEvent(stage: .cancelled, offsetMs: elapsed, timestamp: nowDate, detail: error))
+            case .requiresConfirmation:
+                s.trace.events.append(TraceEvent(stage: .completed, offsetMs: elapsed, timestamp: nowDate, detail: "requires_confirmation: \(summary ?? "")"))
+            case .running:
+                break
             }
-        case .failed:
-            trace.events.append(TraceEvent(stage: .failed, offsetMs: elapsed, timestamp: nowDate, detail: error))
-        case .cancelled:
-            trace.events.append(TraceEvent(stage: .cancelled, offsetMs: elapsed, timestamp: nowDate, detail: error))
-        case .requiresConfirmation:
-            trace.events.append(TraceEvent(stage: .completed, offsetMs: elapsed, timestamp: nowDate, detail: "requires_confirmation: \(summary ?? "")"))
-        case .running:
-            break
+            return s.trace
         }
-        return trace
     }
 
-    public func snapshot() -> CommandTrace {
-        lock.lock()
-        defer { lock.unlock() }
-        return trace
-    }
+    public func snapshot() -> CommandTrace { state.withLock { $0.trace } }
 
     private func elapsedMs() -> Double {
         let duration = startInstant.duration(to: clock.now)

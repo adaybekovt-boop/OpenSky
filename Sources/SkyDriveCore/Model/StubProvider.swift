@@ -1,7 +1,7 @@
 import Foundation
 
 /// A scripted provider: tests and the bench use it to check the stream → engine path without any key.
-public final class StubProvider: ModelProvider, @unchecked Sendable {
+public final class StubProvider: ModelProvider, Sendable {
     public struct Turn: Sendable {
         public var events: [ModelEvent]
         /// Delay before each event, in milliseconds (same length as `events`, or empty for none).
@@ -16,20 +16,22 @@ public final class StubProvider: ModelProvider, @unchecked Sendable {
 
     public let name = "Заглушка"
     public let modelID = "stub"
-    private let lock = NSLock()
-    private var turns: [Turn]
-    private var _requests: [ModelRequest] = []
-    private var _warmUps = 0
+    private struct State {
+        var turns: [Turn]
+        var requests: [ModelRequest] = []
+        var warmUps = 0
+    }
+    private let state: Guarded<State>
 
-    public init(turns: [Turn]) { self.turns = turns }
+    public init(turns: [Turn]) { state = Guarded(State(turns: turns)) }
 
-    public var requests: [ModelRequest] { lock.withLock { _requests } }
-    public var warmUps: Int { lock.withLock { _warmUps } }
+    public var requests: [ModelRequest] { state.withLock { $0.requests } }
+    public var warmUps: Int { state.withLock { $0.warmUps } }
 
     public func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
-        let turn: Turn? = lock.withLock {
-            _requests.append(request)
-            return turns.isEmpty ? nil : turns.removeFirst()
+        let turn: Turn? = state.withLock { s in
+            s.requests.append(request)
+            return s.turns.isEmpty ? nil : s.turns.removeFirst()
         }
         return AsyncThrowingStream { continuation in
             let task = Task {
@@ -46,5 +48,5 @@ public final class StubProvider: ModelProvider, @unchecked Sendable {
         }
     }
 
-    public func warmUp(system: String, tools: [ToolSpec], speed: ModelSpeed) async { lock.withLock { _warmUps += 1 } }
+    public func warmUp(system: String, tools: [ToolSpec], speed: ModelSpeed) async { state.withLock { $0.warmUps += 1 } }
 }

@@ -32,14 +32,16 @@ public struct UndoEntry: Sendable, Equatable, Identifiable {
 
 /// «Отмени», «верни как было», the ↩ button: the last reversible command comes back the way it was.
 /// One entry per command (all its steps together), newest on top, a few minutes old at most.
-public final class UndoCenter: @unchecked Sendable {
+public final class UndoCenter: Sendable {
     public let capacity: Int
     /// After this, an entry is no longer offered: «отмени» half an hour later should not change something the user forgot.
     public let lifetime: TimeInterval
     private let now: @Sendable () -> Date
-    private let lock = NSLock()
-    private var stack: [UndoEntry] = []
-    private var _onChange: (@Sendable (UndoEntry?) -> Void)?
+    private struct State {
+        var stack: [UndoEntry] = []
+        var onChange: (@Sendable (UndoEntry?) -> Void)?
+    }
+    private let state = Guarded(State())
 
     public init(capacity: Int = 20, lifetime: TimeInterval = 10 * 60, now: @escaping @Sendable () -> Date = { Date() }) {
         self.capacity = max(1, capacity)
@@ -49,8 +51,8 @@ public final class UndoCenter: @unchecked Sendable {
 
     /// Called with the entry now on top (nil: nothing to undo) whenever that changes.
     public var onChange: (@Sendable (UndoEntry?) -> Void)? {
-        get { lock.withLock { _onChange } }
-        set { lock.withLock { _onChange = newValue } }
+        get { state.withLock { $0.onChange } }
+        set { state.withLock { $0.onChange = newValue } }
     }
 
     /// Records one command. Its steps are taken back newest first; within a step its ops keep their order.
@@ -60,28 +62,31 @@ public final class UndoCenter: @unchecked Sendable {
         guard !inverse.isEmpty else { return nil }
         let name = title ?? Self.title(for: steps)
         let entry = UndoEntry(title: name, inverse: inverse, createdAt: now())
-        let cb: (@Sendable (UndoEntry?) -> Void)? = lock.withLock {
-            stack.append(entry)
-            if stack.count > capacity { stack.removeFirst(stack.count - capacity) }
-            return _onChange
-        }
+        let cb = push(entry)
         cb?(entry)
         return entry
     }
 
     /// The entry «отмени» would take back now, if any.
-    public var latest: UndoEntry? { lock.withLock { pruneLocked(); return stack.last } }
+    public var latest: UndoEntry? {
+        let t = now()
+        return state.withLock { s in Self.prune(&s.stack, at: t, lifetime: lifetime); return s.stack.last }
+    }
 
-    public var count: Int { lock.withLock { pruneLocked(); return stack.count } }
+    public var count: Int {
+        let t = now()
+        return state.withLock { s in Self.prune(&s.stack, at: t, lifetime: lifetime); return s.stack.count }
+    }
 
     public var canUndo: Bool { latest != nil }
 
     /// Takes the newest entry off the stack (to run its inverse).
     public func pop() -> UndoEntry? {
-        let (e, top, cb): (UndoEntry?, UndoEntry?, (@Sendable (UndoEntry?) -> Void)?) = lock.withLock {
-            pruneLocked()
-            let e = stack.popLast()
-            return (e, stack.last, _onChange)
+        let t = now()
+        let (e, top, cb): (UndoEntry?, UndoEntry?, (@Sendable (UndoEntry?) -> Void)?) = state.withLock { s in
+            Self.prune(&s.stack, at: t, lifetime: lifetime)
+            let e = s.stack.popLast()
+            return (e, s.stack.last, s.onChange)
         }
         if e != nil { cb?(top) }
         return e
@@ -89,26 +94,30 @@ public final class UndoCenter: @unchecked Sendable {
 
     /// Puts an entry back on top, with its original age: what an undo could not finish stays available.
     public func restore(_ entry: UndoEntry) {
-        let cb: (@Sendable (UndoEntry?) -> Void)? = lock.withLock {
-            stack.append(entry)
-            if stack.count > capacity { stack.removeFirst(stack.count - capacity) }
-            return _onChange
-        }
+        let cb = push(entry)
         cb?(entry)
     }
 
     /// Everything forgotten (a privacy wipe, a new session).
     public func clear() {
-        let cb: (@Sendable (UndoEntry?) -> Void)? = lock.withLock {
-            let had = !stack.isEmpty
-            stack.removeAll()
-            return had ? _onChange : nil
+        let cb: (@Sendable (UndoEntry?) -> Void)? = state.withLock { s in
+            let had = !s.stack.isEmpty
+            s.stack.removeAll()
+            return had ? s.onChange : nil
         }
         cb?(nil)
     }
 
-    private func pruneLocked() {
-        let t = now()
+    /// Puts the entry on the stack (the oldest fall off past `capacity`); returns the listener to tell.
+    private func push(_ entry: UndoEntry) -> (@Sendable (UndoEntry?) -> Void)? {
+        state.withLock { s in
+            s.stack.append(entry)
+            if s.stack.count > capacity { s.stack.removeFirst(s.stack.count - capacity) }
+            return s.onChange
+        }
+    }
+
+    private static func prune(_ stack: inout [UndoEntry], at t: Date, lifetime: TimeInterval) {
         stack.removeAll { t.timeIntervalSince($0.createdAt) > lifetime }
     }
 

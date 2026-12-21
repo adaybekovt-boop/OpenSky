@@ -2,14 +2,13 @@ import Foundation
 
 /// Shared switch: while a model is configured, the algorithm keeps only plain commands it explains fully.
 /// Without a model everything the library matches still runs locally (there is nobody better to ask).
-public final class RoutingPolicy: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _simpleOnly = false
+public final class RoutingPolicy: Sendable {
+    private let flag: Guarded<Bool>
     public var simpleOnly: Bool {
-        get { lock.withLock { _simpleOnly } }
-        set { lock.withLock { _simpleOnly = newValue } }
+        get { flag.withLock { $0 } }
+        set { flag.withLock { $0 = newValue } }
     }
-    public init(simpleOnly: Bool = false) { _simpleOnly = simpleOnly }
+    public init(simpleOnly: Bool = false) { flag = Guarded(simpleOnly) }
 }
 
 /// Does a local plan explain the whole phrase, or did an open slot swallow a sentence it does not understand?

@@ -2,11 +2,15 @@ import Foundation
 
 /// Two services as one: the first answers, the second takes over when the first is out of limit, down or has a wrong key,
 /// and gets the request at once when it carries a screenshot the first cannot see.
-public final class FallbackProvider: ModelProvider, @unchecked Sendable {
+public final class FallbackProvider: ModelProvider, Sendable {
     public let primary: any ModelProvider
     public let secondary: any ModelProvider
     /// Called (off the main thread) when the second service answers instead of the first: its name and the reason.
-    public var onSwitch: (@Sendable (_ to: String, _ reason: String) -> Void)?
+    public var onSwitch: (@Sendable (_ to: String, _ reason: String) -> Void)? {
+        get { switchHandler.withLock { $0 } }
+        set { switchHandler.withLock { $0 = newValue } }
+    }
+    private let switchHandler = Guarded<(@Sendable (_ to: String, _ reason: String) -> Void)?>(nil)
 
     public init(primary: any ModelProvider, secondary: any ModelProvider) {
         self.primary = primary
