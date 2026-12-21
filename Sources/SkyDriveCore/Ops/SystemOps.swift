@@ -234,7 +234,7 @@ struct SystemOps: OperationHandler {
             _ = try await Self.runProcess("/usr/bin/pmset", ["sleepnow"])
             return HandActionResult(tier: .urlAndWorkspace, summary: "Mac засыпает")
         case "restart", "shutdown", "logout":
-            let verb = ["restart": "restart", "shutdown": "shut down", "logout": "log out"][what]!
+            guard let verb = ["restart": "restart", "shutdown": "shut down", "logout": "log out"][what] else { throw HandError.unsupported(what) }
             _ = try await ctx.hands.script.runSource("tell application \"System Events\" to \(verb)")
             return HandActionResult(tier: .appScript, summary: "Команда отправлена: \(what)")
         default:

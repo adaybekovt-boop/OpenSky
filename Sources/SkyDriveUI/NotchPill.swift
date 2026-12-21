@@ -681,7 +681,7 @@ struct AgentOrb: View {
             }
         }
         .frame(width: 20, height: 20)
-        .shadow(color: colors.last!.opacity(mood == .idle ? 0.35 : 0.6), radius: mood == .idle ? 4 : 7)
+        .shadow(color: (colors.last ?? .clear).opacity(mood == .idle ? 0.35 : 0.6), radius: mood == .idle ? 4 : 7)
     }
 
     var body: some View {
@@ -694,7 +694,7 @@ struct AgentOrb: View {
                 core
             }
             if (mood == .working || mood == .slow) && !reducedMotion {
-                SpinningRing(color: NSColor(colors.first!)).frame(width: 30, height: 30)
+                SpinningRing(color: NSColor(colors.first ?? .clear)).frame(width: 30, height: 30)
             }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: mood)

@@ -101,7 +101,7 @@ public struct CommandRouter: Sendable {
             // Two commands in one phrase: try its parts, and take them when the whole phrase is not a clean single command:
             // nothing matched, or it swallowed the second command into its own free text.
             if let parts = lib.matchSequence(trimmed, catalog: catalog), parts.allSatisfy({ !vetoed($0, normalized: normalized) }) {
-                var preferParts = whole == nil || whole!.score < CommandLibrary.confidentScore
+                var preferParts = whole.map { $0.score < CommandLibrary.confidentScore } ?? true
                 if let w = whole, !preferParts {
                     let sameAsWhole = parts.contains { $0.command.id == w.command.id }
                     let allSame = parts.allSatisfy { $0.command.id == parts[0].command.id }

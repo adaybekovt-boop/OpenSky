@@ -190,7 +190,7 @@ public struct AppCatalog: Sendable {
             if item.normalized.hasPrefix(prefixA) || item.normalized.hasPrefix(prefixB) {
                 score = max(score, 0.96)
             }
-            if score >= threshold, best == nil || score > best!.score {
+            if score >= threshold, best.map({ score > $0.score }) ?? true {
                 best = AppMatch(app: entries[item.appIndex], matchedAlias: item.rawAlias, score: score)
             }
         }

@@ -194,7 +194,7 @@ public struct CDPChromiumBackend: ChromiumBackend {
     }
 
     public func openTab(bundleID: String, url: String?, windowID: String?) async throws {
-        let target = url.map { "?" + $0.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)! } ?? "?about:blank"
+        let target = url.map { "?" + ($0.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") } ?? "?about:blank"
         _ = try await get("/json/new\(target)", method: "PUT")
     }
 

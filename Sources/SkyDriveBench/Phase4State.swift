@@ -16,7 +16,7 @@ final class StateGuard {
     private var modelMode: String?
     private var touchedVolume = false, touchedBright = false, touchedDark = false, touchedClip = false
     private var launchedCalc = false
-    private var sandboxDirURL: URL { FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!.appendingPathComponent("SkyDrive/test-sandbox") }
+    private var sandboxDirURL: URL { SupportDirectory.url.appendingPathComponent("SkyDrive/test-sandbox") }
 
     init(scriptHand: ScriptHand, catalog: AppCatalog, urlHand: URLWorkspaceHand) {
         self.scriptHand = scriptHand

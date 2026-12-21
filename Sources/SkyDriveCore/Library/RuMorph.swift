@@ -87,7 +87,7 @@ public enum RuMorph {
     public static func pole(of norm: String) -> (group: Int, positive: Bool)? {
         var best: (prefix: String, group: Int, positive: Bool)?
         for p in poles where norm.hasPrefix(p.prefix) {
-            if best == nil || p.prefix.count > best!.prefix.count { best = p }
+            if best.map({ p.prefix.count > $0.prefix.count }) ?? true { best = p }
         }
         return best.map { ($0.group, $0.positive) }
     }

@@ -1,0 +1,31 @@
+name: Sanitizers
+
+# By hand only (Actions → Sanitizers → Run workflow). macOS minutes are expensive, and the whole suite under the Thread Sanitizer
+# with a long fuzz run takes many times longer than a normal run. Plan §7.2: races and long fuzzing are looked for on purpose,
+# not on every push.
+on:
+  workflow_dispatch:
+    inputs:
+      fuzz_rounds:
+        description: "Rounds of every fuzz test (SKYDRIVE_FUZZ_ROUNDS); the normal run uses 300 to 3000"
+        default: "50000"
+        required: true
+
+# A newer manual run stops the older one: two runs on one runner stall each other's timing tests.
+concurrency:
+  group: sanitizers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  thread-sanitizer:
+    runs-on: xcode-27
+    timeout-minutes: 180
+    env:
+      SKYDRIVE_FUZZ_ROUNDS: ${{ inputs.fuzz_rounds }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode
+        run: sudo xcode-select -s /Applications/Xcode_27.2.app
+      - name: Test under Thread Sanitizer
+        # Serial, as in Tests: several tests measure timing, and a shared runner stalls parallel ones.
+        run: swift test -j 4 --no-parallel --sanitize=thread

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "Sources/SkyDriveCore/Router/LocalAppDialogue.swift"
 PATTERNS = dict(re.findall(r'private static let (\w+) = rx\(#"(.*?)"#\)', SOURCE.read_text()))
 SPEECH = ROOT / "Sources/SkyDriveCore/Audio/SpeechTextProcessor.swift"
-pat = re.search(r'private static let restatedAbort = try! NSRegularExpression\(pattern: #"(.*?)"#', SPEECH.read_text())
+pat = re.search(r'private static let restatedAbort = (?:SafeRegex\.make|try! NSRegularExpression)\(pattern: #"(.*?)"#', SPEECH.read_text())
 if pat: PATTERNS["restatedAbort"] = pat.group(1)
 libname = ctypes.util.find_library("icui18n")
 if not libname:

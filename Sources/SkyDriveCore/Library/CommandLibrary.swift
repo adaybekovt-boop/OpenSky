@@ -221,7 +221,7 @@ public final class CommandLibrary: Sendable {
     }
 
     public static func userDirectory() -> URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        SupportDirectory.url
             .appendingPathComponent("SkyDrive", isDirectory: true)
             .appendingPathComponent("commands", isDirectory: true)
     }
@@ -340,8 +340,8 @@ public final class CommandLibrary: Sendable {
             let typoCandidates = candidateSet(tokens, typos: true).subtracting(candidateSet(tokens, typos: false))
             if !typoCandidates.isEmpty { best = tryPatterns(typoCandidates, u: u, resolver: resolver) }
         }
-        if best == nil || best!.score < Self.confidentScore, let core = coreMatch(text: u.text, words: u.words, resolver: resolver) {
-            if best == nil || core.score > best!.score { best = core }
+        if best.map({ $0.score < Self.confidentScore }) ?? true, let core = coreMatch(text: u.text, words: u.words, resolver: resolver) {
+            if best.map({ core.score > $0.score }) ?? true { best = core }
         }
         return best
     }
@@ -375,7 +375,7 @@ public final class CommandLibrary: Sendable {
             let n = w.token.norm
             guard n.count >= 5, firstIndex[n] != nil else { return false }
             if n.unicodeScalars.allSatisfy({ $0.isASCII }) { return true }
-            return n.hasSuffix("йте") || n.hasSuffix("ите") || "йиь".contains(n.last!)
+            return n.hasSuffix("йте") || n.hasSuffix("ите") || n.last.map { "йиь".contains($0) } ?? false
         }
         // An imperative the library does not know («распакуй», «перемести», «раздай»): thrown away, it would run a different command.
         let notCommands: Set<String> = ["смотри", "слушай", "извини", "прости", "давайте", "послушай", "подожди", "знаешь", "представь", "учти", "пойми", "поверь"]
@@ -424,7 +424,7 @@ public final class CommandLibrary: Sendable {
             return m.score >= Self.confidentScore ? m : nil
         }
         var best: LibraryMatch?
-        func consider(_ m: LibraryMatch?) { if let m, best == nil || m.score > best!.score { best = m } }
+        func consider(_ m: LibraryMatch?) { if let m, best.map({ m.score > $0.score }) ?? true { best = m } }
 
         // 1) clauses split on punctuation
         var boundaries: [Int] = [0]
@@ -537,7 +537,7 @@ public final class CommandLibrary: Sendable {
             case "text", "query", "word", "url", "expr":
                 bindings[name] = SlotBinding(value: raw, display: raw, raw: raw)
             case "app" where catalog.app(bundleID: raw) != nil:
-                let a = catalog.app(bundleID: raw)!
+                guard let a = catalog.app(bundleID: raw) else { continue }
                 bindings[name] = SlotBinding(value: a.bundleID, display: a.displayName, raw: raw)
             default:
                 let u = Utterance(raw)
@@ -552,7 +552,7 @@ public final class CommandLibrary: Sendable {
             }
         }
         // A slot a step needs and nobody supplied is an error, not an empty string.
-        for step in cmd.steps where step.when == nil || bindings[step.when!] != nil {
+        for step in cmd.steps where step.when.map({ bindings[$0] != nil }) ?? true {
             for v in (step.args ?? [:]).values {
                 for name in specsByCommand[ci].keys where bindings[name] == nil && (v.contains("{\(name)}") || v.contains("{\(name).")) {
                     return .failure("Не хватает «\(name)» для команды \(id)")
@@ -672,7 +672,7 @@ public final class CommandLibrary: Sendable {
         }
         let parts = ref.split(separator: ".", maxSplits: 1).map(String.init)
         guard let b = bindings[parts[0]] else { return "" }
-        if parts.count == 1 { return item != nil && parts[0] == "item" ? item! : b.value }
+        if parts.count == 1 { if parts[0] == "item", let item { return item }; return b.value }
         switch parts[1] {
         case "display": return b.display
         case "raw": return b.raw

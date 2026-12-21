@@ -72,7 +72,7 @@ public enum AppUpdater {
     }
 
     public static func latest(current: AppVersion, session: URLSession = .shared) async throws -> Release? {
-        var req = URLRequest(url: URL(string: "https://api.github.com/repos/\(repository)/releases?per_page=20")!)
+        var req = URLRequest(url: URL(string: "https://api.github.com/repos/\(repository)/releases?per_page=20") ?? URL(fileURLWithPath: "/"))
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("SkyDrive-Updater", forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 20

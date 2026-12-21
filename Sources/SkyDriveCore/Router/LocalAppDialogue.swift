@@ -50,7 +50,7 @@ struct LocalAppDialogue: Sendable {
             .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
-    private static func rx(_ s: String) -> NSRegularExpression { try! NSRegularExpression(pattern: s, options: .caseInsensitive) }
+    private static func rx(_ s: String) -> NSRegularExpression { SafeRegex.make(pattern: s, options: .caseInsensitive) }
     // Kept as literal ICU patterns; scripts/check-dialogue-grammar.py tests these exact expressions.
     private static let politely = rx(#"^(?:(?:пожалуйста|слушай|ну|ладно|так|давай|please)[,\s]+){1,3}"#)
     private static let negative = rx(#"^(?:(?:только|лучше|пока|вообще)\s+)?(?:не\s+(?:открывай|открой|запускай|запусти|показывай|закрывай|закрой|прячь|скрывай|сворачивай)|не\s+(?:надо|стоит|нужно)\s+(?:открывать|запускать|скрывать|закрывать)|(?:don't|don’t|do\s+not|never)\s+(?:open|launch|hide|close))(?=\s|[,.;!?]|$)"#)

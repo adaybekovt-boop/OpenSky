@@ -23,7 +23,7 @@ enum AXQuick {
     }
     static func element(_ v: CFTypeRef?) -> AXUIElement? {
         guard let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
-        return (v as! AXUIElement)
+        return unsafeBitCast(v, to: AXUIElement.self)
     }
     static func children(_ e: AXUIElement) -> [AXUIElement] {
         (attr(e, kAXChildrenAttribute as String) as? [AXUIElement]) ?? []
@@ -33,8 +33,8 @@ enum AXQuick {
         guard let p = attr(e, kAXPositionAttribute as String), let s = attr(e, kAXSizeAttribute as String),
               CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
         var pt = CGPoint.zero, sz = CGSize.zero
-        AXValueGetValue(p as! AXValue, .cgPoint, &pt)
-        AXValueGetValue(s as! AXValue, .cgSize, &sz)
+        AXValueGetValue(unsafeBitCast(p, to: AXValue.self), .cgPoint, &pt)
+        AXValueGetValue(unsafeBitCast(s, to: AXValue.self), .cgSize, &sz)
         guard sz.width > 0, sz.height > 0 else { return nil }
         return CGRect(origin: pt, size: sz)
     }
@@ -93,7 +93,7 @@ enum DockItems {
             for item in AXQuick.children(list) where AXQuick.string(item, kAXSubroleAttribute as String) == "AXApplicationDockItem" {
                 var same = false
                 if let u = AXQuick.attr(item, kAXURLAttribute as String), CFGetTypeID(u) == CFURLGetTypeID() {
-                    same = (u as! URL).standardizedFileURL.path == wanted
+                    same = (u as? URL)?.standardizedFileURL.path == wanted
                 }
                 if !same, let title = AXQuick.string(item, kAXTitleAttribute as String) {
                     same = title == app.displayName || title == app.localizedName || title == app.englishName

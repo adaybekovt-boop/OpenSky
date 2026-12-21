@@ -150,7 +150,7 @@ struct KeyOps: OperationHandler {
         }
         func element(_ value: CFTypeRef?) -> AXUIElement? {
             guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-            return (value as! AXUIElement)
+            return unsafeBitCast(value, to: AXUIElement.self)
         }
         guard let window = element(attribute(axApp, kAXFocusedWindowAttribute as CFString)),
               attribute(window, kAXSubroleAttribute as CFString) as? String == "AXStandardWindow",
@@ -218,9 +218,9 @@ enum TypedTextGuard {
         guard AXIsProcessTrusted() else { return false }
         let sys = AXUIElementCreateSystemWide()
         var focused: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &focused) == .success, let f = focused else { return false }
+        guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &focused) == .success, let f = focused, CFGetTypeID(f) == AXUIElementGetTypeID() else { return false }
         var sub: CFTypeRef?
-        AXUIElementCopyAttributeValue(f as! AXUIElement, kAXSubroleAttribute as CFString, &sub)
+        AXUIElementCopyAttributeValue(unsafeBitCast(f, to: AXUIElement.self), kAXSubroleAttribute as CFString, &sub)
         return (sub as? String) == "AXSecureTextField"
     }
 }

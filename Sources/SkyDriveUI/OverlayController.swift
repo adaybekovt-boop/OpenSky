@@ -25,7 +25,7 @@ final class OverlayWindow: NSWindow {
         v.setAccessibilityElement(false)
         v.wantsLayer = true
         contentView = v
-        let root = v.layer!
+        let root = v.layer ?? CALayer()
         for l in [targetRing, flash] {
             l.fillColor = nil
             l.opacity = 0

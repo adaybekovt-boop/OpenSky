@@ -199,10 +199,10 @@ public struct LatencyStats: Codable, Sendable, Equatable {
         let mean = sorted.reduce(0, +) / Double(count)
         return LatencyStats(
             count: count,
-            minMs: sorted.first!,
+            minMs: sorted[0],
             medianMs: median,
             p95Ms: sorted[max(0, p95Index)],
-            worstMs: sorted.last!,
+            worstMs: sorted[count - 1],
             meanMs: mean
         )
     }

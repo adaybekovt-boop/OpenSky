@@ -34,7 +34,7 @@ public final class EntityDictionary: @unchecked Sendable {
     }
 
     /// «первую», «новой», «следующий»: ordinary Russian words with a case ending are words, not a misheard brand.
-    static let inflected = try! NSRegularExpression(
+    static let inflected = SafeRegex.make(
         pattern: #"[а-яё]{2,}(?:ую|юю|ой|ей|ый|ий|ая|яя|ое|ее|ые|ие|ого|его|ому|ему|ых|их|ым|им|ть|ться|ся|ешь|ет|ут|ют|ем|ом|ам|ям|ах|ях|ами|ями|ов|ев|ию|ия)$"#,
         options: .caseInsensitive)
 
@@ -99,7 +99,7 @@ public final class EntityDictionary: @unchecked Sendable {
 
     // MARK: learning
 
-    static let appVerb = try! NSRegularExpression(
+    static let appVerb = SafeRegex.make(
         pattern: #"^(?:(?:ну|пожалуйста|давай|слушай)\s+)*(?:открой|откройте|запусти|включи|скрой|спрячь|покажи|переключись\s+на|перейди\s+в|open|launch)\s+(?:(?:пожалуйста|мне)\s+)*(.{2,32}?)[\s.!?]*$"#,
         options: .caseInsensitive)
 

@@ -45,7 +45,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
 
     public static func requestAccessibilityPrompt() -> Bool {
         let key = "AXTrustedCheckOptionPrompt" as CFString
-        let options = [key: kCFBooleanTrue!] as CFDictionary
+        let options = [key as String: true] as CFDictionary
         return AXIsProcessTrustedWithOptions(options)
     }
 
@@ -373,7 +373,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
             if AXUIElementCopyAttributeValue(appElement, attr as CFString, &ref) == .success,
                let ref,
                CFGetTypeID(ref) == AXUIElementGetTypeID() {
-                return (ref as! AXUIElement)
+                return unsafeBitCast(ref, to: AXUIElement.self)
             }
         }
         var windowsRef: CFTypeRef?
@@ -452,7 +452,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
 
     private func validValue(_ candidate: AnyObject) -> AnyObject? {
         if CFGetTypeID(candidate) == AXValueGetTypeID() {
-            let axVal = candidate as! AXValue
+            let axVal = unsafeBitCast(candidate, to: AXValue.self)
             if AXValueGetType(axVal) == .axError {
                 return nil
             }
@@ -462,7 +462,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
 
     private func extractCGPoint(_ val: AnyObject?) -> CGPoint? {
         guard let val, CFGetTypeID(val) == AXValueGetTypeID() else { return nil }
-        let axVal = val as! AXValue
+        let axVal = unsafeBitCast(val, to: AXValue.self)
         guard AXValueGetType(axVal) == .cgPoint else { return nil }
         var point = CGPoint.zero
         return AXValueGetValue(axVal, .cgPoint, &point) ? point : nil
@@ -470,7 +470,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
 
     private func extractCGSize(_ val: AnyObject?) -> CGSize? {
         guard let val, CFGetTypeID(val) == AXValueGetTypeID() else { return nil }
-        let axVal = val as! AXValue
+        let axVal = unsafeBitCast(val, to: AXValue.self)
         guard AXValueGetType(axVal) == .cgSize else { return nil }
         var size = CGSize.zero
         return AXValueGetValue(axVal, .cgSize, &size) ? size : nil

@@ -196,7 +196,7 @@ public struct SetupLibraryBuilder: Sendable {
     }
 
     static func makeCommand(app: AppEntry, cls: String) -> CommandDef {
-        let (ru, en) = makeable[cls]!
+        let (ru, en) = makeable[cls] ?? (noun: cls, en: cls)
         let who = appAlternatives(app)
         let adj = "(новый|новую|новое|новая)"
         return CommandDef(
@@ -242,7 +242,7 @@ public struct SetupLibraryBuilder: Sendable {
     // MARK: persistence
 
     public static func supportDirectory() -> URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        SupportDirectory.url
             .appendingPathComponent("SkyDrive", isDirectory: true)
     }
 

@@ -61,13 +61,13 @@ enum LibraryCheck {
                 let good = expected == nil || m.command.id == expected
                 if good { ok += 1 }
                 let mark = m.score >= CommandLibrary.confidentScore ? "✓" : "?"
-                let b = m.bindings.keys.sorted().map { "\($0)=\(m.bindings[$0]!.display)" }.joined(separator: ", ")
+                let b = m.bindings.keys.sorted().map { "\($0)=\(m.bindings[$0]?.display ?? "")" }.joined(separator: ", ")
                 print("\(good ? mark : "✗") «\(line)» → \(m.command.id) [\(String(format: "%.2f", m.score))] {\(b)} \(String(format: "%.2f", ms)) мс"
                       + (good ? "" : "  ожидалось \(expected ?? "")")
                       + (verbose ? "  по шаблону «\(m.pattern)» ещё: \(m.runnerUps.joined(separator: ","))" : ""))
             } else {
                 let legacy = router.route(line)
-                print("✗ «\(line)» → нет совпадения" + (legacy != nil ? " (legacy: \(legacy!.routeName))" : "") + (expected != nil ? "  ожидалось \(expected!)" : ""))
+                print("✗ «\(line)» → нет совпадения" + (legacy.map { " (legacy: \($0.routeName))" } ?? "") + (expected.map { "  ожидалось \($0)" } ?? ""))
             }
         }
         print("Совпало с ожиданием: \(ok)/\(total)")
@@ -75,7 +75,7 @@ enum LibraryCheck {
             let sorted = routeTimes.sorted { $0.ms < $1.ms }
             func q(_ p: Double) -> Double { sorted[min(sorted.count - 1, Int(Double(sorted.count) * p))].ms }
             print(String(format: "Время router.route, мс: медиана %.2f · p75 %.2f · p90 %.2f · p95 %.2f · p99 %.2f · макс %.1f · сумма %.0f · n=%d",
-                         q(0.5), q(0.75), q(0.9), q(0.95), q(0.99), sorted.last!.ms, sorted.reduce(0) { $0 + $1.ms }, sorted.count))
+                         q(0.5), q(0.75), q(0.9), q(0.95), q(0.99), (sorted.last?.ms ?? 0), sorted.reduce(0) { $0 + $1.ms }, sorted.count))
             for t in sorted.suffix(25).reversed() { print(String(format: "  %7.1f мс  «%@»", t.ms, t.phrase)) }
         }
     }

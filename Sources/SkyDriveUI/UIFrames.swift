@@ -147,7 +147,7 @@ public enum UIFrames {
 
     private static func context(_ size: CGSize, scale: CGFloat) -> CGContext? {
         let ctx = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
-                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         ctx?.scaleBy(x: scale, y: scale)
         return ctx
     }
@@ -156,7 +156,7 @@ public enum UIFrames {
         let colors: [CGColor] = dark
             ? [NSColor(red: 0.07, green: 0.09, blue: 0.16, alpha: 1).cgColor, NSColor(red: 0.20, green: 0.15, blue: 0.30, alpha: 1).cgColor]
             : [NSColor(red: 0.74, green: 0.83, blue: 0.95, alpha: 1).cgColor, NSColor(red: 0.93, green: 0.84, blue: 0.90, alpha: 1).cgColor]
-        let g = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colors as CFArray, locations: [0, 1])!
+        guard let g = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colors as CFArray, locations: [0, 1]) else { return }
         ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: size.height), end: CGPoint(x: size.width, y: 0), options: [])
     }
 
