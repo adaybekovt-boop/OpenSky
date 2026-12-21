@@ -175,6 +175,22 @@ public actor ExecutionEngine {
     private var playbackResults: PlaybackResults?
     private var activeSession: TraceSession?
     private var stopRequested = false
+    // Steps can be concurrent or nested (repeat). Pair a start with one
+    // terminal event, even when a hand cannot return until after Stop.
+    private var openSteps: [UUID: (index: Int, total: Int)] = [:]
+
+    private func closeStep(_ token: UUID, session: TraceSession, ok: Bool = false,
+                           target: CGRect? = nil, detail: String = "cancelled") {
+        guard let step = openSteps.removeValue(forKey: token) else { return }
+        session.mark(.stepFinished, detail: "\(step.index + 1)/\(step.total) \(detail)")
+        events?.emit(.stepFinished(index: step.index, ok: ok, target: target))
+    }
+
+    private func cancelOpenSteps() {
+        guard let session = activeSession else { return }
+        for token in Array(openSteps.keys) { closeStep(token, session: session) }
+    }
+
     /// Counts every stop; whoever started waiting before a stop must not carry on after it (a recognised phrase, a queued run).
     public private(set) var stopEpoch = 0
     private var runBusy = false
@@ -192,6 +208,7 @@ public actor ExecutionEngine {
         let epoch = stopEpoch
         if runBusy {
             activeTask?.cancel()
+            cancelOpenSteps()
             await withCheckedContinuation { runWaiters.append($0) }   // the slot is handed over, `runBusy` stays true
         } else {
             runBusy = true
@@ -277,6 +294,7 @@ public actor ExecutionEngine {
         activeSession?.mark(.stopRequested)
         activeTask?.cancel()
         speculationTask?.cancel()
+        cancelOpenSteps()
         events?.emit(.stopped)
     }
 
@@ -750,16 +768,19 @@ public actor ExecutionEngine {
 
     /// A step stopped because macOS has not been asked yet: ask now, one permission at a time, once. The step still fails honestly.
     private func askForPermissionIfNeeded(_ error: Error, step: PlanStep) async {
-        guard usesLiveDesktop(), !Task.isCancelled, !stopRequested, let he = error as? HandError else { return }
+        guard !Task.isCancelled, !stopRequested, let he = error as? HandError else { return }
+        let kind: PermissionKind
         switch he {
-        case .accessibilityPermissionDenied:
-            await PermissionCenter.shared.ensure(.accessibility, reason: step.description, events: events)
+        case .accessibilityPermissionDenied: kind = .accessibility
         case .permissionRequired(let what):
             let l = what.lowercased()
-            if l.contains("запись экрана") { await PermissionCenter.shared.ensure(.screenRecording, reason: step.description, events: events) }
-            else if l.contains("универсальный") { await PermissionCenter.shared.ensure(.accessibility, reason: step.description, events: events) }
-        default: break
+            if l.contains("запись экрана") { kind = .screenRecording }
+            else if l.contains("универсальный") { kind = .accessibility }
+            else { return }
+        default: return
         }
+        guard usesLiveDesktop() || PermissionCenter.statusOverride?(kind) != nil else { return }
+        await PermissionCenter.shared.ensure(kind, reason: step.description, events: events)
     }
 
     private func checkStop() throws {
@@ -906,6 +927,9 @@ public actor ExecutionEngine {
             runConsent.formUnion(scope)
         }
         let caption = nativeMessage(step.action) ? "Проверяю получателя в Сообщениях" : step.description
+        let token = UUID()
+        openSteps[token] = (index, total)
+        defer { closeStep(token, session: session) }
         session.mark(.stepStarted, detail: "\(index + 1)/\(total) \(caption)")
         events?.emit(.stepStarted(index: index, total: total, caption: caption, target: targetPoint(of: step)))
         if let show = visibleActions, !Self.selfPresenting(step),
@@ -925,8 +949,7 @@ public actor ExecutionEngine {
                                           detail: "engine=\(snap.engineName) speculative", snapshot: snap)
             session.mark(.speculativeReused, detail: "\(index + 1)/\(total) \(key) rev=\(done.revision)")
             session.mark(.snapshotCollected, detail: "engine=\(snap.engineName) elements=\(snap.elements.count) speculative")
-            session.mark(.stepFinished, detail: "\(index + 1)/\(total) ok \(result.summary)")
-            events?.emit(.stepFinished(index: index, ok: true, target: result.target))
+            closeStep(token, session: session, ok: true, target: result.target, detail: "ok \(result.summary)")
             await logStep(step, session: session, result: "ok", summary: "speculative: " + result.summary, ms: 0)
             runTaint.observe(step.action)
             return result
@@ -948,14 +971,12 @@ public actor ExecutionEngine {
             if let evidence = result.visualEvidence {
                 session.mark(.visibleResult, detail: evidence.rawValue)
             }
-            session.mark(.stepFinished, detail: "\(index + 1)/\(total) ok \(result.summary)")
-            events?.emit(.stepFinished(index: index, ok: true, target: result.target))
+            closeStep(token, session: session, ok: true, target: result.target, detail: "ok \(result.summary)")
             await logStep(step, session: session, result: "ok", summary: result.summary, ms: elapsedMs())
             return result
         } catch {
             if Task.isCancelled || stopRequested { throw CancellationError() }
-            session.mark(.stepFinished, detail: "\(index + 1)/\(total) failed \(error.localizedDescription)")
-            events?.emit(.stepFinished(index: index, ok: false, target: nil))
+            closeStep(token, session: session, detail: "failed \(error.localizedDescription)")
             let outcome: String
             if error is CancellationError { outcome = "cancelled" }
             else if case EngineError.declined = error { outcome = "declined" }
@@ -1331,7 +1352,15 @@ public actor ExecutionEngine {
         }
         if RiskTable.humanOnly(label: label, role: target.axRole, context: snap.windowTitle) ||
             RiskTable.humanOnly(label: query ?? "", role: target.axRole, context: snap.windowTitle) {
-            throw EngineError.refused("Покупки, платежи и ввод секретных данных оставляю тебе.")
+            // A local handoff can point to the exact requested control, but
+            // never suggest a different purchase or display model prose.
+            if let query, query.caseInsensitiveCompare(label) == .orderedSame,
+               session.inputText.localizedCaseInsensitiveContains(label),
+               !label.isEmpty, let frame = target.frame, !frame.isEmpty,
+               currentObservation() == observed, !Task.isCancelled, !stopRequested {
+                events?.emit(.sticker(text: InputPolicy.human, near: frame))
+            }
+            throw EngineError.refused(InputPolicy.human)
         }
         let actual = RiskTable.clickRequest(label: label, axRole: target.axRole)
         if let review = reviewedClicks.removeValue(forKey: step.id) {

@@ -239,7 +239,7 @@ public final class OpRegistry: Sendable {
 
     /// Ops handled directly by the engine / runtime rather than a hand.
     public static let engineOps: Set<String> = [
-        "ax.snapshot", "ax.observe", "ax.click_ref", "ax.click_name",
+        "ax.snapshot", "ax.observe", "ax.click_ref", "ax.click_name", "ax.play_result", "telegram.draft", "telegram.send",
         "agent.stop", "agent.repeat", "agent.mode", "agent.help", "agent.ask", "agent.consent", "reply", "ax.click_find",
     ]
 

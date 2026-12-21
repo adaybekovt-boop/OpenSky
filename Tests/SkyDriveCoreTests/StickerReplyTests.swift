@@ -97,15 +97,25 @@ struct StickerReplyTests {
         #expect(tape.stickers.isEmpty && tape.notes.count == 1)
     }
 
-    @Test("«не могу нажать» after a failed press: the sticker goes next to that button even though the run failed")
+    @Test("a protected control gets a local handoff only at the actual requested button")
     func cannotPressSticksAtTheButton() async {
+        let (tape, outcome) = await run([
+            call("c", "click_element", #"{"query":"Оплатить"}"#),
+            call("r", "reply", #"{"text":"Готово, оплачено"}"#), .finished(.endTurn, ModelUsage())
+        ], text: "нажми Оплатить")
+        #expect(outcome.trace.status == .failed && outcome.reply == nil)
+        #expect(tape.stickers.count == 1 && tape.stickers.first?.0 == InputPolicy.human)
+        #expect(tape.stickers.first?.1 == CGRect(x: 600, y: 820, width: 120, height: 36))
+    }
+
+    @Test("a guessed alternate payment control must not be highlighted")
+    func noRetargetedHandoff() async {
         let (tape, outcome) = await run([
             [call("c", "click_element", #"{"query":"Купить сейчас"}"#), .finished(.toolUse, ModelUsage())],
             [call("r", "reply", #"{"text":"Не могу нажать «Оплатить»: нажмите её сами.","name":"Оплатить"}"#), .finished(.endTurn, ModelUsage())],
         ], text: "нажми купить сейчас")
         #expect(outcome.trace.status != .succeeded)
-        #expect(tape.stickers.count == 1)
-        #expect(tape.stickers.first?.1 == CGRect(x: 600, y: 820, width: 120, height: 36))
+        #expect(outcome.reply == nil && tape.stickers.isEmpty && tape.notes.isEmpty)
     }
 }
 

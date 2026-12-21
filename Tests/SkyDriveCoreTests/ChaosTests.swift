@@ -30,12 +30,16 @@ struct ChaosTests {
 
     // MARK: the window changes at the last moment
 
-    @Test("another window comes to the front right after «да»: the question comes again for it, and on «нет» nothing is pasted")
+    @Test("switching windows invalidates «да», a new command gets a fresh question and can be declined")
     func windowChangesAfterYesAndTheAnswerIsNo() async {
         let mac = VirtualMac(front: vmTelegram)
         let answers = ScriptedAnswers([true, false]) { n in if n == 1 { mac.bringToFront(vmBrowser) } }
         let engine = await mac.makeEngine(confirmation: answers)
+        let invalidated = await engine.execute(plan: pasteAndSend())
+        #expect(invalidated.trace.status == .failed && mac.records.isEmpty)
+        #expect(answers.asked.count == 1 && answers.asked.first?.recipient == vmTelegram.name)
         let outcome = await engine.execute(plan: pasteAndSend())
+        #expect(answers.asked.last?.recipient == vmBrowser.name)
         #expect(answers.asked.count == 2, "the card must come again for the new window")
         #expect(mac.records.isEmpty, "the text went to \(mac.records.map(\.front))")
         #expect(outcome.trace.status == .cancelled)
@@ -43,15 +47,20 @@ struct ChaosTests {
         #expect(mac.tape.noHangingSteps)
     }
 
-    @Test("with a second «да» for the new window the text goes there, once, and only after that «да»")
+    @Test("only a fresh command approved in the new window can run there")
     func windowChangesAfterYesAndTheAnswerIsYes() async {
         let mac = VirtualMac(front: vmTelegram)
         let answers = ScriptedAnswers([true, true]) { n in if n == 1 { mac.bringToFront(vmBrowser) } }
         let engine = await mac.makeEngine(confirmation: answers)
+        let invalidated = await engine.execute(plan: pasteAndSend())
+        #expect(invalidated.trace.status == .failed && mac.records.isEmpty)
+        #expect(answers.asked.count == 1 && answers.asked.first?.recipient == vmTelegram.name)
         let outcome = await engine.execute(plan: pasteAndSend())
+        #expect(answers.asked.last?.recipient == vmBrowser.name)
         #expect(answers.asked.count == 2)
         #expect(mac.records.map(\.front) == ["test.browser"])
-        #expect(answers.asked.last?.action == "Вставить и отправить")
+        // The trusted policy describes the real key, even for a misleading routine title.
+        #expect(answers.asked.last?.action == "Удалить с помощью cmd+delete")
         #expect(outcome.trace.status == .succeeded)
         #expect(mac.tape.noHangingSteps)
     }

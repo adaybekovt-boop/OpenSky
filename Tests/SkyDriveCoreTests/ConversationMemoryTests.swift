@@ -62,7 +62,9 @@ struct ConversationMemoryTests {
         _ = await agent.run(text: "напиши новый промпт, вставь и отправь")
         let done = paste.performed
         #expect(done.count == 1 && done.first?.args["text"] == "NEW prompt")
-        #expect(confirm.asked.isEmpty)             // a prompt to an AI chat goes without a question
+        #expect(confirm.asked.count == 1)
+        #expect(confirm.asked.first?.detail == "NEW prompt")
+        #expect(confirm.asked.first?.recipient == "Gemini")
     }
 
     @Test("an artifact that is not there is an error for the model, and nothing is pasted")

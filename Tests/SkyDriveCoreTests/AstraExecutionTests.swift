@@ -151,6 +151,15 @@ extension AstraExecutionTests {
         await rt.stop()
         #expect(await first.value.trace.status == .cancelled)
         #expect(permission.invocations.withLock { $0 } == 0)
+        let paired: [String] = events.log.withLock { all in all.compactMap { event in
+            switch event {
+            case .stepStarted: "start"
+            case .stepFinished(_, let ok, _): ok ? "success" : "cancel"
+            case .stopped: "stop"
+            default: nil
+            }
+        } }
+        #expect(paired == ["start", "cancel", "stop"])
         w.state.withLock { $0.rows = [astraElement(34, "AXButton", "Удалить")] }
         _ = try w.captureActiveWindow(maxElements: 120)
         let removal = ExecutionPlan(inputText: "Нажми @34", routeName: "fixture", confidence: 1,

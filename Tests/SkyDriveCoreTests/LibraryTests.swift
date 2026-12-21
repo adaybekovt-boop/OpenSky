@@ -360,7 +360,10 @@ struct FreeFormTests {
         let (none, _) = await run("Отправить", say: nil)
         #expect(none.trace.status == .requiresConfirmation && mock.clickedRefs.isEmpty)
         let (yes, askedYes) = await run("Отправить", say: true)
-        #expect(askedYes?.asked.count == 1 && yes.trace.status == .succeeded && mock.clickedRefs == [1])
+        // Focus alone is not proof of sending. The harmless button opens a named view.
+        #expect(askedYes?.asked.count == 1 && yes.trace.status == .failed && mock.clickedRefs == [1])
+        #expect(yes.reply == nil)
+        mock.opensView[2] = "Готово"
         let (calm, askedCalm) = await run("Готово", say: false)
         #expect(askedCalm?.asked.isEmpty == true && calm.trace.status == .succeeded && mock.clickedRefs == [1, 2])
     }
@@ -446,7 +449,7 @@ struct IndependentReviewTests {
             ("паставь таймер на пятнацать минут", "timer.start"),
             ("поставь музыку на паузу и сверни все окна", "media.pause+app.show_desktop"),
             ("найди на компьютере файл договор", "fs.open_named_file"),
-            ("напиши маме что скоро буду", "msg.send"),
+            ("напиши маме что скоро буду", "telegram.draft"),
             ("блин слишком громко орёт сделай потише пожалуйста", "vol.down"),
             ("глаза устали от белого фона переключи на тёмное оформление", "appearance.dark"),
             ("выруби вообще весь звук на маке", "vol.mute"),

@@ -118,7 +118,7 @@ public actor PermissionCenter {
         }
         asked[kind] = Date()
         events?.emit(.permissionNeeded(title: kind.title, reason: reason))
-        guard !Task.isCancelled, Self.promptsEnabled else { return status(kind) }
+        guard !Task.isCancelled, Self.promptsEnabled, Self.statusOverride?(kind) == nil else { return status(kind) }
         switch kind {
         case .accessibility:
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
