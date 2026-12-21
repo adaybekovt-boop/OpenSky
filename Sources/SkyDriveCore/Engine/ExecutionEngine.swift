@@ -651,6 +651,9 @@ public actor ExecutionEngine {
         if stopRequested || Task.isCancelled { throw CancellationError() }
     }
 
+    /// The pause before a send or an irreversible step when confirmations are off.
+    static let autoPauseSeconds: Double = 3
+
     private func askConfirmation(_ request: ConfirmationRequest, session: TraceSession, scope: ConsentScope? = nil, alwaysAsk: Bool = false) async -> Bool {
         await askDecision(request, session: session, scope: scope, alwaysAsk: alwaysAsk).approved
     }
@@ -658,8 +661,20 @@ public actor ExecutionEngine {
     /// The question, and with it the items the person unticked on a list of tabs or windows.
     private func askDecision(_ request: ConfirmationRequest, session: TraceSession, scope: ConsentScope? = nil, alwaysAsk: Bool = false) async -> ConfirmationDecision {
         if runOptions.autoApprove, !alwaysAsk {
-            session.mark(.confirmationResult, detail: "auto: " + request.oneLine)
-            return ConfirmationDecision(approved: !stopRequested)
+            switch RiskTable.autoLevel(for: request) {
+            case .go:
+                session.mark(.confirmationResult, detail: "auto: " + request.oneLine)
+                return ConfirmationDecision(approved: !stopRequested)
+            case .pause:
+                // Shown, then done unless the person stops it within the pause.
+                session.mark(.confirmationResult, detail: "auto after pause: " + request.oneLine)
+                events?.emit(.planPreview(["Через 3 секунды: " + request.oneLine, "Esc или «стоп» — отменить"]))
+                let end = ContinuousClock.now + .seconds(Self.autoPauseSeconds)
+                while ContinuousClock.now < end, !stopRequested, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
+                return ConfirmationDecision(approved: !stopRequested && !Task.isCancelled)
+            case .human:
+                break       // money: the person answers, as when confirmations are on
+            }
         }
         guard let provider = confirmation else { return ConfirmationDecision(approved: false) }
         // The trace keeps what the «да» is bound to as fingerprints only, never the arguments.

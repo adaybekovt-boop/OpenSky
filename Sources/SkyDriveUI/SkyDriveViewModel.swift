@@ -428,6 +428,9 @@ public final class SkyDriveViewModel: ObservableObject {
             // Timings stay in the trace; the status line says what happened.
             record(exec)
             finish(exec.trace)
+            // Said aloud, briefly: the person spoke, so they may not be looking at the card. Not during a hands-free call:
+            // the microphone is open again at once and would hear it.
+            if !voiceSessionActive { VoiceReply.say(VoiceReply.line(reply: exec.reply, succeeded: exec.trace.status == .succeeded)) }
         } else {
             if case .aborted = outcome.selfCorrection { self.statusMessage = "Отменено" }
             send(.captureEnded)

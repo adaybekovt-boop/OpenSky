@@ -116,6 +116,8 @@ public final class SettingsModel: ObservableObject {
     @Published public var editingPlan: String?
     @Published public var planDraft = ""
     @Published public private(set) var planError: String?
+    /// A short spoken answer after a spoken command.
+    @Published public var voiceReply: Bool { didSet { UserDefaults.standard.set(voiceReply, forKey: "skydrive.voiceReply") } }
     /// Every question the engine would ask is answered «да» by itself (forbidden actions and password windows stay closed).
     @Published public var autoApprove: Bool {
         didSet {
@@ -156,6 +158,7 @@ public final class SettingsModel: ObservableObject {
         pushToTalk = UserDefaults.standard.bool(forKey: "skydrive.pushToTalk")
         dryRun = UserDefaults.standard.bool(forKey: "skydrive.dryRun")
         autoApprove = SkyDriveRuntime.autoApproveStored
+        voiceReply = UserDefaults.standard.object(forKey: "skydrive.voiceReply") as? Bool ?? true
         routines = routineStore.load()
         shieldText = ShieldList.stored()
         loading = false
@@ -483,6 +486,7 @@ public struct SettingsView: View {
                 Toggle("Показывать действия", isOn: $model.showActions)
                 Toggle("Видно на записи экрана", isOn: $model.visibleInRecordings)
                 Toggle("Выполнять без подтверждений", isOn: $model.autoApprove)
+                Toggle("Отвечать голосом", isOn: $model.voiceReply)
                 Toggle("Пробный запуск", isOn: $model.dryRun)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Не читать эти окна")

@@ -4,7 +4,8 @@ import Foundation
 
 /// Clicks, drags and scrolls at a point of the last screenshot: for what has no accessible element (canvases, games, web apps
 /// that hide their buttons). The element under the point is still asked for its name, and a button that sends, pays or deletes
-/// waits for «да» like any other click. The pointer goes back to where the person had it.
+/// waits for «да» like any other click. The events go straight to the app under the point (as in mac-cua), so the person's
+/// own pointer and focus do not move; only when no app owns the point do they go through the system, and the pointer comes back.
 struct PointerOps: OperationHandler {
     let ops = ["mouse.click", "mouse.drag", "mouse.scroll"]
 
@@ -75,14 +76,32 @@ struct PointerOps: OperationHandler {
         return nil
     }
 
+    /// The app whose window is under the point (front to back, ordinary windows only), not SkyDrive itself.
+    static func owner(at p: CGPoint) -> pid_t? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        let me = ProcessInfo.processInfo.processIdentifier
+        for info in list {
+            guard (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  let raw = info[kCGWindowBounds as String] as? [String: Any],
+                  let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary), bounds.contains(p),
+                  let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, pid != me else { continue }
+            return pid
+        }
+        return nil
+    }
+
+    /// Where the events of the current gesture go: one app, or the system (nil). Set once per gesture.
+    nonisolated(unsafe) private static var target: pid_t?
+
     private static func post(_ type: CGEventType, _ p: CGPoint, _ button: CGMouseButton, clicks: Int = 1) {
         guard let e = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: type, mouseCursorPosition: p, mouseButton: button) else { return }
         e.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
         SyntheticEvent.tag(e)
-        e.post(tap: .cghidEventTap)
+        if let pid = target { e.postToPid(pid) } else { e.post(tap: .cghidEventTap) }
     }
 
     static func click(at p: CGPoint, right: Bool, count: Int) async throws {
+        target = owner(at: p)
         let (down, up): (CGEventType, CGEventType) = right ? (.rightMouseDown, .rightMouseUp) : (.leftMouseDown, .leftMouseUp)
         let button: CGMouseButton = right ? .right : .left
         post(.mouseMoved, p, button)
@@ -96,6 +115,7 @@ struct PointerOps: OperationHandler {
     }
 
     static func drag(from a: CGPoint, to b: CGPoint) async throws {
+        target = owner(at: a)
         post(.mouseMoved, a, .left)
         try await Task.sleep(for: .milliseconds(30))
         post(.leftMouseDown, a, .left)
@@ -111,12 +131,13 @@ struct PointerOps: OperationHandler {
     }
 
     static func scroll(at p: CGPoint, dx: Int32, dy: Int32) async throws {
+        target = owner(at: p)
         post(.mouseMoved, p, .left)
         try await Task.sleep(for: .milliseconds(30))
         guard let e = CGEvent(scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 2, wheel1: -dy, wheel2: -dx, wheel3: 0) else { return }
         e.location = p
         SyntheticEvent.tag(e)
-        e.post(tap: .cghidEventTap)
+        if let pid = target { e.postToPid(pid) } else { e.post(tap: .cghidEventTap) }
         try await Task.sleep(for: .milliseconds(80))
     }
 }

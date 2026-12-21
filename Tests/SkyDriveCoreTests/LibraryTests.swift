@@ -338,7 +338,11 @@ struct FreeFormTests {
     @Test("a button that sends, pays or deletes waits for «да»; a harmless one does not")
     func riskyButtonsAsk() async throws {
         for (label, risky) in [("Отправить", true), ("Send message", true), ("Оплатить заказ", true), ("Удалить", true), ("Не сохранять", true),
-                               ("Готово", false), ("Поиск", false), ("Отмена", false)] {
+                               ("Готово", false), ("Поиск", false), ("Отмена", false),
+                               // whole words only: the false alarms from the brief stay quiet, the real ones still ask
+                               ("Information", false), ("Shared with me", false), ("Отправленные", false), ("Перевести", false),
+                               ("Posts", false), ("Payments", false), ("Купить", true), ("Delete", true), ("Перевести деньги", true),
+                               ("Оформить заказ", true), ("Log out", true), ("Отправь", true)] {
             #expect((RiskTable.clickRequest(label: label) != nil) == risky, "\(label)")
         }
         let mock = MockSnapshotEngine(elements: [

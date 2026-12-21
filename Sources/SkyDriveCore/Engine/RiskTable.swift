@@ -46,28 +46,71 @@ public enum RiskTable {
         return (order + (key.isEmpty ? [] : [key])).joined(separator: "+")
     }
 
-    /// Buttons whose label means sending, paying, deleting or giving up unsaved work. Clicking one waits for «да».
-    /// Matched on word stems so «Отправить», «Отправка» and «Send message» all hit.
-    static let riskyLabelStems: [(stem: String, what: String)] = [
-        ("отправ", "Отправить"), ("send", "Отправить"), ("submit", "Отправить"), ("post", "Опубликовать"), ("publish", "Опубликовать"),
-        ("опублик", "Опубликовать"), ("запостит", "Опубликовать"), ("share", "Поделиться"), ("поделит", "Поделиться"),
-        ("оплат", "Оплатить"), ("pay", "Оплатить"), ("купит", "Купить"), ("buy", "Купить"), ("purchase", "Купить"),
-        ("checkout", "Оформить заказ"), ("place order", "Оформить заказ"), ("оформит", "Оформить заказ"), ("заказат", "Оформить заказ"),
-        ("перевест", "Перевести деньги"), ("transfer", "Перевести деньги"), ("подтверд", "Подтвердить"), ("confirm", "Подтвердить"),
-        ("удалит", "Удалить"), ("delete", "Удалить"), ("remove", "Удалить"), ("erase", "Стереть"), ("стерет", "Стереть"),
-        ("очистит", "Очистить"), ("empty trash", "Очистить корзину"), ("don't save", "Не сохранять"), ("не сохран", "Не сохранять"),
-        ("discard", "Не сохранять"), ("quit", "Выйти"), ("log out", "Выйти из аккаунта"), ("sign out", "Выйти из аккаунта"),
-        ("выйти из", "Выйти из аккаунта"), ("форматир", "Форматировать"), ("format", "Форматировать"),
+    /// Buttons whose label means sending, paying, deleting or giving up unsaved work. Clicking one waits for «да» (or, without
+    /// confirmations, for a short pause). Whole words only: «Information» is not «format», «Shared with me» is not «share»,
+    /// «Отправленные» (a folder) is not «Отправить», and «Перевести» alone means «translate».
+    static let riskyWords: [String: String] = [
+        // English: the verb itself.
+        "send": "Отправить", "submit": "Отправить", "post": "Опубликовать", "publish": "Опубликовать", "share": "Поделиться",
+        "pay": "Оплатить", "buy": "Купить", "purchase": "Купить", "checkout": "Оформить заказ", "transfer": "Перевести деньги",
+        "confirm": "Подтвердить", "delete": "Удалить", "remove": "Удалить", "erase": "Стереть", "discard": "Не сохранять",
+        "quit": "Выйти", "format": "Форматировать",
+        // Russian: the verb and its imperative forms, and the action noun.
+        "отправить": "Отправить", "отправь": "Отправить", "отправьте": "Отправить", "отправка": "Отправить", "отправлять": "Отправить",
+        "опубликовать": "Опубликовать", "опубликуй": "Опубликовать", "опубликуйте": "Опубликовать", "публикация": "Опубликовать",
+        "запостить": "Опубликовать", "запости": "Опубликовать",
+        "поделиться": "Поделиться", "поделись": "Поделиться", "поделитесь": "Поделиться",
+        "оплатить": "Оплатить", "оплати": "Оплатить", "оплатите": "Оплатить", "оплата": "Оплатить",
+        "купить": "Купить", "купи": "Купить", "купите": "Купить", "покупка": "Купить",
+        "заказать": "Оформить заказ", "закажи": "Оформить заказ", "закажите": "Оформить заказ",
+        "подтвердить": "Подтвердить", "подтверди": "Подтвердить", "подтвердите": "Подтвердить",
+        "удалить": "Удалить", "удали": "Удалить", "удалите": "Удалить", "удаление": "Удалить",
+        "стереть": "Стереть", "сотри": "Стереть", "сотрите": "Стереть",
+        "очистить": "Очистить", "очисти": "Очистить", "очистите": "Очистить",
+        "форматировать": "Форматировать", "отформатировать": "Форматировать",
     ]
+    static let riskyPhrases: [(phrase: String, what: String)] = [
+        ("place order", "Оформить заказ"), ("empty trash", "Очистить корзину"), ("don't save", "Не сохранять"), ("dont save", "Не сохранять"),
+        ("log out", "Выйти из аккаунта"), ("sign out", "Выйти из аккаунта"), ("не сохранять", "Не сохранять"),
+        ("выйти из", "Выйти из аккаунта"), ("оформить заказ", "Оформить заказ"),
+    ]
+    /// «Перевести» means money only next to money; alone it is «translate».
+    static let moneyWords: Set<String> = ["деньги", "денег", "средства", "сумму", "руб", "рублей", "₽", "$", "тенге", "money", "funds"]
+
+    static func words(_ text: String) -> [String] {
+        text.lowercased().split { !($0.isLetter || $0.isNumber || $0 == "'" || $0 == "₽" || $0 == "$") }.map(String.init)
+    }
+
+    /// The risk a button label names, in plain words («Отправить»), or nil for a harmless one.
+    public static func riskyMeaning(of label: String) -> String? {
+        let w = words(label)
+        guard !w.isEmpty else { return nil }
+        if let hit = w.lazy.compactMap({ riskyWords[$0] }).first { return hit }
+        let joined = " " + w.joined(separator: " ") + " "
+        if let p = riskyPhrases.first(where: { joined.contains(" " + $0.phrase + " ") || label.lowercased().contains($0.phrase) }) { return p.what }
+        if w.contains(where: { $0.hasPrefix("перевест") || $0.hasPrefix("переведи") }), w.contains(where: { moneyWords.contains($0) }) { return "Перевести деньги" }
+        return nil
+    }
+
+    /// How a question is handled when the person turned confirmations off (the brief's levels):
+    /// money is always the person's own decision; sending, publishing and irreversible removal wait a short visible pause that
+    /// «Стоп» / Esc cancels; everything else simply goes on.
+    public enum AutoLevel: Sendable, Equatable { case go, pause, human }
+
+    public static func autoLevel(for request: ConfirmationRequest) -> AutoLevel {
+        let text = ([request.action, request.recipient ?? "", request.detail ?? ""] + request.items).joined(separator: " ").lowercased()
+        let human = ["оплат", "купит", "купи ", "оформить заказ", "перевести деньги", "pay", "buy", "purchase", "checkout", "transfer"]
+        if human.contains(where: { text.contains($0) }) { return .human }
+        let pause = ["отправ", "опублик", "поделит", "удалит", "стерет", "форматир", "не сохран", "send", "post", "publish", "share",
+                     "delete", "erase", "format", "уходит наружу", "сообщени", "письм"]
+        if pause.contains(where: { text.contains($0) }) { return .pause }
+        return .go
+    }
 
     /// A click on a button with a risky label needs confirmation. Returns the request when it does.
     public static func clickRequest(label: String) -> ConfirmationRequest? {
-        let l = label.lowercased()
-        guard !l.isEmpty else { return nil }
-        for (stem, what) in riskyLabelStems where l.contains(stem) {
-            return ConfirmationRequest(action: "\(what): «\(label)»")
-        }
-        return nil
+        guard let what = riskyMeaning(of: label) else { return nil }
+        return ConfirmationRequest(action: "\(what): «\(label)»")
     }
 
     /// Canonicalized combos (`ctrl`, `option`, `shift`, `cmd` order) that quit, force-quit, lock, log out or delete.
