@@ -124,4 +124,36 @@ struct ReportFixTests {
         let missing = await memory.rename(phrase: "нет такой", to: "другая фраза")
         #expect(tooShort == nil && pointing == nil && missing == nil)
     }
+
+    @Test("a timer takes the words after its time as its label, and a plain timer stays plain")
+    func labeledTimer() {
+        let library = CommandLibrary.load(includeUser: false, knownOps: OpRegistry.allKnownOps)
+        let router = CommandRouter(catalog: AppCatalog(entries: []), library: library)
+        func op(_ phrase: String) -> (id: String?, call: OpCall?) {
+            let plan = router.route(phrase)
+            if case .op(let c)? = plan?.steps.first?.action { return (plan?.commandID, c) }
+            return (plan?.commandID, nil)
+        }
+        let labeled = op("поставь таймер на 15 минут выключить духовку")
+        #expect(labeled.id == "timer.start_labeled")
+        #expect(labeled.call?.name == "timer.start" && labeled.call?.args["seconds"] == "900" && labeled.call?.args["label"] == "выключить духовку")
+        let plain = op("поставь таймер на 15 минут")
+        #expect(plain.id == "timer.start" && plain.call?.args["seconds"] == "900")
+    }
+
+    @Test("money is converted by the same phrases as metres; the rates themselves are not in the library")
+    func currencyPhrases() {
+        let library = CommandLibrary.load(includeUser: false, knownOps: OpRegistry.allKnownOps)
+        let router = CommandRouter(catalog: AppCatalog(entries: []), library: library)
+        func convert(_ phrase: String) -> (String?, String?, String?) {
+            let plan = router.route(phrase)
+            if case .op(let c)? = plan?.steps.first?.action, c.name == "convert.unit" { return (c.args["value"], c.args["from"], c.args["to"]) }
+            return (nil, nil, nil)
+        }
+        #expect(convert("сколько будет 350 долларов в тенге") == ("350", "usd", "kzt"))
+        #expect(convert("переведи 100 евро в рубли") == ("100", "eur", "rub"))
+        #expect(convert("переведи 5 килограммов в фунты") == ("5", "kg", "lb"))
+        let units = library.tables.units.filter { $0.kind == "currency" }
+        #expect(units.count >= 20 && units.allSatisfy { $0.factor == 0 })
+    }
 }

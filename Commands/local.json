@@ -287,6 +287,39 @@
       ]
     },
     {
+      "id": "timer.start_labeled",
+      "category": "local",
+      "title": "Таймер с подписью",
+      "slots": {
+        "d": {
+          "type": "duration"
+        },
+        "text": {
+          "type": "text"
+        }
+      },
+      "phrases": [
+        "(поставь|поставить|запусти|запустить|включи|засеки|установи|заведи|set|start) таймер [на] {d} [чтобы|для|и|на] {text}",
+        "таймер [на] {d} [чтобы|для|и|на] {text}",
+        "(set|start) [a] timer for {d} [to|for] {text}"
+      ],
+      "steps": [
+        {
+          "op": "timer.start",
+          "args": {
+            "seconds": "{d}",
+            "label": "{text}"
+          },
+          "caption": "Таймер {d.display}: {text}"
+        }
+      ],
+      "priority": 5,
+      "examples": [
+        "поставь таймер на 15 минут выключить духовку",
+        "таймер на 10 минут пицца"
+      ]
+    },
+    {
       "id": "timer.cancel",
       "category": "local",
       "title": "Отменить таймеры",

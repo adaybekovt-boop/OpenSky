@@ -41,6 +41,8 @@ public final class SkyDriveViewModel: ObservableObject {
     private var machine = SessionMachine()
     /// The last command that «↩ Отменить» would take back, or nil (UndoCenter).
     @Published public private(set) var undoTitle: String?
+    /// When the nearest running timer ends (the small island counts down to it); nil when none runs.
+    @Published public private(set) var timerEnd: Date?
     /// Progress of the application scan (first launch shows it).
     @Published public var scanDone = 0
     @Published public var scanTotal = 0
@@ -151,7 +153,15 @@ public final class SkyDriveViewModel: ObservableObject {
             rt.configureModel()
         }
         await onRuntimeReady?(rt)
-        if makeRuntime == nil { refreshAppsInBackground(rt) }
+        if makeRuntime == nil {
+            TimerCenter.shared.onChange = { [weak self] in
+                let end = TimerCenter.shared.nextFireDate
+                Task { @MainActor in self?.timerEnd = end }
+            }
+            refreshAppsInBackground(rt)
+            // Exchange rates are refreshed once in half a day, when the person allows the outside network at all.
+            if ModelSettings.load().providerEnabled { Task.detached(priority: .background) { await CurrencyRatesFetch.refreshIfStale() } }
+        }
         self.apps = rt.catalog.entries
         self.isAccessibilityTrusted = rt.axHand.isTrusted()
         self.isMicAuthorized = WarmMicrophone.authorizationStatus() == .authorized

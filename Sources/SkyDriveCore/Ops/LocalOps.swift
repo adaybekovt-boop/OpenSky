@@ -8,6 +8,18 @@ public final class TimerCenter: @unchecked Sendable {
     private let lock = NSLock()
     private var timers: [Int: (label: String, fireAt: Date, task: Task<Void, Never>)] = [:]
     private var nextID = 1
+    private var _onChange: (@Sendable () -> Void)?
+
+    /// Called (off the main thread) whenever a timer starts, ends or is cancelled: the island shows the nearest one.
+    public var onChange: (@Sendable () -> Void)? {
+        get { lock.withLock { _onChange } }
+        set { lock.withLock { _onChange = newValue } }
+    }
+
+    /// When the nearest running timer ends; nil when none runs.
+    public var nextFireDate: Date? { lock.withLock { timers.values.map(\.fireAt).min() } }
+
+    private func notify() { onChange?() }
 
     func start(seconds: Int, label: String, events: (any AgentEventSink)?) -> Int {
         lock.lock()
@@ -24,10 +36,11 @@ public final class TimerCenter: @unchecked Sendable {
         }
         timers[id] = (label, fireAt, task)
         lock.unlock()
+        notify()
         return id
     }
 
-    private func finish(_ id: Int) { lock.lock(); timers[id] = nil; lock.unlock() }
+    private func finish(_ id: Int) { lock.lock(); timers[id] = nil; lock.unlock(); notify() }
 
     @discardableResult public func cancelAll() -> Int {
         lock.lock()
@@ -35,6 +48,7 @@ public final class TimerCenter: @unchecked Sendable {
         timers.removeAll()
         lock.unlock()
         for (_, t) in all { t.task.cancel() }
+        notify()
         return all.count
     }
 
@@ -71,6 +85,16 @@ struct LocalOps: OperationHandler {
                 throw HandError.actionFailed("Неизвестная единица")
             }
             guard a.kind == b.kind else { throw HandError.actionFailed("Нельзя перевести \(a.kind) в \(b.kind)") }
+            if a.kind == "currency" {
+                // Rates are kept on the Mac; with none yet, they are fetched once, now, because the person asked.
+                var rates = CurrencyRates.stored()
+                if rates == nil { rates = await CurrencyRatesFetch.refresh() }
+                guard let rates, let converted = rates.convert(value, from: from, to: to) else {
+                    throw HandError.actionFailed("Курсов валют ещё нет: подключитесь к интернету и повторите")
+                }
+                let text = "\(MathEval.format(value)) \(from.uppercased()) = \(MathEval.format((converted * 100).rounded() / 100)) \(to.uppercased()) (\(rates.dateNote))"
+                return HandActionResult(tier: .urlAndWorkspace, summary: text, reply: text)
+            }
             let base = value * a.factor + (a.offset ?? 0)
             let result = (base - (b.offset ?? 0)) / b.factor
             let text = "\(MathEval.format(value)) \(from) = \(MathEval.format((result * 10000).rounded() / 10000)) \(to)"

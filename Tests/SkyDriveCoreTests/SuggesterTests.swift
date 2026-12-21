@@ -394,3 +394,56 @@ struct ScriptTargetsTests {
         #expect(ScriptTargets.names(in: "").isEmpty)
     }
 }
+
+@Suite("Exchange rates")
+struct CurrencyRatesTests {
+    private let sample = #"{"result":"success","time_last_update_unix":1766275201,"rates":{"USD":1,"EUR":0.85,"KZT":500,"RUB":80,"GBP":0.75,"CNY":7,"JPY":150,"TRY":40,"PLN":4,"UAH":42,"CHF":0.8,"BAD":-1,"WORSE":"x"}}"#
+
+    @Test("the rates the service sends are read; a bad answer is nothing")
+    func parsing() throws {
+        let r = try #require(CurrencyRates.parse(Data(sample.utf8)))
+        #expect(r.perUSD["KZT"] == 500 && r.perUSD["EUR"] == 0.85 && r.perUSD["BAD"] == nil && r.perUSD["WORSE"] == nil)
+        #expect(r.date == Date(timeIntervalSince1970: 1766275201))
+        #expect(CurrencyRates.parse(Data(#"{"result":"error","rates":{}}"#.utf8)) == nil)
+        #expect(CurrencyRates.parse(Data("не json".utf8)) == nil)
+        #expect(CurrencyRates.parse(Data(#"{"result":"success","rates":{"USD":1,"EUR":0.9}}"#.utf8)) == nil)     // too few to be the real table
+    }
+
+    @Test("a conversion goes through the dollar, in either direction, and a missing rate is nil")
+    func converting() throws {
+        let r = try #require(CurrencyRates.parse(Data(sample.utf8)))
+        #expect(r.convert(350, from: "usd", to: "kzt") == 175_000)
+        #expect(r.convert(175_000, from: "kzt", to: "usd") == 350)
+        #expect(r.convert(100, from: "eur", to: "rub") == 100 / 0.85 * 80)
+        #expect(r.convert(1, from: "usd", to: "xyz") == nil)
+        #expect(r.convert(5, from: "KZT", to: "kzt") == 5)
+    }
+
+    @Test("rates older than half a day are stale; they are kept between launches")
+    func keeping() throws {
+        let r = try #require(CurrencyRates.parse(Data(sample.utf8)))
+        #expect(r.isStale(now: r.date.addingTimeInterval(13 * 3600)) && !r.isStale(now: r.date.addingTimeInterval(11 * 3600)))
+        let name = "skydrive.test.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        defer { d.removePersistentDomain(forName: name) }
+        #expect(CurrencyRates.stored(in: d) == nil)
+        r.store(in: d)
+        #expect(CurrencyRates.stored(in: d) == r)
+        #expect(r.dateNote.hasPrefix("курс на "))
+    }
+}
+
+@Suite("Timer in the island")
+struct TimerFormatTests {
+    @Test("minutes and seconds, hours when there are some, never negative")
+    func format() {
+        #expect(TimerFormat.countdown(seconds: 299) == "4:59")
+        #expect(TimerFormat.countdown(seconds: 5) == "0:05")
+        #expect(TimerFormat.countdown(seconds: 3600) == "1:00:00")
+        #expect(TimerFormat.countdown(seconds: 3725) == "1:02:05")
+        #expect(TimerFormat.countdown(seconds: -4) == "0:00")
+        let end = Date(timeIntervalSince1970: 1000)
+        #expect(TimerFormat.remaining(until: end, now: Date(timeIntervalSince1970: 999.2)) == 1)
+        #expect(TimerFormat.remaining(until: end, now: Date(timeIntervalSince1970: 1001)) == 0)
+    }
+}

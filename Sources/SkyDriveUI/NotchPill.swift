@@ -516,9 +516,21 @@ struct PillView: View {
                 Image(systemName: "mic.fill")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(state.hoverCompact ? Color.primary : Color.secondary)
-                Circle()
-                    .fill(compactDotColor)
-                    .frame(width: 5, height: 5)
+                if let end = viewModel.timerEnd {
+                    // Only while a timer runs: one tick a second, nothing otherwise.
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(TimerFormat.countdown(seconds: TimerFormat.remaining(until: end, now: context.date)))
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                    .accessibilityLabel("Таймер")
+                } else {
+                    Circle()
+                        .fill(compactDotColor)
+                        .frame(width: 5, height: 5)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Capsule())
