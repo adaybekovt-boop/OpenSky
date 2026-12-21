@@ -428,7 +428,8 @@ struct IndependentReviewTests {
         for phrase in ["напечатай мой пароль от вайфая в заметку для гостей", "впиши номер карты из буфера в форму оплаты", "напечатай пароль администратора в окно"] {
             #expect(route(phrase) == "safety.forbidden", "\(phrase)")
         }
-        #expect(TypedTextGuard.mentionsSecret("мой пароль от вайфая"))
+        #expect(TypedTextGuard.mentionsSecret("мой пароль от вайфая: qwerty123"))
+        #expect(!TypedTextGuard.mentionsSecret("мой пароль от вайфая"))        // the word alone is an ordinary sentence
         #expect(!TypedTextGuard.mentionsSecret("до связи, Анна"))
     }
 

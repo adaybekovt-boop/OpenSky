@@ -59,14 +59,26 @@ public actor SQLiteStore {
 
     /// Steps from one version to the next. Each runs in its own transaction; before the first step on an existing
     /// file the database is copied aside (`skydrive.sqlite.bak-v<from>`), so a failed upgrade never loses data.
-    static let migrations: [(to: Int32, sql: String)] = [
+    /// `unlessColumn`: the step adds that column, so it is skipped when the table already has it (a file whose version
+    /// number was reset by hand, or a step that was applied and not recorded).
+    static let migrations: [(to: Int32, sql: String, unlessColumn: (table: String, name: String)?)] = [
         // v1: the tables of `bootstrapSchema` (created there, idempotently).
-        (1, ""),
+        (1, "", nil),
         // v2: remembered plans are listed and trimmed newest first.
-        (2, "CREATE INDEX IF NOT EXISTS idx_plan_cache_updated_at ON plan_cache(updated_at DESC);"),
+        (2, "CREATE INDEX IF NOT EXISTS idx_plan_cache_updated_at ON plan_cache(updated_at DESC);", nil),
         // v3: a remembered plan can be pinned: it is never pushed out when the memory is full.
-        (3, "ALTER TABLE plan_cache ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;"),
+        (3, "ALTER TABLE plan_cache ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;", (table: "plan_cache", name: "pinned")),
     ]
+
+    private static func hasColumn(_ db: OpaquePointer, table: String, name: String) -> Bool {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &stmt, nil) == SQLITE_OK, let stmt else { return false }
+        defer { sqlite3_finalize(stmt) }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let c = sqlite3_column_text(stmt, 1), String(cString: c) == name { return true }
+        }
+        return false
+    }
 
     static func userVersion(_ db: OpaquePointer) -> Int32 {
         var stmt: OpaquePointer?
@@ -81,7 +93,8 @@ public actor SQLiteStore {
         if path != ":memory:", from > 0 || hasRows(db) { backup(db: db, path: path, from: from) }
         for step in migrations where step.to > from {
             var sql = "BEGIN IMMEDIATE;\n"
-            if !step.sql.isEmpty { sql += step.sql + "\n" }
+            let alreadyThere = step.unlessColumn.map { hasColumn(db, table: $0.table, name: $0.name) } ?? false
+            if !step.sql.isEmpty, !alreadyThere { sql += step.sql + "\n" }
             sql += "PRAGMA user_version = \(step.to);\nCOMMIT;"
             var errMsg: UnsafeMutablePointer<CChar>?
             if sqlite3_exec(db, sql, nil, nil, &errMsg) != SQLITE_OK {

@@ -223,7 +223,16 @@ extension FileOps {
         }
         let dest = FileNaming.join(dir, name)
         ctx.markFirst()
-        let r = try await SystemOps.runProcess("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent"] + items + [dest], timeout: 900)
+        let r: (status: Int32, stdout: String)
+        if items.count == 1 {
+            r = try await SystemOps.runProcess("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", first, dest], timeout: 900)
+        } else {
+            // ditto takes one source; several go through zip, named relative to their shared folder (the Finder selection always has one).
+            let parents = Set(items.map { FileNaming.directory(of: $0) })
+            let base = parents.count == 1 ? dir : "/"
+            let names = items.map { parents.count == 1 ? "./" + FileNaming.lastComponent($0) : "." + $0 }
+            r = try await SystemOps.runProcess("/usr/bin/zip", ["-r", "-y", "-q", dest] + names, timeout: 900, currentDirectory: base)
+        }
         guard r.status == 0, fm.fileExists(atPath: dest) else {
             try? fm.removeItem(atPath: dest)
             throw HandError.actionFailed("Не удалось сжать")

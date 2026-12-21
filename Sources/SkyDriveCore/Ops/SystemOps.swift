@@ -269,12 +269,13 @@ struct SystemOps: OperationHandler {
         return HandActionResult(tier: .urlAndWorkspace, summary: summary, visibleConfirmed: toClipboard || saved, detail: saved ? path : nil)
     }
 
-    static func runProcess(_ path: String, _ args: [String], timeout: Double = 30) async throws -> (status: Int32, stdout: String) {
+    static func runProcess(_ path: String, _ args: [String], timeout: Double = 30, currentDirectory: String? = nil) async throws -> (status: Int32, stdout: String) {
         try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: path)
                 p.arguments = args
+                if let currentDirectory { p.currentDirectoryURL = URL(fileURLWithPath: currentDirectory, isDirectory: true) }
                 let out = Pipe()
                 p.standardOutput = out
                 p.standardError = FileHandle.nullDevice      // never read: a pipe nobody empties would stop a chatty process
