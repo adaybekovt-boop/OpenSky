@@ -854,6 +854,20 @@ public actor ExecutionEngine {
 
         case .clickElementByName(let query, let preferredRole):
             try await confirmRiskyClick(label: query, step: step, session: session)
+            // The button that would be pressed is looked at too, not only the words asked for: «нажми купи» presses «Купить».
+            if let snap = (try? axHand.captureActiveWindow(maxElements: 300))?.snapshot {
+                let refs: [Int]
+                switch ElementFinder.decide(query, role: preferredRole, in: snap.elements) {
+                case .unique(let ref): refs = [ref]
+                case .ambiguous(let several): refs = several
+                case .none: refs = []
+                }
+                for ref in refs {
+                    guard let title = snap.elements.first(where: { $0.ref == ref })?.title, RiskTable.clickRequest(label: title) != nil else { continue }
+                    try await confirmRiskyClick(label: title, step: step, session: session)
+                    break
+                }
+            }
             do {
                 return try axHand.clickByName(query, preferredRole: preferredRole, onFirstAction: markFirst)
             } catch HandError.elementNotFound(let what) {

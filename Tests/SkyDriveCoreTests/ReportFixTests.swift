@@ -296,6 +296,56 @@ struct SecondAuditTests {
     }
 }
 
+/// A window with one button, «Купить»; it remembers what it was told to press.
+private final class BuyWindow: WindowSnapshotEngine, @unchecked Sendable {
+    let engineName = "BuyWindow"
+    private let lock = NSLock()
+    private var _pressed: [String] = []
+    var pressed: [String] { lock.withLock { _pressed } }
+    private var snapshot: WindowSnapshot {
+        WindowSnapshot(appName: "Магазин", bundleID: "test.shop", windowTitle: "Корзина",
+                       elements: [SnapshotElement(ref: 1, axRole: "AXButton", russianRole: "кнопка", title: "Купить")],
+                       durationMs: 1, visitedNodeCount: 1, truncated: false, engineName: engineName)
+    }
+    func isAccessibilityTrusted() -> Bool { true }
+    func captureActiveWindow(maxElements: Int) throws -> WindowSnapshot { snapshot }
+    func captureApplication(pid: pid_t, appName: String, bundleID: String?, maxElements: Int) throws -> WindowSnapshot { snapshot }
+    func click(ref: Int) throws -> ClickedElementInfo { lock.withLock { _pressed.append("ref\(ref)") }; return ClickedElementInfo(ref: ref, russianRole: "кнопка", title: "Купить", actionUsed: "AXPress", durationMs: 1) }
+    func clickByName(_ query: String, preferredRole: String?) throws -> ClickedElementInfo {
+        lock.withLock { _pressed.append(query) }
+        return ClickedElementInfo(ref: 1, russianRole: "кнопка", title: "Купить", actionUsed: "AXPress", durationMs: 1)
+    }
+    func latestSnapshot() -> WindowSnapshot? { snapshot }
+    func stageActiveWindow(maxElements: Int) throws -> StagedSnapshot { StagedSnapshot(snapshot: snapshot) }
+    func adoptStaged(_ id: UUID) -> WindowSnapshot? { snapshot }
+    func focus(ref: Int) throws -> ClickedElementInfo { try click(ref: ref) }
+}
+
+@Suite("Click by name: the pressed button is judged, not the words")
+struct ClickByNameRiskTests {
+    private func run(answer: Bool) async -> (ExecutionOutcome, BuyWindow, ScriptedConfirmation) {
+        let window = BuyWindow()
+        let yes = ScriptedConfirmation(answer: answer)
+        let engine = ExecutionEngine(axHand: AccessibilityHand(snapshotEngine: window), traceRecorder: TraceRecorder(logFileURL: nil),
+                                     registry: OpRegistry(handlers: []), confirmation: yes)
+        let plan = ExecutionPlan(inputText: "нажми купи", routeName: "test", confidence: 1,
+                                 steps: [PlanStep(id: "s", action: .clickElementByName("купи", preferredRole: nil), description: "Нажимаю купи")])
+        return (await engine.execute(plan: plan), window, yes)
+    }
+
+    @Test("«нажми купи» asks before it presses «Купить»")
+    func asksFirst() async {
+        let (declined, windowA, askedA) = await run(answer: false)
+        #expect(askedA.asked.count == 1 && askedA.asked[0].action.contains("Купить"))
+        #expect(windowA.pressed.isEmpty)
+        #expect(declined.trace.status == .cancelled)
+        let (done, windowB, askedB) = await run(answer: true)
+        #expect(askedB.asked.count == 1)
+        #expect(windowB.pressed == ["купи"])
+        #expect(done.trace.status == .succeeded)
+    }
+}
+
 private actor TickBrowser: ChromiumBackend {
     nonisolated let name = "fixture"
     private var tabs: [TabInfo]
