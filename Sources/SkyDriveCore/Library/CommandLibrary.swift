@@ -401,6 +401,16 @@ public final class CommandLibrary: Sendable {
         return false
     }
 
+    /// Words behind the kept command that say when, how much or what else: without them it is another command
+    /// («усыпи мак через 20 минут» is not «усыпи мак»). Reasons and politeness still go.
+    private func droppedDetail(_ tail: [String]) -> Bool {
+        guard let first = tail.first else { return false }
+        if first == "и", tail.count > 1 { return true }
+        if ["через", "спустя", "после", "до", "про", "кроме", "каждый", "каждую", "каждое"].contains(first) { return true }
+        let amounts: Set<String> = ["раз", "раза", "вдвое", "втрое", "вполовину", "полчаса", "час", "часа", "часов", "минуту", "минуты", "минут", "секунд", "секунды", "процентов", "процента"]
+        return tail.contains { amounts.contains($0) || $0.contains(where: \.isNumber) }
+    }
+
     private func coreMatch(text: String, words: [Utterance.Located], resolver: SlotResolver) -> LibraryMatch? {
         guard words.count >= 2, words.count <= 24 else { return nil }
         let ns = text as NSString
@@ -413,6 +423,7 @@ public final class CommandLibrary: Sendable {
                 if Self.unsafeToDrop.contains(words[i].token.norm) { return nil }
             }
             if droppedSecondCommand(words, from: from, to: to, checkLeading: checkLeading) { return nil }
+            if droppedDetail(words[to...].map(\.token.norm)) { return nil }
             if to < words.count, Self.danglingEnd.contains(words[to - 1].token.norm) { return nil }
             let sub = ns.substring(with: NSRange(location: words[from].start, length: words[to - 1].end - words[from].start))
             let u = Utterance(sub)
