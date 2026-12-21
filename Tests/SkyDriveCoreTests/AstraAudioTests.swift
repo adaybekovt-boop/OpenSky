@@ -30,18 +30,26 @@ enum AstraPCM {
         return samples
     }
 
-    // The bundled earcons are 48 kHz 16-bit stereo PCM. Read their data chunk without starting audio I/O.
+    // Independently mix and decimate both generations of bundled 48 kHz PCM16
+    // resources. No output device or microphone is involved.
     static func cue(_ name: String) throws -> [Float] {
         let url = sounds.appendingPathComponent("\(name).wav")
         let data = try Data(contentsOf: url)
-        let start = try #require(data.range(of: Data("data".utf8))?.upperBound)
+        try #require(data.count >= 44 && data[20] == 1 && data[34] == 16)
+        let channels = Int(data[22])
+        try #require((1...2).contains(channels) && data[23] == 0)
+        try #require(data[24..<28].elementsEqual([128, 187, 0, 0]))
+        let sampleCount = 3 * channels
+        let step = 2 * sampleCount
+        let start = try #require(data.range(of: Data("data".utf8), in: 36..<data.count)?.upperBound)
+        try #require(start + 4 <= data.count)
         let count = data[start...].withUnsafeBytes { Int(UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self))) }
-        try #require(count > 0 && count <= 4 * 48_000 && start + 4 + count <= data.count)
+        try #require(count >= step && count <= 4 * 48_000 && start + 4 + count <= data.count)
         return data[(start + 4)..<(start + 4 + count)].withUnsafeBytes { bytes in
-            stride(from: 0, through: count - 12, by: 12).map { i in
+            stride(from: 0, through: count - step, by: step).map { i in
                 var sum = 0
-                for j in 0..<6 { sum += Int(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: i + j * 2, as: Int16.self))) }
-                return Float(sum) / (6 * 32_768)
+                for j in 0..<sampleCount { sum += Int(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: i + j * 2, as: Int16.self))) }
+                return Float(sum) / Float(sampleCount * 32_768)
             }
         }
     }

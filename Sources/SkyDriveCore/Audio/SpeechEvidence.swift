@@ -51,25 +51,31 @@ struct SpeechEvidence {
             }
         }
 
-        // The app ships 48 kHz stereo PCM16. A missing, changed or malformed
+        // The app ships mono or stereo PCM16 at 48 kHz. A missing or malformed
         // resource leaves the independent pitch/impulse checks in place.
         private static func samples(_ file: URL) -> [Float]? {
             guard file.isFileURL, let data = try? Data(contentsOf: file, options: .mappedIfSafe),
                   (44...200_000).contains(data.count), data.starts(with: "RIFF".utf8),
                   data[8..<16].elementsEqual("WAVEfmt ".utf8),
-                  data[20..<28].elementsEqual([1, 0, 2, 0, 128, 187, 0, 0]), data[34] == 16, data[35] == 0,
+                  data[20] == 1, data[21] == 0, (1...2).contains(data[22]), data[23] == 0,
+                  data[24..<28].elementsEqual([128, 187, 0, 0]), data[34] == 16, data[35] == 0,
+                  data[32] == 2 * data[22], data[33] == 0,
                   let start = data.range(of: Data("data".utf8), in: 36..<data.count)?.upperBound,
                   start + 4 <= data.count else { return nil }
+            // Mix exactly three frames per 16 kHz sample regardless of channel count.
+            let frame = Int(data[32])
+            let step = 3 * frame
+            let scale = Float(step / 2) * 32_768
             return data.withUnsafeBytes { bytes -> [Float]? in
                 let length = Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: start, as: UInt32.self)))
-                guard length >= 12, start + 4 + length <= data.count else { return nil }
-                return stride(from: start + 4, through: start + 4 + length - 12, by: 12).map { i in
+                guard length >= step, length.isMultiple(of: frame), start + 4 + length <= data.count else { return nil }
+                return stride(from: start + 4, through: start + 4 + length - step, by: step).map { i in
                     var sum = 0
-                    for j in 0..<6 {
+                    for j in 0..<(step / 2) {
                         let sample = bytes.loadUnaligned(fromByteOffset: i + 2 * j, as: Int16.self)
                         sum += Int(Int16(littleEndian: sample))
                     }
-                    return Float(sum) / (6 * 32_768)
+                    return Float(sum) / scale
                 }
             }
         }
