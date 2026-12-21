@@ -75,5 +75,6 @@ public actor GrokRealtimeBackend: RealtimeBackend {
     }
 
     /// The task is handed to the reader task and used there only.
+    // Not Sendable on its own in every SDK: `URLSessionWebSocketTask` (the reader task is the only user).
     private struct SocketHandle: @unchecked Sendable { let task: URLSessionWebSocketTask }
 }

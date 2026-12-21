@@ -74,6 +74,7 @@ public enum ScriptTemplate: Sendable, Equatable {
 /// Tier 2: In-process precompiled NSAppleScript execution on MainActor (macOS OSA / AppleEvent
 /// replies require main-thread RunLoop dispatch; background GCD queues can deadlock on Finder replies).
 /// Also provides a subprocess `osascript` benchmark helper to measure process spawn overhead.
+// Not Sendable on its own: the cache of compiled `NSAppleScript` objects is touched on the main actor only.
 public final class ScriptHand: @unchecked Sendable {
     @MainActor
     private var compiledCache: [String: NSAppleScript] = [:]

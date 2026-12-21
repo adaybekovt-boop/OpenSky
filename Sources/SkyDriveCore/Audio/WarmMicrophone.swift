@@ -34,6 +34,7 @@ public struct AudioChunk: Sendable {
 /// Always-warm AVAudioEngine microphone capture resampled to 16 kHz mono Float32.
 /// Audio hardware stays warm in standby; pressing the hotkey flips a lock-free flag (sub-millisecond start)
 /// and prepends a short pre-roll ring buffer so the first syllable is never clipped.
+// Not Sendable on its own: it owns an `AVAudioEngine` and its converter, and guards all of its state with one lock.
 public final class WarmMicrophone: @unchecked Sendable {
     public static let targetSampleRate: Double = 16_000
 

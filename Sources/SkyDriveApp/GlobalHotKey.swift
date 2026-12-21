@@ -3,6 +3,7 @@ import Foundation
 
 /// Global hotkey registration via Carbon `RegisterEventHotKey` (default: Option+Space).
 /// Does not require Input Monitoring permission.
+// Not Sendable on its own: it holds Carbon event handler references; they are touched on the main thread only.
 public final class GlobalHotKey: @unchecked Sendable {
     public private(set) var isRegistered = false
     private var hotKeyRef: EventHotKeyRef?

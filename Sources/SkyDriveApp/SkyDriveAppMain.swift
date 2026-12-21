@@ -157,17 +157,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
     }
 
-    private final class OpenProbe: @unchecked Sendable {
-        private let lock = NSLock()
-        private var calls: [String] = []
+    private final class OpenProbe: Sendable {
+        private let calls = Guarded<[String]>([])
         func intercept(_ event: HandIntercept) -> Bool {
-            lock.withLock {
-                if case .openApp(let app) = event { calls.append(app.bundleID) }
-                else { calls.append("unexpected") }
+            calls.withLock { list in
+                if case .openApp(let app) = event { list.append(app.bundleID) }
+                else { list.append("unexpected") }
             }
             return true
         }
-        func openedOnly(_ id: String) -> Bool { lock.withLock { calls == [id] } }
+        func openedOnly(_ id: String) -> Bool { calls.withLock { $0 == [id] } }
     }
 
     /// A fixed, non-interactive probe: no windows, capture, prompts, model, persistent history or app launch.
