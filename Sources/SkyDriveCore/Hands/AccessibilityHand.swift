@@ -75,31 +75,35 @@ public final class AccessibilityHand: Sendable {
         ref: Int,
         onFirstAction: (@Sendable () -> Void)? = nil
     ) throws -> HandActionResult {
+        try act(ref: ref, expected: nil, onFirstAction: onFirstAction)
+    }
+
+    public func focus(ref: Int, onFirstAction: (@Sendable () -> Void)? = nil) throws -> HandActionResult {
+        try act(ref: ref, expected: nil, focus: true, onFirstAction: onFirstAction)
+    }
+
+    /// Bind the reviewed revision through the last callback and native action
+    /// lookup. A replacement ref table cannot retarget an already reviewed press.
+    func act(ref: Int, expected: AXWindowIdentity?, focus: Bool = false, onFirstAction: (@Sendable () -> Void)?,
+             revalidate: () throws -> Void = {}) throws -> HandActionResult {
         try Task.checkCancellation()
         onFirstAction?()
         let frame = elementFrame(ref: ref)
-        let info = try snapshotEngine.click(ref: ref)
-        return HandActionResult(
-            tier: .accessibility,
-            summary: "Нажато @\(info.ref) \(info.russianRole) «\(info.title)» (\(String(format: "%.2f", info.durationMs)) мс)",
-            visibleConfirmed: true,
-            detail: "action=\(info.actionUsed)",
-            target: frame
-        )
-    }
-
-    /// Focuses element `ref` of the latest snapshot (a text field), or presses it when it cannot take focus.
-    public func focus(ref: Int, onFirstAction: (@Sendable () -> Void)? = nil) throws -> HandActionResult {
-        try Task.checkCancellation()
-        onFirstAction?()
-        let info = try snapshotEngine.focus(ref: ref)
-        return HandActionResult(
-            tier: .accessibility,
-            summary: "Поле @\(info.ref) «\(info.title)»",
-            visibleConfirmed: true,
-            detail: "action=\(info.actionUsed)",
-            target: elementFrame(ref: info.ref)
-        )
+        let info: ClickedElementInfo
+        if let native = snapshotEngine as? SwiftAXSnapshotEngine {
+            info = try native.act(ref: ref, expected: expected, focus: focus, revalidate: revalidate)
+        } else {
+            try revalidate()
+            if let expected, (snapshotEngine as? any AXIdentityProviding)?.currentIdentity() != expected {
+                throw HandError.actionFailed(ObservedWindow.changed)
+            }
+            try Task.checkCancellation()
+            info = try focus ? snapshotEngine.focus(ref: ref) : snapshotEngine.click(ref: ref)
+        }
+        let summary = focus ? "Поле @\(info.ref) «\(info.title)»"
+            : "Нажато @\(info.ref) \(info.russianRole) «\(info.title)» (\(String(format: "%.2f", info.durationMs)) мс)"
+        return HandActionResult(tier: .accessibility, summary: summary, visibleConfirmed: true,
+                                detail: "action=\(info.actionUsed)", target: frame)
     }
 
     public func clickByName(

@@ -1356,8 +1356,7 @@ public actor ExecutionEngine {
         }
         let effect = ElementEffect(control: target, window: observed, title: snap.windowTitle, page: currentPage())
         let beforeDocument = step.translation == nil ? nil : currentPage()?.document
-        var result = try focus ? axHand.focus(ref: ref, onFirstAction: ctx.onFirstAction)
-                               : axHand.click(ref: ref, onFirstAction: ctx.onFirstAction)
+        var result = try axHand.act(ref: ref, expected: observed.identity, focus: focus, onFirstAction: ctx.onFirstAction)
         if let translation = step.translation {
             for attempt in 0..<5 {
                 if attempt > 0 { try await waitForWindowChange(limit: .milliseconds(250)) }
@@ -1484,7 +1483,7 @@ public actor ExecutionEngine {
             let (again, current) = try read()
             guard current == origin, try ChatObservation.recipient(intent, in: again) == recipient else { throw changed }
             try checkStop()
-            _ = try axHand.click(ref: recipient.ref, onFirstAction: ctx.onFirstAction)
+            _ = try axHand.act(ref: recipient.ref, expected: current.identity, onFirstAction: ctx.onFirstAction)
             try await waitForWindowChange()
         }
         let initial = try inspect()
@@ -1521,10 +1520,11 @@ public actor ExecutionEngine {
             throw EngineError.refused("Черновик готов. Не нашёл однозначной кнопки отправки. Отправь вручную.")
         }
         let old = try surface.outgoingCount(matching: intent.text, identity: written)
-        let confirmed = try inspect()
-        guard confirmed == draft, confirmed.value.text.utf8.elementsEqual(intent.text.utf8) else { throw changed }
         try checkStop()
-        _ = try axHand.click(ref: send, onFirstAction: ctx.onFirstAction)
+        _ = try axHand.act(ref: send, expected: written, onFirstAction: ctx.onFirstAction) {
+            let confirmed = try inspect()
+            guard confirmed == draft, confirmed.value.text.utf8.elementsEqual(intent.text.utf8) else { throw changed }
+        }
         for delay in [0, 70, 180, 400] {
             if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
             try checkStop()

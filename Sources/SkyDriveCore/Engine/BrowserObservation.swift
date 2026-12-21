@@ -2,7 +2,7 @@ import Foundation
 
 /// Transient metadata from the same AX read as the numbered elements. URLs are
 /// comparisons for the engine, never additional context for a provider or trace.
-struct BrowserObservation: Sendable {
+struct BrowserObservation: Sendable, Equatable {
     var document: String?
     var videos: [Int: String] = [:]
     var links: [Int: String] = [:]

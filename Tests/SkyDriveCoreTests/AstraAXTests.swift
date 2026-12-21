@@ -109,6 +109,25 @@ final class AstraWindow: AXIdentityProviding, BrowserObservationSource, Sendable
         }
     }
 
+    @Test func replacingLiveTableDuringActionCannotRetarget() throws {
+        for focus in [false, true] {
+            let window = AstraWindow()
+            let hand = AccessibilityHand(snapshotEngine: window)
+            _ = try window.captureActiveWindow(maxElements: 300)
+            let seen = try #require(window.currentIdentity())
+            #expect(throws: HandError.self) {
+                try hand.act(ref: 34, expected: seen, focus: focus, onFirstAction: {
+                    window.state.withLock {
+                        $0.revision = UUID()
+                        $0.rows = [astraElement(34, "AXButton", "Удалить")]
+                    }
+                    _ = try? window.captureActiveWindow(maxElements: 300)
+                })
+            }
+            #expect(window.state.withLock { $0.clicks.isEmpty })
+        }
+    }
+
     @Test func staleApproval() async throws {
         for action in [StepAction.clickElementRef(34), .clickElementByName("Удалить", preferredRole: nil),
                        .op(OpCall("ax.click_find", ["query": "Удалить"]))] {

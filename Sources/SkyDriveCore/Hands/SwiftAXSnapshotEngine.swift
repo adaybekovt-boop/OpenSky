@@ -31,6 +31,7 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
                          window: WindowIdentity) {
         let sameWindow = liveWindow.map { $0.pid == window.pid && CFEqual($0.window, window.window) } ?? false
         let sameRevision = sameWindow && liveWindow?.title == window.title && liveWindow?.document == window.document
+            && liveWindow?.page == window.page
             && handles.count == liveElements.count && handles.allSatisfy { ref, entry in
                 guard let old = liveElements[ref] else { return false }
                 return CFEqual(old.element, entry.element) && old.meta.axRole == entry.meta.axRole &&
@@ -151,13 +152,19 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
         return entry.snapshot
     }
 
-    /// Same process, same AX window object, same title (a tab or chat switch in a browser changes the title).
+    /// Compare document as well as PID, AX window and title. A tab switch can preserve the title.
     private func isCurrent(_ w: WindowIdentity) -> Bool {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == w.pid,
               let app = NSRunningApplication(processIdentifier: w.pid), !app.isTerminated else { return false }
         guard let now = resolveTargetWindow(appElement: AXUIElementCreateApplication(w.pid)), CFEqual(now, w.window) else { return false }
-        return (copyStringAttribute(now, kAXTitleAttribute) ?? "") == w.title &&
-            copyStringAttribute(now, kAXDocumentAttribute) == w.document
+        guard (copyStringAttribute(now, kAXTitleAttribute) ?? "") == w.title,
+              copyStringAttribute(now, kAXDocumentAttribute) == w.document else { return false }
+        // Chromium can expose the document only on the web area. Two tabs
+        // with identical window titles can still have different destinations.
+        if w.document?.isEmpty != false, let url = w.page.document, !url.isEmpty {
+            return activeDocument(pid: w.pid) == url
+        }
+        return true
     }
 
     private func collect(
@@ -301,57 +308,61 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
 
     private func validate(_ entry: (element: AXUIElement, meta: SnapshotElement), window: WindowIdentity?) throws {
         try Task.checkCancellation()
+        guard let window else { throw HandError.actionFailed(ObservedWindow.changed) }
+        if let owner = AXQuick.element(AXQuick.attr(entry.element, kAXWindowAttribute as String)),
+           !CFEqual(owner, window.window) { throw HandError.actionFailed(ObservedWindow.changed) }
         let attrs = readBatchAttributes(entry.element)
         var owner: pid_t = 0
-        guard let window, let role = attrs.role, role == entry.meta.axRole,
+        guard let role = attrs.role, role == entry.meta.axRole,
               attrs.enabled != false, attrs.subrole != "AXSecureTextField", role != "AXSecureTextField",
               resolveLabel(role: role, subrole: attrs.subrole, attrs: attrs) == entry.meta.title,
+              resolveStates(role: role, subrole: attrs.subrole, attrs: attrs) == entry.meta.states,
+              role != "AXLink" || address(entry.element) == window.page.links[entry.meta.ref],
               AXUIElementGetPid(entry.element, &owner) == .success, owner == window.pid,
               isCurrent(window) else { throw HandError.actionFailed(ObservedWindow.changed) }
         try Task.checkCancellation()
     }
 
     public func click(ref: Int) throws -> ClickedElementInfo {
-        let clock = ContinuousClock()
-        let start = clock.now
-
-        lock.lock()
-        let entry = liveElements[ref]
-        let window = liveWindow
-        lock.unlock()
-
-        guard let entry else {
-            throw HandError.elementNotFound("@\(ref) (сначала соберите снимок окна)")
-        }
-        try validate(entry, window: window)
-        let actionUsed = try performBestClickAction(on: entry.element, role: entry.meta.axRole)
-        let elapsed = start.duration(to: clock.now)
-        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-
-        return ClickedElementInfo(
-            ref: ref,
-            russianRole: entry.meta.russianRole,
-            title: entry.meta.title,
-            actionUsed: actionUsed,
-            durationMs: ms
-        )
+        try act(ref: ref, expected: nil, focus: false, revalidate: {})
     }
 
-    /// A text field gets the keyboard focus (AXFocused); a field that refuses it is pressed like a button.
     public func focus(ref: Int) throws -> ClickedElementInfo {
-        lock.lock()
-        let entry = liveElements[ref]
-        let window = liveWindow
-        lock.unlock()
+        try act(ref: ref, expected: nil, focus: true, revalidate: {})
+    }
+
+    func act(ref: Int, expected: AXWindowIdentity?, focus: Bool,
+             revalidate: () throws -> Void) throws -> ClickedElementInfo {
+        let start = ContinuousClock.now
+        let (entry, window, stamp) = lock.withLock { (liveElements[ref], liveWindow, identity) }
         guard let entry else { throw HandError.elementNotFound("@\(ref) (сначала соберите снимок окна)") }
-        try validate(entry, window: window)
-        guard AXRoleMapper.textInputRoles.contains(entry.meta.axRole) else { throw HandError.actionFailed(KeyOps.manualClick) }
-        var settable: DarwinBoolean = false
-        if AXUIElementIsAttributeSettable(entry.element, kAXFocusedAttribute as CFString, &settable) == .success, settable.boolValue,
-           AXUIElementSetAttributeValue(entry.element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
-            return ClickedElementInfo(ref: ref, russianRole: entry.meta.russianRole, title: entry.meta.title, actionUsed: "AXFocused", durationMs: 0)
+        guard let stamp, expected == nil || expected == stamp else {
+            throw HandError.actionFailed(ObservedWindow.changed)
         }
-        throw HandError.actionFailed("Не удалось установить фокус в поле.")
+        func check() throws {
+            try Task.checkCancellation()
+            try revalidate()
+            try validate(entry, window: window)
+            guard currentIdentity() == stamp else { throw HandError.actionFailed(ObservedWindow.changed) }
+        }
+        let actionUsed: String
+        if focus {
+            var settable: DarwinBoolean = false
+            guard AXRoleMapper.textInputRoles.contains(entry.meta.axRole),
+                  AXUIElementIsAttributeSettable(entry.element, kAXFocusedAttribute as CFString, &settable) == .success,
+                  settable.boolValue else { throw HandError.actionFailed("Не удалось установить фокус в поле.") }
+            try check()
+            guard AXUIElementSetAttributeValue(entry.element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
+                throw HandError.actionFailed("Не удалось установить фокус в поле.")
+            }
+            actionUsed = "AXFocused"
+        } else {
+            actionUsed = try performBestClickAction(on: entry.element, role: entry.meta.axRole, check: check)
+        }
+        let elapsed = start.duration(to: .now)
+        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
+        return ClickedElementInfo(ref: ref, russianRole: entry.meta.russianRole, title: entry.meta.title,
+                                  actionUsed: actionUsed, durationMs: ms)
     }
 
     public func clickByName(_ query: String, preferredRole: String? = nil) throws -> ClickedElementInfo {
@@ -397,7 +408,7 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
 
     // MARK: - Internal helpers
 
-    private func performBestClickAction(on element: AXUIElement, role: String) throws -> String {
+    private func performBestClickAction(on element: AXUIElement, role: String, check: () throws -> Void) throws -> String {
         let preferredActions = [
             kAXPressAction as String,
             kAXConfirmAction as String,
@@ -423,7 +434,7 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
         AXUIElementSetMessagingTimeout(element, 6)
         var lastError: AXError = .failure
         for action in candidates {
-            try Task.checkCancellation()
+            try check()
             let err = AXUIElementPerformAction(element, action as CFString)
             if err == .success { return action }
             lastError = err
@@ -434,9 +445,11 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
         if lastError == .actionUnsupported, AXRoleMapper.textInputRoles.contains(role) {
             try Task.checkCancellation()
             var settable: DarwinBoolean = false
-            if AXUIElementIsAttributeSettable(element, kAXFocusedAttribute as CFString, &settable) == .success, settable.boolValue,
-               AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
-                return "AXFocus"
+            if AXUIElementIsAttributeSettable(element, kAXFocusedAttribute as CFString, &settable) == .success, settable.boolValue {
+                try check()
+                if AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
+                    return "AXFocus"
+                }
             }
         }
         if !isAccessibilityTrusted() { throw HandError.accessibilityPermissionDenied }
