@@ -101,6 +101,7 @@ public final class TimerCenter: Sendable {
 }
 
 struct LocalOps: OperationHandler {
+    var timers: TimerCenter = .shared
     let ops = ["calc.eval", "convert.unit", "random.roll", "info.get", "time.in_city", "timer.start", "timer.adjust", "timer.cancel", "timer.status", "say"]
 
     func tier(of op: OpCall) -> HandTier { .urlAndWorkspace }
@@ -174,17 +175,17 @@ struct LocalOps: OperationHandler {
             if op.name == "timer.adjust" {
                 let previous = try OpArgs.int(op, "id")
                 if op["extend"] == "1" {
-                    guard let remaining = TimerCenter.shared.remainingSeconds(id: previous), secs <= 86400 else {
+                    guard let remaining = timers.remainingSeconds(id: previous), secs <= 86400 else {
                         throw HandError.actionFailed("Этот таймер уже завершён или отменён.")
                     }
                     secs += remaining
                 }
-                guard let updated = TimerCenter.shared.adjust(id: previous, seconds: secs, events: ctx.events) else {
+                guard let updated = timers.adjust(id: previous, seconds: secs, events: ctx.events) else {
                     throw HandError.actionFailed("Этот таймер уже завершён или отменён.")
                 }
                 id = updated
             } else {
-                id = TimerCenter.shared.start(seconds: secs, label: label, events: ctx.events)
+                id = timers.start(seconds: secs, label: label, events: ctx.events)
             }
             let text = "Таймер на \(SlotResolver.formatDuration(secs))"
             var result = HandActionResult(tier: .urlAndWorkspace, summary: text, reply: text)
@@ -194,14 +195,14 @@ struct LocalOps: OperationHandler {
         case "timer.cancel":
             if let token = op["id"] {
                 guard let id = Int(token) else { throw HandError.actionFailed("Неизвестный таймер") }
-                let text = TimerCenter.shared.cancel(id) ? "Таймер отменён" : "Этот таймер уже завершён"
+                let text = timers.cancel(id) ? "Таймер отменён" : "Этот таймер уже завершён"
                 return HandActionResult(tier: .urlAndWorkspace, summary: text, reply: text)
             }
-            let n = TimerCenter.shared.cancelAll()
+            let n = timers.cancelAll()
             let text = n == 0 ? "Таймеров нет" : "Таймеров отменено: \(n)"
             return HandActionResult(tier: .urlAndWorkspace, summary: text, reply: text)
         case "timer.status":
-            let list = TimerCenter.shared.status()
+            let list = timers.status()
             let text = list.isEmpty ? "Таймеров нет" : list.joined(separator: "\n")
             return HandActionResult(tier: .urlAndWorkspace, summary: text, reply: text)
         case "info.get":

@@ -110,3 +110,16 @@ struct InsertionEvidence: Sendable {
         !text.isEmpty && value?.utf8.elementsEqual(text.utf8) == true
     }
 }
+
+/// Compare the actual selection and pasteboard, without retaining either after this step.
+enum SelectionEvidence {
+    static func copied(_ selected: String?, before: Int, after: Int, value: String?) -> Bool {
+        guard before != after, let selected, !selected.isEmpty, let value else { return false }
+        return value.utf8.elementsEqual(selected.utf8)
+    }
+
+    static func all(_ text: String?, range: NSRange?) -> Bool {
+        guard let text, !text.isEmpty else { return false }
+        return range == NSRange(location: 0, length: text.utf16.count)
+    }
+}

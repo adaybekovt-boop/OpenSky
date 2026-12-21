@@ -80,3 +80,20 @@ actor AstraTabs: ChromiumBackend {
         }
     }
 }
+
+extension AstraTabTests {
+    @Test func closedTabsNeverRestoreIntoAnotherBrowserOrRestrictedWindow() async throws {
+        let stack = ClosedTabStack()
+        let ops = ChromiumOps(closedTabs: stack)
+        let tab = TabInfo(windowID: "41", windowIndex: 1, tabID: "3", index: 3,
+                          title: "Archive", url: "https://example.org/archive", active: true)
+        stack.push([tab], browser: "com.brave.Browser")
+        let tabs = AstraTabs()
+        let restore = OpCall("br.tab.restore", ["browser": "com.apple.Safari"])
+        let wrongBrowser = try? await ops.perform(restore, context: context(tabs))
+        let wrongWindow = try? await ops.perform(OpCall("br.tab.restore"), context: context(tabs, windows: ["42"]))
+        #expect(wrongBrowser == nil && wrongWindow == nil)
+        #expect(await tabs.opens.isEmpty)
+        #expect(stack.pop()?.url == tab.url)
+    }
+}

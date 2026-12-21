@@ -136,3 +136,15 @@ extension AstraWindow: InputTargetProviding {
         #expect(!scope.covers(stepID: "send", action: "msg.send", args: ["text": "a", "to": "z"], front: nil))
     }
 }
+
+extension AstraPolicyTests {
+    @Test func verifyCopyAndSelectionAtTheInputBoundary() {
+        #expect(!SelectionEvidence.copied("выбор", before: 2, after: 2, value: "выбор"))
+        #expect(!SelectionEvidence.copied("выбор", before: 2, after: 3, value: "другое"))
+        #expect(!SelectionEvidence.copied("\u{00e9}", before: 2, after: 3, value: "e\u{301}"))
+        #expect(!SelectionEvidence.copied(nil, before: 2, after: 3, value: ""))
+        #expect(SelectionEvidence.copied("выбор", before: 2, after: 3, value: "выбор"))
+        #expect(!SelectionEvidence.all("😀Я", range: NSRange(location: 0, length: 2)))
+        #expect(SelectionEvidence.all("😀Я", range: NSRange(location: 0, length: 3)))
+    }
+}

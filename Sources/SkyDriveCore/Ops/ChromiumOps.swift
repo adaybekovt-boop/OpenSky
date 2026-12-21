@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 
 struct ChromiumOps: OperationHandler {
+    var closedTabs: ClosedTabStack = .shared
     let ops = [
         "br.window", "br.window.close", "br.tab.new", "br.tab.close", "br.tabs.close", "br.tab.goto", "br.tab.step",
         "br.tab.pin", "br.tab.restore", "br.tab.nav", "br.tab.duplicate", "br.tab.copy_url", "br.tabs.list",
@@ -234,7 +235,7 @@ struct ChromiumOps: OperationHandler {
             let tabs = visibleTabs(try await be.listTabs(bundleID: app.bundleID), ctx, frontOnly: true)
             guard let active = tabs.first(where: \.active) ?? tabs.last else { throw HandError.actionFailed("Нет открытых вкладок") }
             try await be.closeTabs(bundleID: app.bundleID, tabs: [active])
-            ClosedTabStack.shared.push([active])
+            closedTabs.push([active], browser: app.bundleID)
             return HandActionResult(tier: .appScript, summary: "Закрыта вкладка: \(active.title.prefix(50))")
                 .withUndo(Self.reopenRecord(app, [active], title: "Закрыта вкладка: \(active.title.prefix(40))"))
 
@@ -253,7 +254,7 @@ struct ChromiumOps: OperationHandler {
                 closing = confirmed
             }
             try await be.closeTabs(bundleID: app.bundleID, tabs: closing)
-            ClosedTabStack.shared.push(closing)
+            closedTabs.push(closing, browser: app.bundleID)
             return HandActionResult(tier: .appScript, summary: "Закрыто вкладок: \(closing.count)", detail: closing.map(\.title).joined(separator: " | "))
                 .withUndo(Self.reopenRecord(app, closing, title: "Закрыто вкладок: \(closing.count)"))
 
@@ -355,8 +356,12 @@ struct ChromiumOps: OperationHandler {
             return HandActionResult(tier: .appScript, summary: "Вкладок: \(tabs.count)", reply: lines.joined(separator: "\n"))
 
         case "br.tab.restore":
-            if let last = ClosedTabStack.shared.pop() {
+            if let last = closedTabs.pop(browser: app.bundleID, windows: ctx.options.browserScope.windowIDs) {
                 return try await openVerifiedTab(last.url, in: app, via: be, context: ctx)
+            }
+            // A keyboard shortcut cannot be confined to an injected backend or restricted window.
+            guard ctx.options.chromiumBackend == nil, ctx.options.browserScope.windowIDs == nil else {
+                throw HandError.actionFailed("Для этого окна нет закрытых вкладок.")
             }
             // Nothing closed by SkyDrive: ask the browser itself (⇧⌘T) — needs event-posting permission.
             return try await KeyOps().perform(OpCall("keys.press", ["combo": "cmd+shift+t", "app": app.bundleID]), context: ctx)
@@ -370,7 +375,7 @@ struct ChromiumOps: OperationHandler {
             ctx.markFirst()
             // Close only the displayed (and ticked) IDs, never a new tab that appeared after this final check.
             try await be.closeTabs(bundleID: app.bundleID, tabs: confirmed)
-            ClosedTabStack.shared.push(confirmed)
+            closedTabs.push(confirmed, browser: app.bundleID)
             return HandActionResult(tier: .appScript, summary: "Запрошено закрытие вкладок окна: \(confirmed.count)")
                 .withUndo(Self.reopenRecord(app, confirmed, title: "Закрыто окно: \(confirmed.count) вкл."))
 
@@ -384,7 +389,7 @@ struct ChromiumOps: OperationHandler {
             }
             ctx.markFirst()
             for u in urls { try await be.openTab(bundleID: app.bundleID, url: u, windowID: nil) }
-            ClosedTabStack.shared.discard(urls: urls)
+            closedTabs.discard(urls: urls, browser: app.bundleID)
             return HandActionResult(tier: .appScript, summary: "Вкладки возвращены: \(urls.count)")
 
         case "br.tab.pin":

@@ -120,14 +120,14 @@ struct KeyOps: OperationHandler {
             guard posted.withLock({ $0 }) else { throw HandError.actionFailed(ObservedWindow.changed) }
             if let clipboard {
                 guard target.stillFocused(), NSPasteboard.general.changeCount != clipboard,
-                      let selected, !selected.isEmpty, NSPasteboard.general.string(forType: .string) == selected else {
+                      SelectionEvidence.copied(selected, before: clipboard, after: NSPasteboard.general.changeCount,
+                                               value: NSPasteboard.general.string(forType: .string)) else {
                     throw HandError.actionFailed("Не удалось подтвердить копирование выделения.")
                 }
                 return HandActionResult(tier: .keyEvents, summary: "Выделение скопировано.", visualEvidence: .targetActive)
             }
             if canonical == "cmd+a", target.isTextInput {
-                guard target.stillFocused(), let value = PasteOps.focusedValue(), !value.isEmpty,
-                      target.selection == NSRange(location: 0, length: value.utf16.count) else {
+                guard target.stillFocused(), SelectionEvidence.all(PasteOps.focusedValue(), range: target.selection) else {
                     throw HandError.actionFailed("Не удалось подтвердить выделение всего текста.")
                 }
                 return HandActionResult(tier: .keyEvents, summary: "Весь текст выделен.", visualEvidence: .targetActive)

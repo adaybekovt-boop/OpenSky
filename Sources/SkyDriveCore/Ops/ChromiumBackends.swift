@@ -276,20 +276,38 @@ public struct CDPChromiumBackend: ChromiumBackend {
 /// Tabs closed by the agent, newest last, so «верни закрытую вкладку» works without any permission.
 public final class ClosedTabStack: Sendable {
     public static let shared = ClosedTabStack()
-    private let stack = Guarded<[(url: String, title: String)]>([])
-    public func push(_ tabs: [TabInfo]) {
+    private struct Entry {
+        let url: String
+        let title: String
+        let browser: String?
+        let window: String
+    }
+    private let stack = Guarded<[Entry]>([])
+    public func push(_ tabs: [TabInfo]) { push(tabs, browser: nil) }
+    func push(_ tabs: [TabInfo], browser: String?) {
         stack.withLock { s in
-            for t in tabs where !t.url.isEmpty && t.url != "about:blank" { s.append((t.url, t.title)) }
+            for t in tabs where !t.url.isEmpty && t.url != "about:blank" {
+                s.append(Entry(url: t.url, title: t.title, browser: browser, window: t.windowID))
+            }
             if s.count > 50 { s.removeFirst(s.count - 50) }
         }
     }
-    func pop() -> (url: String, title: String)? { stack.withLock { $0.popLast() } }
+    func pop() -> (url: String, title: String)? { pop(browser: nil, windows: nil) }
+    func pop(browser: String?, windows: Set<String>?) -> (url: String, title: String)? {
+        stack.withLock { s in
+            guard let i = s.lastIndex(where: {
+                (browser == nil || $0.browser == nil || $0.browser == browser) && windows?.contains($0.window) != false
+            }) else { return nil }
+            let entry = s.remove(at: i)
+            return (entry.url, entry.title)
+        }
+    }
     public func clear() { stack.withLock { $0.removeAll() } }
     /// Tabs that came back another way (undo): «верни закрытую вкладку» must not open them a second time.
-    func discard(urls: [String]) {
+    func discard(urls: [String], browser: String? = nil) {
         stack.withLock { s in
             for u in urls.reversed() {
-                if let i = s.lastIndex(where: { $0.url == u }) { s.remove(at: i) }
+                if let i = s.lastIndex(where: { $0.url == u && (browser == nil || $0.browser == browser) }) { s.remove(at: i) }
             }
         }
     }
