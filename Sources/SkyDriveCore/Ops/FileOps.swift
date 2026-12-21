@@ -7,13 +7,17 @@ struct FileOps: OperationHandler {
         "fs.trash_selected", "fs.trash_named", "fs.rename_selected", "fs.selection_info", "fs.copy_selected_path",
         "fs.front_folder", "fs.finder_new_window", "fs.compress_selected", "fs.eject", "fs.toggle_hidden",
         "fs.startup_disk", "fs.restore",
+        // On the whole selection, without a model; each takes an optional `paths` (one per line) instead of the Finder selection.
+        "fs.rename_by_date", "fs.convert_images", "fs.merge_pdfs", "fs.trash_paths",
     ]
 
     func tier(of op: OpCall) -> HandTier {
         switch op.name {
         case "fs.trash_selected", "fs.rename_selected", "fs.selection_info", "fs.copy_selected_path",
-             "fs.front_folder", "fs.finder_new_window", "fs.compress_selected":
+             "fs.front_folder", "fs.finder_new_window":
             return .appScript
+        case "fs.compress_selected", "fs.rename_by_date", "fs.convert_images", "fs.merge_pdfs":
+            return Self.batchTier(op)
         default:
             return .urlAndWorkspace
         }
@@ -213,15 +217,8 @@ struct FileOps: OperationHandler {
                 return Self.restoreRecord(title: "Переименовано: \(name)", moves: [(renamed, URL(fileURLWithPath: path).path)])
             }
             return HandActionResult(tier: .appScript, summary: "Переименовано: \(name)").withUndo(back)
-        case "fs.compress_selected":
-            let list = try await selection(ctx)
-            guard let first = list.first else { throw HandError.actionFailed("В Finder ничего не выбрано") }
-            let src = URL(fileURLWithPath: first)
-            let zip = src.deletingPathExtension().appendingPathExtension("zip")
-            ctx.markFirst()
-            let r = try await SystemOps.runProcess("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", first, zip.path])
-            guard r.status == 0 else { throw HandError.actionFailed("Не удалось сжать") }
-            return HandActionResult(tier: .appScript, summary: "Архив: \(zip.lastPathComponent)", detail: zip.path)
+        case "fs.compress_selected", "fs.rename_by_date", "fs.convert_images", "fs.merge_pdfs", "fs.trash_paths":
+            return try await performBatch(op, context: ctx)
         default:
             throw HandError.unsupported("Неизвестная операция \(op.name)")
         }
@@ -233,7 +230,7 @@ struct FileOps: OperationHandler {
                                                                   "to": moves.map(\.to).joined(separator: "\n")])])
     }
 
-    private func selection(_ ctx: ExecContext) async throws -> [String] {
+    func selection(_ ctx: ExecContext) async throws -> [String] {
         let raw = try await ctx.hands.script.runSource("""
         tell application "Finder"
           set out to ""
