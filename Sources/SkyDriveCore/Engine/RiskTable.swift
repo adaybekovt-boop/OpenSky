@@ -127,6 +127,20 @@ public enum RiskTable {
         return (0...(ws.count - seq.count)).contains { Array(ws[$0..<($0 + seq.count)]) == seq }
     }
 
+    /// A payment or credential action stays with the person even when an approval
+    /// provider is configured. A button can be exposed as a web link or group.
+    static func humanOnly(label: String, role: String, context: String) -> Bool {
+        let ws = words(label)
+        if ws.contains(where: { ["пароль", "пароля", "password", "passkey", "pin", "cvv", "cvc", "otp"].contains($0) }) { return true }
+        if ["AXTab", "AXTabGroup", "AXHeading"].contains(role) { return false }
+        if riskyWords.contains(where: { seq, action in
+            ["Купить", "Оплатить", "Оформить заказ", "Перевести деньги"].contains(action) && contains(seq, in: ws)
+        }) { return true }
+        let money = moneyWords.union(["платеж", "оплата", "оплаты", "банк", "банка", "payment", "checkout", "transfer"])
+        let cash = (words(context) + ws).contains(where: money.contains) || (label + context).contains(where: moneyMarks.contains)
+        return cash && (ws.contains(where: transferWords.contains) || clickRequest(label: label) != nil)
+    }
+
     /// A click on a button with a risky label needs confirmation. Returns the request when it does.
     /// `axRole` is the element's role when it is known; a tab, a row or a heading never asks.
     public static func clickRequest(label: String, axRole: String? = nil) -> ConfirmationRequest? {

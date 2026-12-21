@@ -7,7 +7,7 @@ import Foundation
 /// surgical Chromium/Electron accessibility activation with automatic restoration,
 /// privacy-safe text field masking, 300-line cap, and live AXUIElement press-by-ref.
 // Not Sendable on its own: its table of live refs holds AXUIElement references (Core Foundation objects), kept behind its own lock.
-public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Sendable {
+public final class SwiftAXSnapshotEngine: AXIdentityProviding, @unchecked Sendable {
     public let engineName = "SwiftAX"
 
     private let lock = NSLock()
@@ -15,6 +15,26 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
     private var liveElements: [Int: (element: AXUIElement, meta: SnapshotElement)] = [:]
     /// Which window the live refs belong to: a ref is pressed only while that window is still the one in front of its app.
     private var liveWindow: WindowIdentity?
+    private var identity: AXWindowIdentity?
+
+    func currentIdentity() -> AXWindowIdentity? { lock.withLock { identity } }
+
+    // Called with the table locked, both for normal reads and for adopted speculative ones.
+    private func publish(_ snapshot: WindowSnapshot, handles: [Int: (element: AXUIElement, meta: SnapshotElement)],
+                         window: WindowIdentity) {
+        let sameWindow = liveWindow.map { $0.pid == window.pid && CFEqual($0.window, window.window) } ?? false
+        let sameRevision = sameWindow && liveWindow?.title == window.title && liveWindow?.document == window.document
+            && handles.count == liveElements.count && handles.allSatisfy { ref, entry in
+                guard let old = liveElements[ref] else { return false }
+                return CFEqual(old.element, entry.element) && old.meta.axRole == entry.meta.axRole &&
+                    old.meta.title == entry.meta.title && old.meta.states == entry.meta.states
+            }
+        identity = AXWindowIdentity(window: sameWindow ? identity?.window ?? UUID() : UUID(),
+                                    revision: sameRevision ? identity?.revision ?? UUID() : UUID())
+        lastSnapshot = snapshot
+        liveElements = handles
+        liveWindow = window
+    }
     /// Speculative reads kept aside (never in the live table) until the final command adopts one.
     private var staged: [(id: UUID, snapshot: WindowSnapshot, handles: [Int: (element: AXUIElement, meta: SnapshotElement)], window: WindowIdentity)] = []
 
@@ -22,6 +42,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
         let pid: pid_t
         let window: AXUIElement
         let title: String
+        let document: String?
     }
 
     private static let batchAttributeNames: [String] = [
@@ -79,9 +100,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
     ) throws -> WindowSnapshot {
         let read = try collect(pid: pid, appName: appName, bundleID: bundleID, maxElements: maxElements)
         lock.lock()
-        self.lastSnapshot = read.snapshot
-        self.liveElements = read.handles
-        self.liveWindow = read.window
+        publish(read.snapshot, handles: read.handles, window: read.window)
         lock.unlock()
         return read.snapshot
     }
@@ -105,9 +124,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
         lock.unlock()
         guard let entry, isCurrent(entry.window) else { return nil }
         lock.lock()
-        lastSnapshot = entry.snapshot
-        liveElements = entry.handles
-        liveWindow = entry.window
+        publish(entry.snapshot, handles: entry.handles, window: entry.window)
         staged.removeAll { $0.id == id }
         lock.unlock()
         return entry.snapshot
@@ -115,9 +132,11 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
 
     /// Same process, same AX window object, same title (a tab or chat switch in a browser changes the title).
     private func isCurrent(_ w: WindowIdentity) -> Bool {
-        guard let app = NSRunningApplication(processIdentifier: w.pid), !app.isTerminated else { return false }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == w.pid,
+              let app = NSRunningApplication(processIdentifier: w.pid), !app.isTerminated else { return false }
         guard let now = resolveTargetWindow(appElement: AXUIElementCreateApplication(w.pid)), CFEqual(now, w.window) else { return false }
-        return (copyStringAttribute(now, kAXTitleAttribute) ?? "") == w.title
+        return (copyStringAttribute(now, kAXTitleAttribute) ?? "") == w.title &&
+            copyStringAttribute(now, kAXDocumentAttribute) == w.document
     }
 
     private func collect(
@@ -151,6 +170,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
         }
 
         let windowTitle = copyStringAttribute(windowElement, kAXTitleAttribute) ?? ""
+        let document = copyStringAttribute(windowElement, kAXDocumentAttribute)
         let limit = max(1, min(maxElements, 300))
 
         var collected: [SnapshotElement] = []
@@ -170,6 +190,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
                 truncated = true
                 break
             }
+            if visited.isMultiple(of: 32) { try Task.checkCancellation() }
             let current = queue[head]
             head += 1
             visited += 1
@@ -233,7 +254,19 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
             enhancedFlagToggled: toggledAttr
         )
 
-        return (snapshot, handleMap.mapValues { (element: $0.0, meta: $0.1) }, WindowIdentity(pid: pid, window: windowElement, title: windowTitle))
+        return (snapshot, handleMap.mapValues { (element: $0.0, meta: $0.1) }, WindowIdentity(pid: pid, window: windowElement, title: windowTitle, document: document))
+    }
+
+    private func validate(_ entry: (element: AXUIElement, meta: SnapshotElement), window: WindowIdentity?) throws {
+        try Task.checkCancellation()
+        let attrs = readBatchAttributes(entry.element)
+        var owner: pid_t = 0
+        guard let window, let role = attrs.role, role == entry.meta.axRole,
+              attrs.enabled != false, attrs.subrole != "AXSecureTextField", role != "AXSecureTextField",
+              resolveLabel(role: role, subrole: attrs.subrole, attrs: attrs) == entry.meta.title,
+              AXUIElementGetPid(entry.element, &owner) == .success, owner == window.pid,
+              isCurrent(window) else { throw HandError.actionFailed(ObservedWindow.changed) }
+        try Task.checkCancellation()
     }
 
     public func click(ref: Int) throws -> ClickedElementInfo {
@@ -248,12 +281,8 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
         guard let entry else {
             throw HandError.elementNotFound("@\(ref) (сначала соберите снимок окна)")
         }
-        // The ref was numbered in one window: another window, tab or chat in front means another element.
-        if let window, !isCurrent(window) {
-            throw HandError.actionFailed("Окно изменилось после снимка: @\(ref) мог указывать на другое. Сначала новый снимок окна.")
-        }
-
-        let actionUsed = try performBestClickAction(on: entry.element)
+        try validate(entry, window: window)
+        let actionUsed = try performBestClickAction(on: entry.element, role: entry.meta.axRole)
         let elapsed = start.duration(to: clock.now)
         let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
 
@@ -273,15 +302,14 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
         let window = liveWindow
         lock.unlock()
         guard let entry else { throw HandError.elementNotFound("@\(ref) (сначала соберите снимок окна)") }
-        if let window, !isCurrent(window) {
-            throw HandError.actionFailed("Окно изменилось после снимка: @\(ref) мог указывать на другое. Сначала новый снимок окна.")
-        }
+        try validate(entry, window: window)
+        guard AXRoleMapper.textInputRoles.contains(entry.meta.axRole) else { throw HandError.actionFailed(KeyOps.manualClick) }
         var settable: DarwinBoolean = false
         if AXUIElementIsAttributeSettable(entry.element, kAXFocusedAttribute as CFString, &settable) == .success, settable.boolValue,
            AXUIElementSetAttributeValue(entry.element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
             return ClickedElementInfo(ref: ref, russianRole: entry.meta.russianRole, title: entry.meta.title, actionUsed: "AXFocused", durationMs: 0)
         }
-        return try click(ref: ref)
+        throw HandError.actionFailed("Не удалось установить фокус в поле.")
     }
 
     public func clickByName(_ query: String, preferredRole: String? = nil) throws -> ClickedElementInfo {
@@ -327,7 +355,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
 
     // MARK: - Internal helpers
 
-    private func performBestClickAction(on element: AXUIElement) throws -> String {
+    private func performBestClickAction(on element: AXUIElement, role: String) throws -> String {
         let preferredActions = [
             kAXPressAction as String,
             kAXConfirmAction as String,
@@ -353,45 +381,25 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
         AXUIElementSetMessagingTimeout(element, 6)
         var lastError: AXError = .failure
         for action in candidates {
+            try Task.checkCancellation()
             let err = AXUIElementPerformAction(element, action as CFString)
-            if err == .success {
-                return action
-            }
+            if err == .success { return action }
             lastError = err
+            // A timeout can follow a successful write. Only an explicitly unsupported
+            // action is safe to replace by another native action.
+            if err != .actionUnsupported { break }
         }
-
-        // «Спросить Gemini»: a text field has no press action (-25206); a click on it means «put the caret here».
-        var settable: DarwinBoolean = false
-        if AXUIElementIsAttributeSettable(element, kAXFocusedAttribute as CFString, &settable) == .success, settable.boolValue,
-           AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
-            return "AXFocus"
-        }
-
-        if lastError == .apiDisabled || lastError == .cannotComplete {
-            if !isAccessibilityTrusted() {
-                throw HandError.accessibilityPermissionDenied
+        if lastError == .actionUnsupported, AXRoleMapper.textInputRoles.contains(role) {
+            try Task.checkCancellation()
+            var settable: DarwinBoolean = false
+            if AXUIElementIsAttributeSettable(element, kAXFocusedAttribute as CFString, &settable) == .success, settable.boolValue,
+               AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
+                return "AXFocus"
             }
         }
-        // The element has no working action (web buttons, custom controls): a click sent to its app at its centre.
-        // The user's pointer does not move.
-        if Self.clickByEvent(element) { return "click" }
-        throw HandError.actionFailed("AXUIElementPerformAction failed (AXError \(lastError.rawValue))")
-    }
-
-    /// A left click posted to the element's own process at the element's centre (global, top-left origin).
-    static func clickByEvent(_ element: AXUIElement) -> Bool {
-        var pid: pid_t = 0
-        guard AXUIElementGetPid(element, &pid) == .success, pid != getpid(), let f = KeyOps.frame(element), f.width > 1, f.height > 1 else { return false }
-        let p = CGPoint(x: f.midX, y: f.midY)
-        let src = CGEventSource(stateID: .privateState)
-        guard let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: p, mouseButton: .left),
-              let up = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: p, mouseButton: .left) else { return false }
-        for e in [down, up] {
-            e.setIntegerValueField(.mouseEventClickState, value: 1)
-            SyntheticEvent.tag(e)
-            e.postToPid(pid)
-        }
-        return true
+        if !isAccessibilityTrusted() { throw HandError.accessibilityPermissionDenied }
+        if lastError == .cannotComplete { throw HandError.actionFailed("Приложение не подтвердило действие. Проверь результат.") }
+        throw HandError.actionFailed(KeyOps.manualClick)
     }
 
     private func resolveTargetWindow(appElement: AXUIElement) -> AXUIElement? {
@@ -546,6 +554,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
 
     private func resolveStates(role: String, subrole: String?, attrs: BatchValues) -> [String] {
         var states: [String] = []
+        if subrole == "AXSecureTextField" { states.append("защищено") }
         if AXRoleMapper.textInputRoles.contains(role) || subrole == "AXSecureTextField" {
             if let str = attrs.value as? String {
                 states.append(str.isEmpty ? "пусто" : "заполнено")

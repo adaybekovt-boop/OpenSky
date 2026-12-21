@@ -46,6 +46,8 @@ public struct PlanStep: Sendable, Identifiable, Equatable {
     public let action: StepAction
     public let dependsOn: [String]
     public let description: String
+    // Runtime-only, never serialised or restored from command data or tool arguments.
+    var observation: ObservedWindow?
 
     public init(
         id: String = UUID().uuidString,

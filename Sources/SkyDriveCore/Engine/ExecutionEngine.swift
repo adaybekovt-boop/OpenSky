@@ -130,7 +130,7 @@ public actor ExecutionEngine {
 
     private func front() -> FrontApp? {
         if let frontResolver { return frontResolver() }
-        guard urlHand.interceptor == nil else { return nil }
+        guard urlHand.interceptor == nil, axHand.snapshotEngine is SwiftAXSnapshotEngine else { return nil }
         return SensitiveWindowShield.systemFrontApp()
     }
 
@@ -141,7 +141,7 @@ public actor ExecutionEngine {
             let f = frontResolver()
             return SensitiveWindowShield.reason(bundleID: f?.bundleID, appName: f?.name)
         }
-        guard urlHand.interceptor == nil else { return nil }
+        guard urlHand.interceptor == nil, axHand.snapshotEngine is SwiftAXSnapshotEngine else { return nil }
         return SensitiveWindowShield.frontRefusal()
     }
 
@@ -824,7 +824,10 @@ public actor ExecutionEngine {
 
     private func runStep(_ step: PlanStep, index: Int, total: Int, session: TraceSession) async throws -> HandActionResult {
         try checkStop()
+        var step = step
+        if step.action.elementReference != nil, step.observation == nil { step.observation = currentObservation() }
         try await pauseWhileUserActive(session: session)
+        try checkStop()
         // Sensitive Window Shield: a password manager or a system password sheet in front is never read or typed into.
         if let why = shieldRefusal(for: step.action) {
             session.mark(.stepFinished, detail: "\(index + 1)/\(total) shielded")
@@ -875,6 +878,7 @@ public actor ExecutionEngine {
         }
         do {
             let result = try await perform(step, session: session)
+            try checkStop()
             runTaint.observe(step.action)
             if let u = result.undo, !runIsUndo, !runOptions.dryRun { runUndo.append(u) }
             // More steps follow a page that is still loading: the next one would act on a blank tab.
@@ -937,38 +941,12 @@ public actor ExecutionEngine {
             return res
 
         case .clickElementRef(let ref):
-            let el = axHand.element(ref: ref)
-            try await confirmRiskyClick(label: el?.title ?? "", role: el?.axRole, step: step, session: session)
-            return try axHand.click(ref: ref, onFirstAction: markFirst)
+            guard let snap = latestWindow() else { throw HandError.noActiveWindow }
+            return try await press(ref, in: snap, step: step, ctx: ctx, session: session)
 
         case .clickElementByName(let query, let preferredRole):
-            try await confirmRiskyClick(label: query, step: step, session: session)
-            let askedFor = RiskTable.clickRequest(label: query)?.action.components(separatedBy: ":").first
-            // The button that would be pressed is looked at too, not only the words asked for: «нажми купи» presses «Купить».
-            if let snap = (try? axHand.captureActiveWindow(maxElements: 300))?.snapshot {
-                let refs: [Int]
-                switch ElementFinder.decide(query, role: preferredRole, in: snap.elements) {
-                case .unique(let ref): refs = [ref]
-                case .ambiguous(let several): refs = several
-                case .none: refs = []
-                }
-                for ref in refs {
-                    guard let el = snap.elements.first(where: { $0.ref == ref }),
-                          let req = RiskTable.clickRequest(label: el.title, axRole: el.axRole) else { continue }
-                    // «нажми купи» was already asked about as «Купить»: the same «да» covers the button «Купить».
-                    if refs.count == 1, req.action.components(separatedBy: ":").first == askedFor { break }
-                    try await confirmRiskyClick(label: el.title, role: el.axRole, step: step, session: session)
-                    break
-                }
-            }
-            do {
-                return try axHand.clickByName(query, preferredRole: preferredRole, onFirstAction: markFirst)
-            } catch HandError.elementNotFound(let what) {
-                // Tier 3 found no such button: many buttons have a shortcut, and tier 4 presses it (the risk table still looks at it).
-                guard let combo = FallbackTable.shortcut(forLabel: query) else { throw HandError.elementNotFound(what) }
-                session.mark(.stepStarted, detail: "fallback tier 4: \(combo) вместо «\(query)»")
-                return try await performOp(OpCall("keys.press", ["combo": combo]), step: step, ctx: ctx, session: session)
-            }
+            return try await clickFind(OpCall("ax.click_name", ["query": query, "role": preferredRole ?? ""]),
+                                       step: step, ctx: ctx, session: session)
 
         case .blockedAction(let reason):
             throw EngineError.forbidden(reason)
@@ -1074,9 +1052,11 @@ public actor ExecutionEngine {
             return try await observeAfterAction(call, step: step, session: session)
         case "ax.click_ref":
             guard let r = Int(call.args["ref"] ?? "") else { throw HandError.actionFailed("Нет номера элемента") }
-            return try await perform(PlanStep(id: step.id, action: .clickElementRef(r), description: step.description), session: session)
+            guard let snap = latestWindow() else { throw HandError.noActiveWindow }
+            return try await press(r, in: snap, step: step, ctx: ctx, session: session)
         case "ax.click_name":
-            return try await perform(PlanStep(id: step.id, action: .clickElementByName(call.args["name"] ?? "", preferredRole: call.args["role"]), description: step.description), session: session)
+            return try await clickFind(OpCall("ax.click_name", ["query": call["name"] ?? "", "role": call["role"] ?? ""]),
+                                       step: step, ctx: ctx, session: session)
         case "ax.click_find":
             return try await clickFind(call, step: step, ctx: ctx, session: session)
         default:
@@ -1111,6 +1091,7 @@ public actor ExecutionEngine {
                 request = remaining
             }
         }
+        try checkStop()
         ctx.confirmed = true
         ctx.reviewedTargets = request?.reviewedTargets
         return try await handler.perform(call, context: ctx)
@@ -1121,44 +1102,91 @@ public actor ExecutionEngine {
     /// click_element / focus_and_paste found several equal elements and pressed none of them (see `clickFind`).
     static func leftChoiceOpen(_ r: HandActionResult) -> Bool { r.detail?.hasPrefix("ambiguous") == true }
 
-    /// click_element / focus_and_paste: the window is read and the element found here, in one go, with no model turn.
-    /// One clear match is pressed (or focused) after the label risk check; several equal ones come back as a list,
-    /// and the snapshot they are numbered in stays live, so the model's `click(@N)` hits the same element.
-    /// `wait=1`: the window may still be drawing (an app just opened), so the read is repeated for up to 2.5 s.
+    /// Only internal code can attach this observation to a model step. Screen text cannot mint a binding.
+    func currentObservation() -> ObservedWindow? {
+        guard let snapshot = latestWindow() else { return nil }
+        return ObservedWindow(snapshot, engine: axHand.snapshotEngine, front: front())
+    }
+
+    func usesLiveDesktop() -> Bool {
+        axHand.snapshotEngine is SwiftAXSnapshotEngine && urlHand.interceptor == nil && frontResolver == nil && !runOptions.dryRun
+    }
+
+    /// Re-resolve neither the name nor the ordinal after an await. Refresh once and require
+    /// the same app, window, revision, ref, semantic role, label and focus before pressing.
+    private func press(_ ref: Int, in snap: WindowSnapshot, query: String? = nil, focus: Bool = false,
+                       step: PlanStep, ctx: ExecContext, session: TraceSession) async throws -> HandActionResult {
+        try checkStop()
+        guard let target = snap.elements.first(where: { $0.ref == ref }),
+              snap.elements.filter({ $0.ref == ref }).count == 1,
+              target.axRole != "AXSecureTextField",
+              target.states.allSatisfy({ !["disabled", "защищено", "недоступно"].contains($0) }),
+              let observed = currentObservation(), observed == (step.observation ?? observed),
+              observed == ObservedWindow(snap, engine: axHand.snapshotEngine, front: front()) else {
+            throw EngineError.refused(ObservedWindow.changed)
+        }
+        if focus, !["AXTextArea", "AXTextField", "AXSearchField", "AXComboBox"].contains(target.axRole) {
+            throw EngineError.refused("Не нашёл однозначного поля ввода.")
+        }
+        let label = target.title
+        if RiskTable.humanOnly(label: label, role: target.axRole, context: snap.windowTitle) ||
+            RiskTable.humanOnly(label: query ?? "", role: target.axRole, context: snap.windowTitle) {
+            throw EngineError.refused("Покупки, платежи и ввод секретных данных оставляю тебе.")
+        }
+        let actual = RiskTable.clickRequest(label: label, axRole: target.axRole)
+        if let request = actual ?? RiskTable.clickRequest(label: query ?? "", axRole: target.axRole) {
+            let card = ConfirmationRequest(action: request.action, recipient: snap.appName, detail: label)
+            guard confirmation != nil else { throw EngineError.requiresConfirmation(card.oneLine) }
+            guard await askConfirmation(card, session: session) else { throw EngineError.declined(card.oneLine) }
+        }
+        try checkStop()
+        guard shieldRefusal(for: step.action) == nil, observed == currentObservation() else {
+            throw EngineError.refused(ObservedWindow.changed)
+        }
+        _ = try axHand.captureActiveWindow(maxElements: observed.limit)
+        try checkStop()
+        guard currentObservation() == observed else { throw EngineError.refused(ObservedWindow.changed) }
+        if focus { return try axHand.focus(ref: ref, onFirstAction: ctx.onFirstAction) }
+        return try axHand.click(ref: ref, onFirstAction: ctx.onFirstAction)
+    }
+
     private func clickFind(_ call: OpCall, step: PlanStep, ctx: ExecContext, session: TraceSession) async throws -> HandActionResult {
-        let query = (call.args["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = (call["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { throw HandError.actionFailed("Не сказано, что нажать") }
-        let role = call.args["role"].flatMap { $0.isEmpty ? nil : $0 }
-        let deadline = ContinuousClock.now + .milliseconds(call.args["wait"] == "1" ? 2500 : 0)
-        while true {
+        let role = call["role"].flatMap { $0.isEmpty ? nil : $0 }
+        let waiting = call["wait"] == "1"
+        let initialPID = front()?.pid
+        var originalWindow: UUID?
+        for attempt in 0..<(waiting ? 3 : 1) {
             try checkStop()
-            let read = try axHand.captureActiveWindow(maxElements: 300)
+            guard front()?.pid == initialPID, shieldRefusal(for: step.action) == nil else { throw EngineError.refused(ObservedWindow.changed) }
+            let read = try axHand.captureActiveWindow(maxElements: step.observation?.limit ?? 300)
             guard let snap = read.snapshot else { throw HandError.noActiveWindow }
+            let window = currentObservation()?.identity?.window
+            if attempt > 0, window != originalWindow { throw EngineError.refused(ObservedWindow.changed) }
+            originalWindow = window
             switch ElementFinder.decide(query, role: role, in: snap.elements) {
             case .unique(let ref):
-                let found = snap.elements.first { $0.ref == ref }
-                let title = found?.title ?? query
-                session.mark(.snapshotCollected, detail: "engine=\(snap.engineName) elements=\(snap.elements.count) find «\(query)» → @\(ref)")
-                // The label that is pressed decides; the words asked for are checked too («отправь» → «Готово»).
-                // A tab or a row («Отправленные», «Payments») only switches the view, whatever the words were.
-                try await confirmRiskyClick(label: title, role: found?.axRole, step: step, session: session)
-                if RiskTable.clickRequest(label: title, axRole: found?.axRole) == nil {
-                    try await confirmRiskyClick(label: query, role: found?.axRole, step: step, session: session)
-                }
-                if call.args["focus"] == "1" { return try axHand.focus(ref: ref, onFirstAction: ctx.onFirstAction) }
-                return try axHand.click(ref: ref, onFirstAction: ctx.onFirstAction)
+                session.mark(.snapshotCollected, detail: "engine=\(snap.engineName) elements=\(snap.elements.count) find @\(ref)")
+                return try await press(ref, in: snap, query: query, focus: call["focus"] == "1",
+                                       step: step, ctx: ctx, session: session)
             case .ambiguous(let refs):
-                // The titles go to the model: third-party text.
+                guard call.name == "ax.click_find" else { throw EngineError.refused("Несколько совпадений. Уточни, какое нажать.") }
                 runTaint.mark("содержимое окна")
                 let lines = refs.compactMap { r in snap.elements.first { $0.ref == r }?.formattedLine }
                 return HandActionResult(tier: .accessibility, summary: "Несколько вариантов «\(query)»: \(refs.count)", visibleConfirmed: false,
                                         detail: "ambiguous: several elements fit «\(query)»; call click with one ref\n" + lines.joined(separator: "\n"),
                                         snapshot: snap)
             case .none:
-                if ContinuousClock.now >= deadline { throw HandError.elementNotFound(query) }
+                if !waiting || attempt == 2 { break }
                 try await waitForWindowChange()
             }
         }
+        if call.name == "ax.click_name", let combo = FallbackTable.shortcut(forLabel: query),
+           RiskTable.clickRequest(label: query) == nil, front()?.pid == initialPID, step.observation == nil {
+            return try await performOp(OpCall("keys.press", ["combo": combo]), step: step, ctx: ctx, session: session)
+        }
+        throw HandError.elementNotFound(query)
     }
 
     /// MVP-3: the window after the model's steps, read once so the model sees what they did. A page that is loading is
@@ -1207,6 +1235,7 @@ public actor ExecutionEngine {
     /// Between two reads of a window that is still being drawn: goes on as soon as the front app says its window or
     /// focus changed, and after 150 ms at the latest. An app that cannot be observed gets the plain 150 ms pause.
     private func waitForWindowChange(limit: Duration = .milliseconds(150)) async throws {
+        guard usesLiveDesktop() else { try checkStop(); return }
         if let pid = front()?.pid,
            let wait = await AXNotificationWait.armed(
             [kAXFocusedWindowChangedNotification as String, kAXWindowCreatedNotification as String,
@@ -1219,40 +1248,9 @@ public actor ExecutionEngine {
         try await Task.sleep(for: limit)
     }
 
-    /// Sending, paying, deleting: the label of the button decides, not the model or the library.
-    private func confirmRiskyClick(label: String, role: String? = nil, step: PlanStep, session: TraceSession) async throws {
-        guard let request = RiskTable.clickRequest(label: label, axRole: role) else { return }
-        if runApprovedSteps.contains(step.id) || runConsent.covers(stepID: step.id, action: Self.clickConsentAction, args: ["label": label], front: front()) { return }
-        guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
-        guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
-        try checkStop()
-    }
-
     // MARK: consent: what one «да» covers
 
-    static let clickConsentAction = "ax.click"
     public static let undoRoute = "agent.undo"
-
-    /// The label a click step will be judged by (RiskTable.clickRequest), when it is known before the step runs.
-    private func clickLabel(_ action: StepAction) -> String? {
-        switch action {
-        case .clickElementRef(let ref): return axHand.elementTitle(ref: ref)
-        case .clickElementByName(let q, _): return q
-        case .op(let c) where c.name == "ax.click_ref": return Int(c.args["ref"] ?? "").flatMap { axHand.elementTitle(ref: $0) }
-        case .op(let c) where c.name == "ax.click_name": return c.args["name"]
-        case .op(let c) where c.name == "ax.click_find": return c.args["query"]
-        default: return nil
-        }
-    }
-
-    /// The role of the element a click step presses by ref, when the latest snapshot has it.
-    private func clickRole(_ action: StepAction) -> String? {
-        switch action {
-        case .clickElementRef(let ref): return axHand.element(ref: ref)?.axRole
-        case .op(let c) where c.name == "ax.click_ref": return Int(c.args["ref"] ?? "").flatMap { axHand.element(ref: $0)?.axRole }
-        default: return nil
-        }
-    }
 
     /// Steps that act on whatever is in front: keys, a paste, a click, the front app's menu.
     static func aimsAtFront(_ action: StepAction) -> Bool {
@@ -1294,11 +1292,7 @@ public actor ExecutionEngine {
     private func consentTokens(for step: PlanStep, index: Int, in steps: [PlanStep]) -> [ConsentToken] {
         let target = consentTarget(index: index, in: steps)
         let (name, args) = Self.describe(step.action)
-        var out = [ConsentToken(stepID: step.id, action: name, args: args, target: target)]
-        if let label = clickLabel(step.action) {
-            out.append(ConsentToken(stepID: step.id, action: Self.clickConsentAction, args: ["label": label], target: target))
-        }
-        return out
+        return [ConsentToken(stepID: step.id, action: name, args: args, target: target)]
     }
 
     private func consentScope(for steps: [PlanStep]) -> ConsentScope {
@@ -1315,10 +1309,7 @@ public actor ExecutionEngine {
                 risky = true
                 items.append(ConsentItem(stepID: st.id, description: st.description, target: humanTarget(st, index: i, in: plan.steps)))
             }
-            if let label = clickLabel(st.action), let req = RiskTable.clickRequest(label: label, axRole: clickRole(st.action)) {
-                risky = true
-                items.append(ConsentItem(stepID: st.id, description: req.action, target: humanTarget(st, index: i, in: plan.steps)))
-            }
+            // AX clicks are reviewed against their resolved target at the point of use.
             if risky || declared {
                 for t in consentTokens(for: st, index: i, in: plan.steps) { scope.insert(t) }
             }

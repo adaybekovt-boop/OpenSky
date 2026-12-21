@@ -128,78 +128,73 @@ struct KeyOps: OperationHandler {
             throw HandError.unsupported("Неизвестная операция \(op.name)")
         }
     }
-    static let manualClick = "У элемента нет доступного действия. Нажмите его вручную: SKYNT не перемещает вашу мышь."
-    static let manualScroll = "Эту прокрутку нельзя выполнить без вашей мыши. Прокрутите вручную."
+    static let manualClick = "У элемента нет доступного действия. Нажмите его вручную."
+    static let manualScroll = "Не удалось подтвердить прокрутку. Прокрутите вручную."
 
-    /// Scrolls the front window's content without touching the user's pointer: the scroll area's own page action,
-    /// else its scroll bar, else a wheel event sent to that app at the area's centre (the pointer does not move).
+    /// Only a focused scroll container or its own ancestor may receive the operation.
     private static func scrollFocusedArea(_ op: OpCall, context ctx: ExecContext) throws -> HandActionResult {
         let dir = op.args["dir"] ?? "down"
-        let page = op.args["unit"] == "page" || op.args["unit"] == nil
-        let amount = Double(op.args["amount"] ?? "") ?? (page ? 1 : 0.4)
-        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid() else {
-            throw HandError.actionFailed(manualScroll)
-        }
+        let names = ["up": "AXScrollUpByPage", "down": "AXScrollDownByPage", "left": "AXScrollLeftByPage", "right": "AXScrollRightByPage"]
+        let page = op["unit"] == "page" || op["amount"] == nil
+        let amount = Double(op["amount"] ?? "1") ?? 0
+        guard let name = names[dir], amount.isFinite, amount > 0, amount <= 100,
+              let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid(),
+              op["app"]?.isEmpty != false || op["app"] == app.bundleIdentifier else { throw HandError.actionFailed(manualScroll) }
         let pid = app.processIdentifier
         try AXMenuTools.requireTrust(for: pid)
         let axApp = AXUIElementCreateApplication(pid)
-        guard let window = AXQuick.element(AXQuick.attr(axApp, kAXFocusedWindowAttribute as String)) else {
+        func focused(_ key: String) -> AXUIElement? { AXQuick.element(AXQuick.attr(axApp, key)) }
+        guard let window = focused(kAXFocusedWindowAttribute as String),
+              AXQuick.string(window, kAXSubroleAttribute as String) == "AXStandardWindow",
+              let focus = focused(kAXFocusedUIElementAttribute as String),
+              AXQuick.string(focus, kAXSubroleAttribute as String) != "AXSecureTextField" else {
             throw HandError.actionFailed(manualScroll)
         }
-        // The area under the focus first; else the largest scroll area of the window (the page, the feed, the list).
-        var area: AXUIElement?
-        var node = AXQuick.element(AXQuick.attr(axApp, kAXFocusedUIElementAttribute as String))
+        func revalidate(_ element: AXUIElement) throws {
+            try Task.checkCancellation()
+            var owner: pid_t = 0
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  AXUIElementGetPid(element, &owner) == .success, owner == pid,
+                  let stillFocused = focused(kAXFocusedWindowAttribute as String), CFEqual(window, stillFocused),
+                  let current = focused(kAXFocusedUIElementAttribute as String), CFEqual(focus, current),
+                  AXQuick.string(current, kAXSubroleAttribute as String) != "AXSecureTextField"
+            else { throw HandError.actionFailed(manualScroll) }
+        }
+        var node: AXUIElement? = focus
+        var areas: [AXUIElement] = []
         for _ in 0..<24 {
             guard let n = node, !CFEqual(n, window) else { break }
-            if ["AXScrollArea", "AXWebArea"].contains(AXQuick.string(n, kAXRoleAttribute as String) ?? "") { area = n; break }
+            if ["AXScrollArea", "AXWebArea"].contains(AXQuick.string(n, kAXRoleAttribute as String) ?? "") { areas.append(n) }
             node = AXQuick.element(AXQuick.attr(n, kAXParentAttribute as String))
         }
-        if area == nil {
-            var best: (AXUIElement, CGFloat)?
-            var queue: [AXUIElement] = [window]
-            var seen = 0
-            while !queue.isEmpty, seen < 3000 {
-                let el = queue.removeFirst(); seen += 1
-                let role = AXQuick.string(el, kAXRoleAttribute as String) ?? ""
-                if role == "AXScrollArea" || role == "AXWebArea", let f = Self.frame(el), f.width * f.height > (best?.1 ?? 0) {
-                    best = (el, f.width * f.height)
-                }
-                if let kids = AXQuick.attr(el, kAXChildrenAttribute as String) as? [AXUIElement] { queue.append(contentsOf: kids) }
-            }
-            area = best?.0
-        }
-        try Task.checkCancellation()
-        ctx.markFirst()
+        guard let node, CFEqual(node, window) else { throw HandError.actionFailed(manualScroll) }
         let vertical = dir == "up" || dir == "down"
         let sign: Double = (dir == "down" || dir == "right") ? 1 : -1
-        if let area {
-            let names = ["up": "AXScrollUpByPage", "down": "AXScrollDownByPage", "left": "AXScrollLeftByPage", "right": "AXScrollRightByPage"]
+        for candidate in areas {
             var actions: CFArray?
-            if page, let name = names[dir], AXUIElementCopyActionNames(area, &actions) == .success,
-               (actions as? [String])?.contains(name) == true,
-               AXUIElementPerformAction(area, name as CFString) == .success {
-                return HandActionResult(tier: .accessibility, summary: "Прокрутка")
-            }
             let barKey = vertical ? kAXVerticalScrollBarAttribute : kAXHorizontalScrollBarAttribute
-            if let bar = AXQuick.element(AXQuick.attr(area, barKey as String)), let v = AXQuick.attr(bar, kAXValueAttribute as String) as? Double {
-                let next = max(0, min(1, v + sign * 0.18 * amount))
-                if AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, next as CFNumber) == .success {
-                    return HandActionResult(tier: .accessibility, summary: "Прокрутка")
+            let bar = AXQuick.element(AXQuick.attr(candidate, barKey as String))
+            let value = bar.flatMap { AXQuick.attr($0, kAXValueAttribute as String) as? Double }
+            if page, AXUIElementCopyActionNames(candidate, &actions) == .success,
+               (actions as? [String])?.contains(name) == true {
+                try revalidate(candidate)
+                ctx.markFirst()
+                guard AXUIElementPerformAction(candidate, name as CFString) == .success else { throw HandError.actionFailed(manualScroll) }
+            } else if let bar, let value {
+                let next = max(0, min(1, value + sign * 0.18 * amount))
+                guard next != value else { throw HandError.actionFailed(manualScroll) }
+                try revalidate(bar)
+                ctx.markFirst()
+                guard AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, next as CFNumber) == .success else {
+                    throw HandError.actionFailed(manualScroll)
                 }
-            }
+            } else { continue }
+            try revalidate(candidate)
+            guard let bar, let value, let after = AXQuick.attr(bar, kAXValueAttribute as String) as? Double,
+                  sign * (after - value) > 0 else { throw HandError.actionFailed(manualScroll) }
+            return HandActionResult(tier: .accessibility, summary: "Прокрутка", visualEvidence: .targetActive)
         }
-        // A wheel event to the app itself, aimed at the area: the user's pointer stays where it is.
-        let target = area.flatMap(Self.frame) ?? Self.frame(window) ?? .zero
-        guard target.width > 0 else { throw HandError.actionFailed(manualScroll) }
-        let lines = Int32((page ? 12 : 5) * amount) * Int32(-sign)
-        guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: vertical ? 1 : 2,
-                              wheel1: vertical ? lines : 0, wheel2: vertical ? 0 : lines, wheel3: 0) else {
-            throw HandError.actionFailed(manualScroll)
-        }
-        e.location = CGPoint(x: target.midX, y: target.midY)
-        SyntheticEvent.tag(e)
-        e.postToPid(pid)
-        return HandActionResult(tier: .accessibility, summary: "Прокрутка")
+        throw HandError.actionFailed(manualScroll)
     }
 
     static func frame(_ el: AXUIElement) -> CGRect? {
