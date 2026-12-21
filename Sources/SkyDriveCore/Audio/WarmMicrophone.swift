@@ -40,7 +40,8 @@ public final class WarmMicrophone: @unchecked Sendable {
     private let lock = NSLock()
     private let audioEngine = AVAudioEngine()
     private var converter: AVAudioConverter?
-    private let targetFormat: AVAudioFormat
+    /// 16 kHz mono Float32; nil only if the system cannot describe it (then the microphone reports a converter error instead of stopping the app).
+    private let targetFormat: AVAudioFormat?
 
     private var isWarmed = false
     private var isCapturing = false
@@ -63,7 +64,7 @@ public final class WarmMicrophone: @unchecked Sendable {
             sampleRate: Self.targetSampleRate,
             channels: 1,
             interleaved: false
-        )!
+        )
         self.preRollBuffer.reserveCapacity(preRollCapacity * 2)
         // Headphones connected or taken off, another input chosen: the engine stops by itself and must be brought back on the new device.
         configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: nil) { [weak self] _ in
@@ -158,8 +159,8 @@ public final class WarmMicrophone: @unchecked Sendable {
 
         let inputNode = audioEngine.inputNode
         let hwFormat = inputNode.outputFormat(forBus: 0)
-        guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0,
-              let conv = AVAudioConverter(from: hwFormat, to: targetFormat) else {
+        guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0, let target = targetFormat,
+              let conv = AVAudioConverter(from: hwFormat, to: target) else {
             throw MicrophoneError.converterInitFailed
         }
 
@@ -281,7 +282,7 @@ public final class WarmMicrophone: @unchecked Sendable {
         guard let converter else { return nil }
         let ratio = Self.targetSampleRate / buffer.format.sampleRate
         let outCapacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 16
-        guard let outBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCapacity) else {
+        guard let target = targetFormat, let outBuffer = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: outCapacity) else {
             return nil
         }
 

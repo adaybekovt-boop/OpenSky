@@ -38,6 +38,11 @@ enum FuzzRounds {
         return n
     }
     static func count(default normal: Int) -> Int { configured ?? normal }
+    /// Time limits are multiplied by this under a sanitizer (SKYDRIVE_TIME_SLACK, 1 when not set): Thread Sanitizer runs several times slower.
+    static var timeSlack: Double {
+        guard let raw = ProcessInfo.processInfo.environment["SKYDRIVE_TIME_SLACK"], let n = Double(raw), n >= 1 else { return 1 }
+        return n
+    }
 }
 
 @Suite("Fuzz: parsers survive hostile text")

@@ -416,11 +416,14 @@ enum VoiceBenchmarkRunner {
         }
 
         // Choose lowest threshold with 0 premature triggers & 0 wrong-first executions (preferring highest exactSuccesses)
-        let chosenRow: VADSweepRow = sweepRows.first(where: { $0.prematureTriggers == 0 && $0.wrongFirstExecutions == 0 })
+        guard let chosenRow: VADSweepRow = sweepRows.first(where: { $0.prematureTriggers == 0 && $0.wrongFirstExecutions == 0 })
             ?? sweepRows.min(by: {
                 if $0.prematureTriggers != $1.prematureTriggers { return $0.prematureTriggers < $1.prematureTriggers }
                 return $0.thresholdMs < $1.thresholdMs
-            })!
+            }) else {
+            print("No VAD sweep rows: nothing to choose from")
+            return
+        }
         let chosenThreshold = chosenRow.thresholdMs
         let rationale = "Минимальный порог с 0 преждевременных срабатываний и 0 ложных выполнений первой версии на тесте пауз (300–450 мс) и самопоправок: \(Int(chosenThreshold)) мс (точность \(chosenRow.exactSuccesses)/\(chosenRow.totalCases)). Порог 200 мс из спеки даёт преждевременные срабатывания на паузах посреди фразы и самопоправках."
         print("\n>>> Selected VAD silence threshold: \(Int(chosenThreshold)) ms — \(rationale)")

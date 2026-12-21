@@ -93,8 +93,8 @@ struct RouterFuzzTests {
         // Debug build on a shared machine: «not pathological» is what is checked. 99 of 100 answers are fast; none takes seconds.
         let sorted = times.sorted()
         let p99 = sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.99))]
-        #expect(p99 < 400, "p99 \(p99) ms")
-        #expect((sorted.last ?? 0) < 3000, "the slowest answer took \(sorted.last ?? 0) ms")
+        #expect(p99 < 400 * FuzzRounds.timeSlack, "p99 \(p99) ms")
+        #expect((sorted.last ?? 0) < 3000 * FuzzRounds.timeSlack, "the slowest answer took \(sorted.last ?? 0) ms")
     }
 
     @Test("speech cleanup and tokenizing survive hostile text")

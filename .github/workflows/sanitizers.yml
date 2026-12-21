@@ -1,9 +1,13 @@
 name: Sanitizers
 
-# By hand only (Actions → Sanitizers → Run workflow). macOS minutes are expensive, and the whole suite under the Thread Sanitizer
-# with a long fuzz run takes many times longer than a normal run. Plan §7.2: races and long fuzzing are looked for on purpose,
-# not on every push.
+# Thread Sanitizer on every pull request (plan §7.2, level 6) and by hand (Actions → Sanitizers → Run workflow) with a long fuzz run.
+# Not on plain pushes to a branch: macOS minutes are expensive, and the whole suite under the sanitizer takes many times longer
+# than a normal run. A pull request is the moment the race check is worth that.
 on:
+  pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
   workflow_dispatch:
     inputs:
       fuzz_rounds:
@@ -11,7 +15,7 @@ on:
         default: "50000"
         required: true
 
-# A newer manual run stops the older one: two runs on one runner stall each other's timing tests.
+# A newer run of the same branch stops the older one: two runs on one runner stall each other's timing tests.
 concurrency:
   group: sanitizers-${{ github.ref }}
   cancel-in-progress: true
@@ -21,7 +25,8 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 180
     env:
-      SKYDRIVE_FUZZ_ROUNDS: ${{ inputs.fuzz_rounds }}
+      SKYDRIVE_FUZZ_ROUNDS: ${{ inputs.fuzz_rounds || '3000' }}
+      SKYDRIVE_TIME_SLACK: "12"      # Thread Sanitizer runs several times slower: timing limits stretch
     steps:
       - uses: actions/checkout@v4
       - name: Xcode
