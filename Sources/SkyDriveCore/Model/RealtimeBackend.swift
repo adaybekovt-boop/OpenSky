@@ -1,9 +1,9 @@
 import Foundation
 
 /// A speech-to-speech model over one open connection (voice in, voice and tool calls out), as an alternative to the
-/// separate ears (Parakeet) + text model path. Only the interface exists: no provider implements it yet and nothing
-/// here has been run against a live service. The text path stays the one that is used.
-public enum RealtimeEvent: Sendable {
+/// separate ears (Parakeet) + text model path. `GrokRealtimeBackend` (xAI Grok Voice) implements it; nothing
+/// selects it until a person turns it on, and it has not been run against a live service. The text path stays the default.
+public enum RealtimeEvent: Sendable, Equatable {
     case transcript(String, final: Bool)
     case toolCall(ToolCall)
     case audio(Data)

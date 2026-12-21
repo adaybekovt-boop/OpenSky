@@ -33,7 +33,7 @@ struct KeyOps: OperationHandler {
     static func parse(_ combo: String) -> (CGKeyCode, CGEventFlags)? {
         var flags: CGEventFlags = []
         var key: CGKeyCode?
-        for part in combo.split(separator: "+").map(String.init) {
+        for part in combo.split(separator: "+").map({ KeyComboAliases.canonical(String($0)) }) {
             switch part {
             case "cmd": flags.insert(.maskCommand)
             case "shift": flags.insert(.maskShift)
@@ -104,8 +104,13 @@ struct KeyOps: OperationHandler {
             for ch in text {
                 try Task.checkCancellation()   // «Стоп» also ends typing in the middle of a text
                 if ch == "\n" {
+                    // Shift+Return: a new line in an editor and in a chat, where a bare Return would send the message half-typed.
                     for down in [true, false] {
-                        if let e = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: down) { SyntheticEvent.tag(e); e.post(tap: .cghidEventTap) }
+                        if let e = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: down) {
+                            e.flags = .maskShift
+                            SyntheticEvent.tag(e)
+                            e.post(tap: .cghidEventTap)
+                        }
                     }
                     continue
                 }
@@ -145,7 +150,7 @@ struct KeyOps: OperationHandler {
         }
         func element(_ value: CFTypeRef?) -> AXUIElement? {
             guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-            return (value as! AXUIElement)
+            return unsafeBitCast(value, to: AXUIElement.self)
         }
         guard let window = element(attribute(axApp, kAXFocusedWindowAttribute as CFString)),
               attribute(window, kAXSubroleAttribute as CFString) as? String == "AXStandardWindow",
@@ -197,11 +202,7 @@ enum TypedTextGuard {
     }
 
     /// «мой пароль от вайфая», «номер карты», «cvv»: the text is about a secret, so it is not typed.
-    static func mentionsSecret(_ text: String) -> Bool {
-        let l = text.lowercased()
-        return ["парол", "password", "passcode", "пин-код", "пин код", "пинкод", "cvv", "cvc", "номер карты", "номер карту", "номера карты", "card number", "секретный ключ", "api key", "api-ключ"]
-            .contains { l.contains($0) }
-    }
+    static func mentionsSecret(_ text: String) -> Bool { SecretText.mentionsSecret(text) }
 
     static func luhn(_ digits: String) -> Bool {
         var sum = 0
@@ -217,9 +218,9 @@ enum TypedTextGuard {
         guard AXIsProcessTrusted() else { return false }
         let sys = AXUIElementCreateSystemWide()
         var focused: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &focused) == .success, let f = focused else { return false }
+        guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &focused) == .success, let f = focused, CFGetTypeID(f) == AXUIElementGetTypeID() else { return false }
         var sub: CFTypeRef?
-        AXUIElementCopyAttributeValue(f as! AXUIElement, kAXSubroleAttribute as CFString, &sub)
+        AXUIElementCopyAttributeValue(unsafeBitCast(f, to: AXUIElement.self), kAXSubroleAttribute as CFString, &sub)
         return (sub as? String) == "AXSecureTextField"
     }
 }

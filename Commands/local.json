@@ -273,7 +273,9 @@
         "{d} (timer|countdown|alarm)",
         "(count down|countdown|time|count) [me|us] [for|from|down] {d}",
         "(wake me|ping me|alert me|notify me|tell me|buzz me|call me|nudge me|let me know|signal me) (in|after) {d}",
-        "(in|after) {d} (wake me|ping me|alert me|notify me|tell me|buzz me|call me|nudge me|let me know|signal me)"
+        "(in|after) {d} (wake me|ping me|alert me|notify me|tell me|buzz me|call me|nudge me|let me know|signal me)",
+        "(запушь|запушить|пушни|стартани|стартуй|зарядь|заряди|врубай|вруби|накати|накатай) [мне|нам] таймер [на] {d}",
+        "таймер [на] {d} (запушь|стартани|стартуй|пушни|зарядь|заряди)"
       ],
       "steps": [
         {
@@ -284,6 +286,39 @@
           },
           "caption": "Таймер {d.display}"
         }
+      ]
+    },
+    {
+      "id": "timer.start_labeled",
+      "category": "local",
+      "title": "Таймер с подписью",
+      "slots": {
+        "d": {
+          "type": "duration"
+        },
+        "text": {
+          "type": "text"
+        }
+      },
+      "phrases": [
+        "(поставь|поставить|запусти|запустить|включи|засеки|установи|заведи|set|start) таймер [на] {d} [чтобы|для|и|на] {text}",
+        "таймер [на] {d} [чтобы|для|и|на] {text}",
+        "(set|start) [a] timer for {d} [to|for] {text}"
+      ],
+      "steps": [
+        {
+          "op": "timer.start",
+          "args": {
+            "seconds": "{d}",
+            "label": "{text}"
+          },
+          "caption": "Таймер {d.display}: {text}"
+        }
+      ],
+      "priority": 5,
+      "examples": [
+        "поставь таймер на 15 минут выключить духовку",
+        "таймер на 10 минут пицца"
       ]
     },
     {
@@ -300,7 +335,9 @@
         "(отбой|стоп|хватит|отмена|отставить) (таймер|таймера|таймеры|по таймеру|с таймером)",
         "(отмена|удаление|сброс|остановка|отключение) (таймера|таймеров|отсчёта|отсчета)",
         "(cancel|stop|delete|remove|clear|kill|reset|dismiss|end|turn off|switch off|disable|abort) [the|my|this|that|all|all my|all the|current|every|any|active] (timer|timers|countdown|countdowns)",
-        "(timer|timers|countdown) (cancel|stop|off|cancelled|canceled|delete|deleted|reset|clear|dismiss|abort|stopped|remove|removed|not needed|no longer needed)"
+        "(timer|timers|countdown) (cancel|stop|off|cancelled|canceled|delete|deleted|reset|clear|dismiss|abort|stopped|remove|removed|not needed|no longer needed)",
+        "(стопни|убей|кильни|килльни|прибей|тормозни|вырубай|выруби|ресетни|ресет|скипни) [мой|этот|текущий|все|все мои] (таймер|таймеры|таймера|обратный отсчёт)",
+        "(таймер|таймеры) (стопни|убей|кильни|килльни|ресетни|выруби|вырубай|скипни)"
       ],
       "steps": [
         {

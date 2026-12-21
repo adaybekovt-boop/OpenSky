@@ -71,20 +71,36 @@ public enum ScriptTemplate: Sendable, Equatable {
     }
 }
 
-/// Tier 2: In-process precompiled NSAppleScript execution on MainActor (macOS OSA / AppleEvent
-/// replies require main-thread RunLoop dispatch; background GCD queues can deadlock on Finder replies).
+/// Tier 2: AppleScript. In the app every script that talks to another app runs in its own `osascript` process under watch
+/// (`isolatesAppScripts`, see `runIsolated`): a hung app or «Стоп» ends it and the main thread is never held; if macOS does not let
+/// that child process automate the app, the same script runs in this process. Before a script goes to an app, the app is asked a
+/// trivial Accessibility question: one that does not answer is named and not sent to. In this process: precompiled `NSAppleScript`
+/// on the main actor (AppleEvent replies need the main run loop; background queues can deadlock on Finder replies).
 /// Also provides a subprocess `osascript` benchmark helper to measure process spawn overhead.
+// Not Sendable on its own: the cache of compiled `NSAppleScript` objects is touched on the main actor only.
 public final class ScriptHand: @unchecked Sendable {
     @MainActor
     private var compiledCache: [String: NSAppleScript] = [:]
 
     public init() {}
 
+    private static let appScriptIsolation = Guarded(false)
+    /// The app turns this on at launch: every script that talks to another app then runs in its own watched `osascript` process
+    /// (a hung app or «Стоп» ends it, the main thread is never held). Off by default, so tests and tools without real apps keep
+    /// the plain in-process path.
+    public static var isolatesAppScripts: Bool {
+        get { appScriptIsolation.withLock { $0 } }
+        set { appScriptIsolation.withLock { $0 = newValue } }
+    }
+
+    /// Whether the script names another app (`tell application "Safari"`, `application id "…"`).
+    static func talksToApps(_ source: String) -> Bool { !ScriptTargets.names(in: source).isEmpty }
+
     /// Pre-compiles frequently used templates so runtime execution takes ~2-8 ms.
     @MainActor
     public func warmUp(_ templates: [ScriptTemplate]) {
         for template in templates {
-            let source = template.source
+            let source = ScriptTimeout.guarded(template.source)
             guard compiledCache[source] == nil, let script = NSAppleScript(source: source) else { continue }
             var errorDict: NSDictionary?
             if script.compileAndReturnError(&errorDict) {
@@ -98,8 +114,20 @@ public final class ScriptHand: @unchecked Sendable {
         onFirstAction: (@Sendable () -> Void)? = nil
     ) async throws -> HandActionResult {
         try Task.checkCancellation()
-        let source = template.source
+        let source = ScriptTimeout.guarded(template.source)
         let label = template.label
+
+        if Self.isolatesAppScripts, Self.talksToApps(template.source) {
+            onFirstAction?()
+            do {
+                let output = try await Self.runIsolated(source, probe: { AppResponsiveness.hungApp(for: template.source, timeout: 0.5) })
+                return HandActionResult(tier: .appScript, summary: output.isEmpty ? label : "\(label) → \(output)", visibleConfirmed: true,
+                                        detail: "osascript_isolated")
+            } catch let error as HandError {
+                // The child process may not carry the app's «Автоматизация» permission: then the same script runs in this process.
+                guard case .permissionRequired = error else { throw error }
+            }
+        }
 
         return try await MainActor.run {
             let script: NSAppleScript
@@ -137,8 +165,27 @@ public final class ScriptHand: @unchecked Sendable {
     }
 
     /// Runs AppleScript source and returns its textual result (compiled scripts are cached).
-    public func runSource(_ source: String, onFirstAction: (@Sendable () -> Void)? = nil) async throws -> String {
+    public func runSource(_ raw: String, onFirstAction: (@Sendable () -> Void)? = nil) async throws -> String {
         try Task.checkCancellation()
+        // An app that is not answering is named at once; the script is not sent to hold the main thread and the «Стоп» button.
+        let health = await Task.detached(priority: .userInitiated, operation: { AppResponsiveness.health(for: raw) }).value
+        if case .hung(let name) = health {
+            throw HandError.actionFailed("«\(name)» сейчас не отвечает. Попробуйте чуть позже")
+        }
+        let source = ScriptTimeout.guarded(raw)
+        var sluggish = false
+        if case .slow = health { sluggish = true }
+        if sluggish || (Self.isolatesAppScripts && Self.talksToApps(raw)) {
+            // A script for another app, or any script for a sluggish one, runs in a process of its own that is ended if the app
+            // stops answering, or on «Стоп»: the main thread, the button and the island stay free.
+            onFirstAction?()
+            do {
+                return try await Self.runIsolated(source, probe: { AppResponsiveness.hungApp(for: raw, timeout: 0.5) })
+            } catch let error as HandError {
+                // The child process may not carry the app's «Автоматизация» permission: then the same script runs in this process.
+                guard case .permissionRequired = error, !sluggish else { throw error }
+            }
+        }
         return try await MainActor.run {
             let script: NSAppleScript
             if let cached = self.compiledCache[source] {
@@ -148,7 +195,11 @@ public final class ScriptHand: @unchecked Sendable {
                     throw HandError.scriptFailed("Не удалось инициализировать NSAppleScript")
                 }
                 var compileErr: NSDictionary?
-                if fresh.compileAndReturnError(&compileErr) { self.compiledCache[source] = fresh }
+                if fresh.compileAndReturnError(&compileErr) {
+                    // Scripts carry the user's words (names, URLs): the cache is small and forgets everything when it fills.
+                    if self.compiledCache.count >= 64 { self.compiledCache.removeAll(keepingCapacity: true) }
+                    self.compiledCache[source] = fresh
+                }
                 script = fresh
             }
             onFirstAction?()
@@ -163,7 +214,7 @@ public final class ScriptHand: @unchecked Sendable {
                     throw HandError.permissionRequired("Автоматизация: macOS не разрешила управлять приложением (\(msg))")
                 }
                 if number == -1712 {
-                    throw HandError.permissionRequired("Автоматизация: приложение не ответило — возможно, ждёт ответа на запрос macOS")
+                    throw HandError.permissionRequired("Автоматизация: приложение не ответило за \(ScriptTimeout.seconds) с — оно занято или ждёт ответа на запрос macOS")
                 }
                 throw HandError.scriptFailed(msg)
             }

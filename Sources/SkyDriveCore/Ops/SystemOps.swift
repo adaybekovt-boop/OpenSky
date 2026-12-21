@@ -19,23 +19,26 @@ private enum Private {
 }
 
 /// Holds the `caffeinate` child so «не давай компьютеру спать» can be undone.
-public final class CaffeinateKeeper: @unchecked Sendable {
+public final class CaffeinateKeeper: Sendable {
     public static let shared = CaffeinateKeeper()
-    private let lock = NSLock()
-    private var process: Process?
+    private let process = Guarded<Process?>(nil)
     func start(seconds: Int?) throws {
         stop()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
         p.arguments = ["-di"] + (seconds.map { ["-t", String($0)] } ?? [])
         try p.run()
-        lock.lock(); process = p; lock.unlock()
+        process.withLock { $0 = p }
     }
     public func stop() {
-        lock.lock(); let p = process; process = nil; lock.unlock()
+        let p: Process? = process.withLock { held in
+            let p = held
+            held = nil
+            return p
+        }
         if let p, p.isRunning { p.terminate() }
     }
-    public var isRunning: Bool { lock.lock(); defer { lock.unlock() }; return process?.isRunning ?? false }
+    public var isRunning: Bool { process.withLock { $0?.isRunning ?? false } }
 }
 
 struct SystemOps: OperationHandler {
@@ -63,14 +66,17 @@ struct SystemOps: OperationHandler {
             return HandActionResult(tier: .appScript, summary: "Громкость \(v)%", reply: "Громкость \(v)%")
         case "vol.set":
             let n = min(100, max(0, try OpArgs.int(op, "value")))
+            let before = try? await currentVolume(ctx)
             _ = try await ctx.hands.script.runSource("set volume output volume \(n)", onFirstAction: ctx.onFirstAction)
             return HandActionResult(tier: .appScript, summary: "Громкость \(n)%", reply: "Громкость \(n)%")
+                .withUndo(Self.volumeUndo(before: before, now: n))
         case "vol.change":
             let delta = try OpArgs.int(op, "delta")
             let cur = try await currentVolume(ctx)
             let n = min(100, max(0, cur + delta))
             _ = try await ctx.hands.script.runSource("set volume output volume \(n)", onFirstAction: ctx.onFirstAction)
             return HandActionResult(tier: .appScript, summary: "Громкость \(n)%", reply: "Громкость \(n)%")
+                .withUndo(Self.volumeUndo(before: cur, now: n))
         case "vol.mute":
             let state = op.args["state"] ?? "toggle"
             let src: String
@@ -79,10 +85,14 @@ struct SystemOps: OperationHandler {
             case "off": src = "set volume output muted false"
             default: src = "set volume output muted (not (output muted of (get volume settings)))"
             }
+            let wasMuted = (try? await ctx.hands.script.runSource("output muted of (get volume settings)")).map { $0.lowercased() == "true" }
             _ = try await ctx.hands.script.runSource(src, onFirstAction: ctx.onFirstAction)
             let muted = try await ctx.hands.script.runSource("output muted of (get volume settings)")
             let isMuted = muted.lowercased() == "true"
+            let back = wasMuted.flatMap { $0 == isMuted ? nil : UndoRecord(title: isMuted ? "Звук выключен" : "Звук включён",
+                                                                             inverse: [OpCall("vol.mute", ["state": $0 ? "on" : "off"])]) }
             return HandActionResult(tier: .appScript, summary: isMuted ? "Звук выключен" : "Звук включён", reply: isMuted ? "Звук выключен" : "Звук включён")
+                .withUndo(back)
 
         case "bright.get", "bright.set", "bright.change":
             return try brightness(op, ctx)
@@ -102,9 +112,13 @@ struct SystemOps: OperationHandler {
             guard let set = Private.fn(Private.skyLight, "SLSSetAppearanceThemeLegacy", as: Private.SetTheme.self) else {
                 throw HandError.unsupported("Переключение темы недоступно в этой версии macOS")
             }
+            let wasDark = Self.isDark()
             ctx.markFirst()
             set(wantDark)
+            let back = wasDark == wantDark ? nil : UndoRecord(title: wantDark ? "Тёмная тема" : "Светлая тема",
+                                                             inverse: [OpCall("appearance.set", ["mode": wasDark ? "dark" : "light"])])
             return HandActionResult(tier: .urlAndWorkspace, summary: wantDark ? "Тёмная тема" : "Светлая тема", reply: wantDark ? "Тёмная тема" : "Светлая тема")
+                .withUndo(back)
 
         case "dnd.set":
             let on = (op.args["state"] ?? "on") != "off"
@@ -125,9 +139,12 @@ struct SystemOps: OperationHandler {
         case "wifi.set":
             let on = (op.args["state"] ?? "on") != "off"
             guard let iface = CWWiFiClient.shared().interface() else { throw HandError.unsupported("Wi-Fi адаптер не найден") }
+            let wasOn = iface.powerOn()
             ctx.markFirst()
             do { try iface.setPower(on) } catch { throw HandError.actionFailed("Wi-Fi: \(error.localizedDescription)") }
-            return HandActionResult(tier: .urlAndWorkspace, summary: on ? "Wi-Fi включён" : "Wi-Fi выключен")
+            let back = wasOn == on ? nil : UndoRecord(title: on ? "Wi-Fi включён" : "Wi-Fi выключен",
+                                                     inverse: [OpCall("wifi.set", ["state": wasOn ? "on" : "off"])])
+            return HandActionResult(tier: .urlAndWorkspace, summary: on ? "Wi-Fi включён" : "Wi-Fi выключен").withUndo(back)
 
         case "power.action":
             return try await power(op, ctx)
@@ -140,8 +157,10 @@ struct SystemOps: OperationHandler {
             ctx.markFirst()
             if on {
                 let secs = op.args["seconds"].flatMap(Int.init)
+                let wasRunning = CaffeinateKeeper.shared.isRunning
                 try CaffeinateKeeper.shared.start(seconds: secs)
                 return HandActionResult(tier: .urlAndWorkspace, summary: "Mac не уснёт", detail: secs.map { "на \($0) с" })
+                    .withUndo(wasRunning ? nil : UndoRecord(title: "Mac не уснёт", inverse: [OpCall("caffeinate.set", ["state": "off"])]))
             }
             CaffeinateKeeper.shared.stop()
             return HandActionResult(tier: .urlAndWorkspace, summary: "Mac снова может засыпать")
@@ -162,6 +181,12 @@ struct SystemOps: OperationHandler {
     }
 
     // MARK: pieces
+
+    /// The volume it was, put back; nothing when it did not change or was unknown.
+    static func volumeUndo(before: Int?, now: Int) -> UndoRecord? {
+        guard let before, before != now else { return nil }
+        return UndoRecord(title: "Громкость \(now)%", inverse: [OpCall("vol.set", ["value": String(before)])])
+    }
 
     private func currentVolume(_ ctx: ExecContext) async throws -> Int {
         let raw = try await ctx.hands.script.runSource("output volume of (get volume settings)")
@@ -193,7 +218,9 @@ struct SystemOps: OperationHandler {
         ctx.markFirst()
         guard set(display, target) == 0 else { throw HandError.actionFailed("Не удалось изменить яркость") }
         let pct = Int((target * 100).rounded())
-        return HandActionResult(tier: .urlAndWorkspace, summary: "Яркость \(pct)%", reply: "Яркость \(pct)%")
+        let was = Int((cur * 100).rounded())
+        let back = was == pct ? nil : UndoRecord(title: "Яркость \(pct)%", inverse: [OpCall("bright.set", ["value": String(was)])])
+        return HandActionResult(tier: .urlAndWorkspace, summary: "Яркость \(pct)%", reply: "Яркость \(pct)%").withUndo(back)
     }
 
     private func power(_ op: OpCall, _ ctx: ExecContext) async throws -> HandActionResult {
@@ -210,7 +237,7 @@ struct SystemOps: OperationHandler {
             _ = try await Self.runProcess("/usr/bin/pmset", ["sleepnow"])
             return HandActionResult(tier: .urlAndWorkspace, summary: "Mac засыпает")
         case "restart", "shutdown", "logout":
-            let verb = ["restart": "restart", "shutdown": "shut down", "logout": "log out"][what]!
+            guard let verb = ["restart": "restart", "shutdown": "shut down", "logout": "log out"][what] else { throw HandError.unsupported(what) }
             _ = try await ctx.hands.script.runSource("tell application \"System Events\" to \(verb)")
             return HandActionResult(tier: .appScript, summary: "Команда отправлена: \(what)")
         default:
@@ -245,15 +272,16 @@ struct SystemOps: OperationHandler {
         return HandActionResult(tier: .urlAndWorkspace, summary: summary, visibleConfirmed: toClipboard || saved, detail: saved ? path : nil)
     }
 
-    static func runProcess(_ path: String, _ args: [String], timeout: Double = 30) async throws -> (status: Int32, stdout: String) {
+    static func runProcess(_ path: String, _ args: [String], timeout: Double = 30, currentDirectory: String? = nil) async throws -> (status: Int32, stdout: String) {
         try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: path)
                 p.arguments = args
+                if let currentDirectory { p.currentDirectoryURL = URL(fileURLWithPath: currentDirectory, isDirectory: true) }
                 let out = Pipe()
                 p.standardOutput = out
-                p.standardError = Pipe()
+                p.standardError = FileHandle.nullDevice      // never read: a pipe nobody empties would stop a chatty process
                 do {
                     try p.run()
                     let timer = DispatchWorkItem { if p.isRunning { p.terminate() } }

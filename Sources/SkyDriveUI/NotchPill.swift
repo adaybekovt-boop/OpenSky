@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import QuartzCore
 import SkyDriveCore
 import SwiftUI
@@ -35,16 +36,42 @@ public enum NotchLayout {
     static var occupiedHeight: CGFloat = 0
     static var pillExpanded = false
     static var pillVisible: Bool { occupiedHeight > 0 }
-    static var activeScreenOverride: NSScreen?
+    /// The display the capsule and the cards are held on from the call to the end of the scenario. Kept as a display number,
+    /// not a screen object: screens are rebuilt when a monitor is plugged or unplugged, the number names the same display.
+    static var activeDisplayID: CGDirectDisplayID?
 
+    static var activeScreenOverride: NSScreen? {
+        get { activeDisplayID.flatMap { id in NSScreen.screens.first { $0.displayID == id } } }
+        set { activeDisplayID = newValue?.displayID }
+    }
+
+    /// The held display while it is connected; else the one with the keyboard focus (a monitor taken away mid-scenario).
     static var screen: NSScreen? {
-        if let s = activeScreenOverride, NSScreen.screens.contains(s) { return s }
-        return NSScreen.main ?? NSScreen.screens.first
+        activeScreenOverride ?? NSScreen.main ?? NSScreen.screens.first
     }
 
     static var pointerScreen: NSScreen? {
         let mouse = NSEvent.mouseLocation
         return NSScreen.screens.first { $0.frame.contains(mouse) } ?? screen
+    }
+
+    /// Where the call happens: the screen of the window the person is working in (the front app's top window), else the one under the pointer.
+    static var invocationScreen: NSScreen? { focusScreen ?? pointerScreen }
+
+    static var focusScreen: NSScreen? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != ProcessInfo.processInfo.processIdentifier,
+              let main = NSScreen.screens.first,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return nil }
+        for info in windows {      // front to back
+            guard (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                  (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  let raw = info[kCGWindowBounds as String] as? [String: Any],
+                  let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary), bounds.width >= 100, bounds.height >= 60 else { continue }
+            let frames = NSScreen.screens.map(\.frame)
+            if let i = DisplayChoice.screenIndex(forWindowBounds: bounds, frames: frames, mainHeight: main.frame.height) { return NSScreen.screens[i] }
+        }
+        return nil
     }
 
     /// The first free line under the menu bar / notch.
@@ -103,6 +130,10 @@ public final class NotchPill {
     private var hadWork = false
     private var presentationID = 0
     private var hoveringCompact = false
+    private let suggestions = SuggestionModel()
+    private lazy var suggestPanel = SuggestPanel(model: suggestions)
+    private var typingWatch: AnyCancellable?
+    private var itemsWatch: AnyCancellable?
 
     private final class PillWindow: NSPanel {
         var onEscape: (() -> Void)?
@@ -112,7 +143,38 @@ public final class NotchPill {
         override func cancelOperation(_ sender: Any?) { onEscape?() }
     }
 
-    public init(viewModel: SkyDriveViewModel) { self.viewModel = viewModel }
+    public init(viewModel: SkyDriveViewModel) {
+        self.viewModel = viewModel
+        suggestPanel.onPick = { [weak self] s in
+            guard let self else { return }
+            self.viewModel.inputText = s.text
+            self.state.focusTrigger += 1
+        }
+        // The list under the island is on screen exactly while there is something in it.
+        itemsWatch = suggestions.$items.removeDuplicates().sink { [weak self] items in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if items.isEmpty { self.suggestPanel.hide() } else if self.state.isExpanded { self.suggestPanel.show(count: items.count) }
+            }
+        }
+        // Lines under the island follow what is typed, only while the field is free to type in.
+        typingWatch = viewModel.$inputText.removeDuplicates().sink { [weak self] text in
+            MainActor.assumeIsolated { self?.refreshSuggestions(typed: text) }
+        }
+    }
+
+    private func refreshSuggestions(typed: String) {
+        let typing = state.isExpanded && !viewModel.isListening && !viewModel.isStartingVoice
+            && viewModel.agentPhase == .idle && viewModel.uiState != .running
+        guard typing, !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { hideSuggestions(); return }
+        suggestions.attach(viewModel.runtime)
+        suggestions.update(typed: typed)
+    }
+
+    private func hideSuggestions() {
+        suggestions.clear()
+        suggestPanel.hide()
+    }
 
     // MARK: idle / show / hide
 
@@ -140,6 +202,7 @@ public final class NotchPill {
     }
 
     public func reposition() {
+        suggestPanel.reposition()
         guard let p = panel, p.isVisible else { return }
         if state.isExpanded {
             p.setFrame(NSRect(origin: NotchLayout.origin(for: NotchLayout.pillSize, gap: NotchLayout.gap), size: NotchLayout.pillSize), display: true)
@@ -156,7 +219,7 @@ public final class NotchPill {
         hideWork?.cancel(); hideWork = nil
         hadWork = false
         state.completed = false
-        NotchLayout.activeScreenOverride = NotchLayout.pointerScreen
+        NotchLayout.activeScreenOverride = NotchLayout.invocationScreen
 
         let p = ensurePanel()
         let wasAlreadyOnScreen = p.isVisible
@@ -192,6 +255,7 @@ public final class NotchPill {
 
     public func hide() {
         hideWork?.cancel(); hideWork = nil
+        hideSuggestions()
         guard state.isExpanded, let p = panel else { return }
         state.isExpanded = false
         hoveringCompact = false
@@ -221,6 +285,7 @@ public final class NotchPill {
     public func phaseChanged(_ phase: AgentPhase) {
         updateGlassAppearance(phase: phase, listening: viewModel.isListening)
         guard state.isExpanded else { return }
+        if phase != .idle { hideSuggestions() }
         switch phase {
         case .thinking, .acting, .awaitingConfirmation:
             hadWork = true
@@ -337,6 +402,7 @@ public final class NotchPill {
         let root = PillView(
             viewModel: viewModel,
             state: state,
+            suggestions: suggestions,
             onMic: { [weak self] in self?.onToggleMic?() },
             onClose: { [weak self] in self?.hide() },
             onExpand: { [weak self] in
@@ -417,6 +483,7 @@ public final class NotchPill {
 struct PillView: View {
     @ObservedObject var viewModel: SkyDriveViewModel
     @ObservedObject var state: PillState
+    @ObservedObject var suggestions: SuggestionModel
     let onMic: () -> Void
     let onClose: () -> Void
     let onExpand: () -> Void
@@ -436,6 +503,18 @@ struct PillView: View {
 
     private var canSubmit: Bool {
         !busy && !viewModel.isListening && !viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Return: a line picked with the arrows is taken (and run, unless it still waits for a value); otherwise the typed text runs.
+    private func submit() {
+        if let picked = suggestions.pick(orFirst: false) {
+            viewModel.inputText = picked.text
+            suggestions.clear()
+            if picked.text.hasSuffix(" ") { return }
+        }
+        suggestions.clear()
+        guard canSubmit else { return }
+        viewModel.executeCurrentInput()
     }
 
     private var text: Binding<String> {
@@ -463,9 +542,21 @@ struct PillView: View {
                 Image(systemName: "mic.fill")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(state.hoverCompact ? Color.primary : Color.secondary)
-                Circle()
-                    .fill(compactDotColor)
-                    .frame(width: 5, height: 5)
+                if let end = viewModel.timerEnd {
+                    // Only while a timer runs: one tick a second, nothing otherwise.
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(TimerFormat.countdown(seconds: TimerFormat.remaining(until: end, now: context.date)))
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                    .accessibilityLabel("Таймер")
+                } else {
+                    Circle()
+                        .fill(compactDotColor)
+                        .frame(width: 5, height: 5)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Capsule())
@@ -521,14 +612,27 @@ struct PillView: View {
                     .font(.system(size: 15.5, weight: .regular))
                     .accessibilityLabel("Команда")
                     .focused($focused)
-                    .onSubmit { guard canSubmit else { return }; viewModel.executeCurrentInput() }
+                    .onSubmit { submit() }
+                    .onKeyPress(.downArrow) { suggestions.move(1) ? .handled : .ignored }
+                    .onKeyPress(.upArrow) { suggestions.move(-1) ? .handled : .ignored }
+                    .onKeyPress(characters: CharacterSet(charactersIn: "zZяЯ"), phases: .down) { press in
+                        // ⌘Z with nothing typed is «отмени»; with text in the field it stays the field's own undo.
+                        guard press.modifiers == .command, viewModel.inputText.isEmpty, viewModel.undoTitle != nil else { return .ignored }
+                        viewModel.undoLast()
+                        return .handled
+                    }
+                    .onKeyPress(.tab) {
+                        guard let s = suggestions.pick(orFirst: true) else { return .ignored }
+                        viewModel.inputText = s.text
+                        return .handled
+                    }
                     .onExitCommand(perform: onClose)
             } else {
                 Text(viewModel.isListening && !viewModel.interimTranscript.isEmpty ? viewModel.interimTranscript : phaseLabel)
                     .font(.system(size: 15.5, weight: viewModel.isListening ? .regular : .medium))
                     .foregroundStyle(viewModel.isListening && !viewModel.interimTranscript.isEmpty ? Color.primary : Color.secondary)
                     .contentTransition(.opacity)
-                    .animation(.easeOut(duration: 0.18), value: phaseLabel)
+                    .animation(reducedMotion ? nil : .easeOut(duration: 0.18), value: phaseLabel)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -553,7 +657,7 @@ struct PillView: View {
                         .frame(width: 40, height: 40)
                 }
                 .buttonStyle(.plain).accessibilityLabel("Выполнить команду")
-                .transition(.scale(scale: 0.6).combined(with: .opacity))
+                .transition(reducedMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
             } else {
                 Button(action: onMic) {
                     Image(systemName: inCall ? "mic.fill" : "mic")
@@ -603,7 +707,7 @@ struct AgentOrb: View {
             }
         }
         .frame(width: 20, height: 20)
-        .shadow(color: colors.last!.opacity(mood == .idle ? 0.35 : 0.6), radius: mood == .idle ? 4 : 7)
+        .shadow(color: (colors.last ?? .clear).opacity(mood == .idle ? 0.35 : 0.6), radius: mood == .idle ? 4 : 7)
     }
 
     var body: some View {
@@ -616,10 +720,10 @@ struct AgentOrb: View {
                 core
             }
             if (mood == .working || mood == .slow) && !reducedMotion {
-                SpinningRing(color: NSColor(colors.first!)).frame(width: 30, height: 30)
+                SpinningRing(color: NSColor(colors.first ?? .clear)).frame(width: 30, height: 30)
             }
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: mood)
+        .animation(reducedMotion ? nil : .spring(response: 0.35, dampingFraction: 0.8), value: mood)
     }
 }
 
@@ -664,5 +768,13 @@ private struct SpinningRing: NSViewRepresentable {
                 arc.add(r, forKey: "spin")
             }
         }
+    }
+}
+
+
+extension NSScreen {
+    /// The number the system gives the display (stable while it stays connected).
+    var displayID: CGDirectDisplayID? {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
 }

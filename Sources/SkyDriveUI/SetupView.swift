@@ -1,15 +1,18 @@
 import AppKit
 import ApplicationServices
+import Combine
 import SkyDriveCore
 import SwiftUI
 
-/// Everything SkyDrive needs, on one screen, before the first command: permissions, the voice model, the key.
+/// What SkyDrive can use before the first command: permissions and the voice model. The cloud model is not a step here:
+/// it is connected, if at all, in Settings → Model.
 public enum SetupItem: String, CaseIterable, Identifiable, Sendable {
-    case microphone, accessibility, voice, inputMonitoring, automation, screenRecording, key
+    case microphone, accessibility, voice, inputMonitoring, automation, screenRecording
     public var id: String { rawValue }
 
-    /// Without these nothing works: no hearing, no clicking, no speech recognition.
-    public var isRequired: Bool { [.microphone, .accessibility, .voice].contains(self) }
+    /// Worth doing first. None of them blocks the start: typing works without any, and each permission is asked
+    /// again, in place, the moment a command needs it.
+    public var isRecommended: Bool { [.microphone, .accessibility, .voice].contains(self) }
 
     var title: String {
         switch self {
@@ -19,7 +22,6 @@ public enum SetupItem: String, CaseIterable, Identifiable, Sendable {
         case .inputMonitoring: return "Мониторинг ввода"
         case .automation: return "Автоматизация"
         case .screenRecording: return "Запись экрана"
-        case .key: return "Ключ Claude"
         }
     }
 
@@ -31,7 +33,6 @@ public enum SetupItem: String, CaseIterable, Identifiable, Sendable {
         case .inputMonitoring: return "Остановка двойным Esc"
         case .automation: return "Finder и системные настройки без кликов"
         case .screenRecording: return "Смотреть на экран, когда кнопку не найти"
-        case .key: return "Длинные задачи и тексты"
         }
     }
 
@@ -43,7 +44,6 @@ public enum SetupItem: String, CaseIterable, Identifiable, Sendable {
         case .inputMonitoring: return "keyboard.fill"
         case .automation: return "gearshape.2.fill"
         case .screenRecording: return "rectangle.dashed.badge.record"
-        case .key: return "key.fill"
         }
     }
 }
@@ -58,29 +58,31 @@ public final class SetupModel: ObservableObject {
     public var onFinish: (@MainActor () -> Void)?
 
     @Published public private(set) var states: [SetupItem: SetupState] = [:]
-    @Published public var keyDraft = ""
+    /// A first command typed right here, before anything is set up: it runs like any other.
+    @Published public var tryText = ""
     /// The entrance animation ran (kept here: this toolchain has no SwiftUI @State macro).
     @Published var shown = false
     private var poll: Timer?
     private var closed = false
+    private var voiceWatch: AnyCancellable?
 
     public static let doneKey = "skydrive.firstRunDone"
     public static var isDone: Bool { UserDefaults.standard.bool(forKey: doneKey) }
 
-    /// The three required items are in place right now (signature changes can take a permission away).
-    public static var requiredReady: Bool {
-        PermissionCenter.shared.status(.microphone) == .granted && AXIsProcessTrusted() && VoiceModels.isInstalled
-    }
-
     public init(viewModel: SkyDriveViewModel) {
         self.viewModel = viewModel
         refresh()
-        // Read once: a keychain read can show a macOS prompt, so it is never part of the 1 s polling.
-        let s = ModelSettings.load()
-        states[.key] = s.providerEnabled && KeychainStore.load(account: s.keyAccount) != nil ? .done : .missing
+        // The download belongs to the app, not to this window: the row only mirrors it.
+        voiceWatch = VoiceInstaller.shared.$state.sink { [weak self] st in
+            MainActor.assumeIsolated { if st != .missing || self?.states[.voice] == nil { self?.states[.voice] = st } }
+        }
     }
 
-    public var canStart: Bool { SetupItem.allCases.filter(\.isRequired).allSatisfy { states[$0] == .done } }
+    /// Nothing blocks the start.
+    public var canStart: Bool { true }
+
+    /// The three recommended items are in place.
+    public var recommendedReady: Bool { SetupItem.allCases.filter(\.isRecommended).allSatisfy { states[$0] == .done } }
 
     public func state(_ item: SetupItem) -> SetupState { states[item] ?? .missing }
 
@@ -132,9 +134,7 @@ public final class SetupModel: ObservableObject {
         case .automation:
             askAutomation()
         case .voice:
-            installVoice()
-        case .key:
-            saveKey()
+            VoiceInstaller.shared.start()
         }
     }
 
@@ -157,41 +157,17 @@ public final class SetupModel: ObservableObject {
         }
     }
 
-    private func installVoice() {
-        if case .working = state(.voice) { return }
-        states[.voice] = .working(0)
-        Task {
-            do {
-                try await VoiceModels.install { p in
-                    DispatchQueue.main.async { MainActor.assumeIsolated { if case .working = self.states[.voice] { self.states[.voice] = .working(p) } } }
-                }
-                states[.voice] = .done
-            } catch {
-                states[.voice] = .failed("Не скачалось. Проверьте интернет и нажмите ещё раз.")
-            }
-        }
-    }
-
-    private func saveKey() {
-        let k = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !k.isEmpty else { return }
-        var s = ModelSettings.load()
-        guard KeychainStore.save(k, account: s.keyAccount) else {
-            states[.key] = .failed("Не удалось сохранить ключ")
-            return
-        }
-        s.providerEnabled = true
-        s.save()
-        keyDraft = ""
-        viewModel.runtime?.configureModel(settings: s)
-        states[.key] = .done
+    public func tryNow() {
+        let command = tryText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty else { return }
+        tryText = ""
+        viewModel.execute(command: command)
     }
 
     /// Fixed states for rendered previews (UIFrames).
     public func preview(_ s: [SetupItem: SetupState]) { states = s }
 
     public func finish() {
-        guard canStart else { return }
         stopWatching()
         UserDefaults.standard.set(true, forKey: Self.doneKey)
         onFinish?()
@@ -218,25 +194,60 @@ public struct SetupView: View {
             VStack(spacing: 0) {
                 header
                     .padding(.top, 34)
-                    .padding(.bottom, 22)
+                    .padding(.bottom, 18)
+                tryField
+                    .padding(.bottom, 14)
                 VStack(spacing: 14) {
-                    group(SetupItem.allCases.filter(\.isRequired), offset: 0)
-                    group(SetupItem.allCases.filter { !$0.isRequired }, offset: 3)
+                    group(SetupItem.allCases.filter(\.isRecommended), offset: 0)
+                    group(SetupItem.allCases.filter { !$0.isRecommended }, offset: 3)
                 }
                 Spacer(minLength: 16)
-                CardPillButton(title: "Начать", prominent: true, disabled: !model.canStart, minWidth: 220, height: 38) { model.finish() }
+                CardPillButton(title: model.recommendedReady ? "Начать" : "Попробовать сейчас", prominent: true, minWidth: 220, height: 38) { model.finish() }
                     .padding(.bottom, 26)
-                    .animation(.easeOut(duration: 0.2), value: model.canStart)
+                    .animation(.easeOut(duration: 0.2), value: model.recommendedReady)
             }
             .padding(.horizontal, 28)
         }
-        .frame(width: 560, height: 680)
+        .frame(width: 560, height: 744)
         .onAppear {
             guard live else { return }
             model.startWatching()
             withAnimation(reducedMotion ? .easeOut(duration: 0.15) : .spring(response: 0.5, dampingFraction: 0.86)) { model.shown = true }
         }
         .onDisappear { model.stopWatching() }
+    }
+
+    /// The first command can be typed here, with nothing set up: the island shows what it did, with a way back.
+    private var tryField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "text.cursor")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField("", text: $model.tryText, prompt: Text("Например: включи тёмную тему"))
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .onSubmit { model.tryNow() }
+            if !model.tryText.isEmpty {
+                Button { model.tryNow() } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Выполнить")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 42)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), lineWidth: 0.5)
+        )
+        .opacity(appeared ? 1 : 0)
     }
 
     private var header: some View {
@@ -263,7 +274,7 @@ public struct SetupView: View {
         VStack(spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element) { i, item in
                 if i > 0 { Divider().padding(.leading, 56) }
-                SetupRow(item: item, state: model.state(item), keyDraft: $model.keyDraft) { model.act(item) }
+                SetupRow(item: item, state: model.state(item)) { model.act(item) }
                     .opacity(appeared ? 1 : 0)
                     .offset(y: appeared ? 0 : 10)
                     .animation(reducedMotion ? .easeOut(duration: 0.15) : .spring(response: 0.46, dampingFraction: 0.84).delay(Double(offset + i) * 0.045), value: appeared)
@@ -284,7 +295,6 @@ public struct SetupView: View {
 struct SetupRow: View {
     let item: SetupItem
     let state: SetupState
-    @Binding var keyDraft: String
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
@@ -338,20 +348,7 @@ struct SetupRow: View {
                 ProgressView().controlSize(.small)
             }
         case .missing, .failed:
-            if item == .key {
-                HStack(spacing: 8) {
-                    SecureField("", text: $keyDraft, prompt: Text("sk-ant-…"))
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                        .padding(.horizontal, 10)
-                        .frame(width: 150, height: 28)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: .textBackgroundColor).opacity(0.7)))
-                        .onSubmit(action)
-                    CardPillButton(title: "Сохранить", prominent: false, disabled: keyDraft.isEmpty, height: 28, action: action)
-                }
-            } else {
-                CardPillButton(title: item == .voice ? "Скачать" : "Разрешить", prominent: item.isRequired, height: 28, action: action)
-            }
+            CardPillButton(title: item == .voice ? "Скачать" : "Разрешить", prominent: item.isRecommended, height: 28, action: action)
         }
     }
 }

@@ -208,6 +208,7 @@ public struct SlotResolver: Sendable {
             }
             guard let m = found else { continue }
             if spec.kind == "chromium", !m.app.isChromium { continue }
+            if spec.kind == "tabbrowser", !m.app.isTabScriptable { continue }
             if spec.kind == "webbrowser", !m.app.isWebBrowser { continue }
             out.append(SlotCandidate(length: len, binding: SlotBinding(
                 value: m.app.bundleID, display: m.app.displayName, confidence: m.score,
@@ -217,7 +218,8 @@ public struct SlotResolver: Sendable {
         return out
     }
 
-    private func browserCandidates(toks: [Token], start: Int, kind: String = "chromium") -> [SlotCandidate] {
+    /// «в сафари» and «в браузере» for the tab commands: a Chromium browser or Safari (both have a tab backend).
+    private func browserCandidates(toks: [Token], start: Int, kind: String = "tabbrowser") -> [SlotCandidate] {
         var out = appCandidates(spec: SlotSpec(type: "app", kind: kind), toks: toks, start: start)
         let word = toks[start].norm
         if ["браузер", "браузере", "браузера", "браузеру", "browser", "броузер", "броузере"].contains(word) {
@@ -331,7 +333,7 @@ public struct SlotResolver: Sendable {
             let w = toks[pos].norm
             if w == "полчаса" { total += 1800; pos += 1; any = true }
             else if w == "полторы" || w == "полтора", pos + 1 < toks.count, let u = unitSeconds[toks[pos + 1].norm] { total += u + u / 2; pos += 2; any = true }
-            else if let (n, used) = NumberWords.parse(toks[pos...]), pos + used < toks.count, let u = unitSeconds[toks[pos + used].norm] {
+            else if let (n, used) = NumberWords.parse(toks[pos...]), n <= 10_000_000, pos + used < toks.count, let u = unitSeconds[toks[pos + used].norm] {
                 total += n * u
                 pos += used + 1
                 any = true

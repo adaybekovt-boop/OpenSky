@@ -65,7 +65,7 @@ extension CommandLibrary {
             let parts = [left] + rp
             let floor = parts.map(\.score).min() ?? 0
             let total = parts.map(\.score).reduce(0, +)
-            if best == nil || floor > best!.floor + 0.001 || (abs(floor - best!.floor) <= 0.001 && total > best!.total) {
+            if best.map({ floor > $0.floor + 0.001 || (abs(floor - $0.floor) <= 0.001 && total > $0.total) }) ?? true {
                 best = (parts, floor, total)
             }
         }

@@ -107,7 +107,7 @@ struct ModelTests {
         guard case .array(let sys)? = f["system"], let block = sys.first?.object else { Issue.record("no system"); return }
         #expect(block["cache_control"]?.object?["type"]?.string == "ephemeral")
         guard case .array(let ts)? = f["tools"] else { Issue.record("no tools"); return }
-        #expect(ts.count == tools.count && ts.count == 15 && ts.allSatisfy { $0.object?["eager_input_streaming"] == .bool(true) })
+        #expect(ts.count == tools.count && ts.count == 22 && ts.allSatisfy { $0.object?["eager_input_streaming"] == .bool(true) })
         for banned in ["temperature", "top_p", "top_k"] { #expect(f[banned] == nil && a[banned] == nil) }
         // Same prefix bytes on every turn: tools and system do not depend on the user's words.
         let other = AnthropicWire.body(ModelRequest(system: "S", tools: tools, messages: [.user("совсем другое")], speed: .fast), model: "claude-haiku-5-5", stream: true)
@@ -160,9 +160,10 @@ struct ModelTests {
         #expect(outcome.trace.status == .succeeded, "\(outcome.trace.errorMessage ?? "")")
         #expect(handler.count == 2)
         #expect(outcome.reply == "Готово")
-        // The model keeps streaming for ~600 ms. Step A starts at ~0 and B at ~100, both run 200 ms: total ≈ 600 ms,
-        // not 600 + 400 (sequential after the stream ended).
-        #expect(total < 900, "total \(total)")
+        // The model keeps streaming for ~600 ms. Step A starts at ~0 and B at ~100, both run 200 ms: total ≈ 600-800 ms on a quiet
+        // machine, 1000+ if the steps only started after the stream ended. The «first action well before the end of the stream»
+        // check below is the sharp one; this one only has to keep clear of a shared runner's jitter (it took 925 ms once).
+        #expect(total < 1000, "total \(total)")
         let first = try #require(outcome.trace.textToFirstActionMs)
         let responseEnd = try #require(outcome.trace.events.first { $0.stage == .modelResponse }?.offsetMs)
         #expect(first < responseEnd - 300, "first action \(first) ms, model finished at \(responseEnd) ms")

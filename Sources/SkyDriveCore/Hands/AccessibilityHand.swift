@@ -1,7 +1,7 @@
 import Foundation
 
 /// Tier 3 facade wrapping any `WindowSnapshotEngine` (SwiftAX now, Rust engine later).
-public final class AccessibilityHand: @unchecked Sendable {
+public final class AccessibilityHand: Sendable {
     public let snapshotEngine: any WindowSnapshotEngine
 
     public init(snapshotEngine: any WindowSnapshotEngine = SwiftAXSnapshotEngine()) {
@@ -80,6 +80,20 @@ public final class AccessibilityHand: @unchecked Sendable {
             visibleConfirmed: true,
             detail: "action=\(info.actionUsed)",
             target: frame
+        )
+    }
+
+    /// Focuses element `ref` of the latest snapshot (a text field), or presses it when it cannot take focus.
+    public func focus(ref: Int, onFirstAction: (@Sendable () -> Void)? = nil) throws -> HandActionResult {
+        try Task.checkCancellation()
+        onFirstAction?()
+        let info = try snapshotEngine.focus(ref: ref)
+        return HandActionResult(
+            tier: .accessibility,
+            summary: "Поле @\(info.ref) «\(info.title)»",
+            visibleConfirmed: true,
+            detail: "action=\(info.actionUsed)",
+            target: elementFrame(ref: info.ref)
         )
     }
 

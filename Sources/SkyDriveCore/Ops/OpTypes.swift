@@ -21,6 +21,7 @@ public struct OpCall: Sendable, Equatable, Hashable, Codable {
 }
 
 /// The immutable targets of a review. These are kept inside this run, not written to disk or shown as IDs.
+/// Not Sendable on its own: `elements` are AXUIElement references (Core Foundation objects the compiler cannot vouch for).
 struct WindowActionReview: @unchecked Sendable, Equatable {
     let pid: pid_t
     let elements: [AXUIElement]
@@ -54,6 +55,55 @@ public struct ConfirmationRequest: Sendable, Equatable {
         if let r = recipient, !r.isEmpty { s += " → \(r)" }
         return s
     }
+
+    /// A list of tabs or windows the person can untick one by one before saying «да».
+    public var selectable: Bool { reviewedTargets != nil && !items.isEmpty }
+
+    /// The same request without the items at these positions (what the person unticked); nil when nothing is left.
+    /// Positions of `items` and of the reviewed tabs/windows are the same, so both lose the same entries.
+    func removing(_ excluded: Set<Int>) -> ConfirmationRequest? {
+        guard !excluded.isEmpty else { return self }
+        let keep = items.indices.filter { !excluded.contains($0) }
+        guard !keep.isEmpty else { return nil }
+        var out = self
+        out.items = keep.map { items[$0] }
+        switch reviewedTargets {
+        case .tabs(let id, let tabs)? where tabs.count == items.count:
+            out.reviewedTargets = .tabs(id, keep.map { tabs[$0] })
+        case .windows(let r)? where r.elements.count == items.count && r.titles.count == items.count:
+            out.reviewedTargets = .windows(WindowActionReview(pid: r.pid, elements: keep.map { r.elements[$0] }, titles: keep.map { r.titles[$0] }))
+        default:
+            return self           // the lists do not line up: nothing is filtered, everything stays as it was shown
+        }
+        return out
+    }
+}
+
+/// The answer to a question: yes or no, and which listed items the person unticked.
+public struct ConfirmationDecision: Sendable, Equatable {
+    public var approved: Bool
+    public var excluded: Set<Int>
+    public init(approved: Bool, excluded: Set<Int> = []) {
+        self.approved = approved
+        self.excluded = excluded
+    }
+}
+
+extension ExecContext {
+    /// The tabs the person said «да» to, when each of them is still among `fresh`. A tab may have been unticked on the card,
+    /// and one that appeared afterwards is never added.
+    func confirmedTabs(bundleID: String, fresh: [TabInfo]) -> [TabInfo]? {
+        guard confirmed, case .tabs(let id, let reviewed)? = reviewedTargets, id == bundleID, !reviewed.isEmpty,
+              reviewed.allSatisfy({ fresh.contains($0) }) else { return nil }
+        return reviewed
+    }
+
+    /// The same for windows of one app (compared as the system compares them).
+    func confirmedWindows(pid: pid_t, fresh: [AXUIElement]) -> [AXUIElement]? {
+        guard confirmed, case .windows(let review)? = reviewedTargets, review.pid == pid, !review.elements.isEmpty,
+              review.elements.allSatisfy({ e in fresh.contains { CFEqual($0, e) } }) else { return nil }
+        return review.elements
+    }
 }
 
 public enum OpPreflight: Sendable, Equatable {
@@ -65,6 +115,14 @@ public enum OpPreflight: Sendable, Equatable {
 public protocol ConfirmationProvider: Sendable {
     /// Suspends until the user answers (voice «да»/«нет», Enter/Esc). Returning false declines the step.
     func confirm(_ request: ConfirmationRequest) async -> Bool
+    /// The same, with the items the person unticked on a list. Providers that cannot untick return none.
+    func decide(_ request: ConfirmationRequest) async -> ConfirmationDecision
+}
+
+public extension ConfirmationProvider {
+    func decide(_ request: ConfirmationRequest) async -> ConfirmationDecision {
+        ConfirmationDecision(approved: await confirm(request))
+    }
 }
 
 /// Visual / UI feedback channel. Implementations must return immediately (fire-and-forget).
@@ -83,6 +141,8 @@ public enum AgentEvent: Sendable, Equatable {
     case caption(String)
     case confirmation(ConfirmationRequest)
     case reply(String)
+    /// The answer as far as the model has written it (the card shows it growing; `reply` follows with the whole text).
+    case replyStreaming(String)
     case planPreview([String])
     case stopped
     /// The overlay steps aside (true) and comes back (false): a screenshot must not contain the agent's own cursor.
@@ -94,10 +154,12 @@ public enum AgentEvent: Sendable, Equatable {
     /// A note pinned next to `near` (global screen rect, origin top-left), or at the top of the screen.
     case sticker(text: String, near: CGRect?)
     case stickersCleared
+    /// The last reversible command can be taken back (its title, for «↩ Отменить»), or nothing can (nil).
+    case undoAvailable(String?)
 }
 
 /// Per-run switches. Tests use them to confine browser operations to a test window / backend.
-public struct RunOptions: @unchecked Sendable {
+public struct RunOptions: Sendable {
     public var dryRun: Bool = false
     public var browserScope: BrowserScope = BrowserScope()
     public var chromiumBackend: (any ChromiumBackend)?
@@ -174,11 +236,12 @@ public final class OpRegistry: Sendable {
     /// Ops handled directly by the engine / runtime rather than a hand.
     public static let engineOps: Set<String> = [
         "ax.snapshot", "ax.click_ref", "ax.click_name",
-        "agent.stop", "agent.repeat", "agent.mode", "agent.help", "agent.ask", "reply",
+        "agent.stop", "agent.repeat", "agent.mode", "agent.help", "agent.ask", "agent.consent", "reply", "ax.click_find",
     ]
 
     public static let standard = OpRegistry(handlers: [
         AppOps(), AppMakeOps(), SystemOps(), LocalOps(), ClipboardOps(), FileOps(), ChromiumOps(), UIOps(), KeyOps(), PasteOps(), MediaOps(), PIMOps(), ScreenOps(), StickerOps(),
+        SelectionOps(), SystemContextOps(), SpotlightOps(), ScreenOCROps(),
     ])
 
     public static var allKnownOps: Set<String> { standard.names.union(engineOps).union(["app.open", "app.hide", "url.open"]) }

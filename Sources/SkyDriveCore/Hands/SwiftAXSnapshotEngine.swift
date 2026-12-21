@@ -6,6 +6,7 @@ import Foundation
 /// Uses batch attribute reads (`AXUIElementCopyMultipleAttributeValues`),
 /// surgical Chromium/Electron accessibility activation with automatic restoration,
 /// privacy-safe text field masking, 300-line cap, and live AXUIElement press-by-ref.
+// Not Sendable on its own: its table of live refs holds AXUIElement references (Core Foundation objects), kept behind its own lock.
 public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Sendable {
     public let engineName = "SwiftAX"
 
@@ -37,7 +38,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
         kAXChildrenAttribute,
     ]
 
-    public init() {}
+    public init() { AXResponsiveness.configure() }
 
     public func isAccessibilityTrusted() -> Bool {
         AXIsProcessTrusted()
@@ -45,7 +46,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
 
     public static func requestAccessibilityPrompt() -> Bool {
         let key = "AXTrustedCheckOptionPrompt" as CFString
-        let options = [key: kCFBooleanTrue!] as CFDictionary
+        let options = [key as String: true] as CFDictionary
         return AXIsProcessTrustedWithOptions(options)
     }
 
@@ -130,6 +131,12 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
         let clock = ContinuousClock()
         let start = clock.now
         let appElement = AXUIElementCreateApplication(pid)
+        AXResponsiveness.limit(appElement)
+        // A hung app answers nothing for seconds: one cheap read finds out before hundreds of reads wait on it.
+        var probe: CFTypeRef?
+        if AXUIElementCopyAttributeValue(appElement, kAXRoleAttribute as CFString, &probe) == .cannotComplete {
+            throw HandError.actionFailed("«\(appName)» сейчас не отвечает. Попробуйте ещё раз, когда оно оживёт")
+        }
 
         // Surgically enable Chromium / Electron accessibility tree and always restore on exit.
         let toggledAttr = enableTreeFlagIfNeeded(appElement: appElement, bundleID: bundleID)
@@ -259,6 +266,24 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
         )
     }
 
+    /// A text field gets the keyboard focus (AXFocused); a field that refuses it is pressed like a button.
+    public func focus(ref: Int) throws -> ClickedElementInfo {
+        lock.lock()
+        let entry = liveElements[ref]
+        let window = liveWindow
+        lock.unlock()
+        guard let entry else { throw HandError.elementNotFound("@\(ref) (сначала соберите снимок окна)") }
+        if let window, !isCurrent(window) {
+            throw HandError.actionFailed("Окно изменилось после снимка: @\(ref) мог указывать на другое. Сначала новый снимок окна.")
+        }
+        var settable: DarwinBoolean = false
+        if AXUIElementIsAttributeSettable(entry.element, kAXFocusedAttribute as CFString, &settable) == .success, settable.boolValue,
+           AXUIElementSetAttributeValue(entry.element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
+            return ClickedElementInfo(ref: ref, russianRole: entry.meta.russianRole, title: entry.meta.title, actionUsed: "AXFocused", durationMs: 0)
+        }
+        return try click(ref: ref)
+    }
+
     public func clickByName(_ query: String, preferredRole: String? = nil) throws -> ClickedElementInfo {
         // Ensure we have a snapshot of the window that is in front now; capture fresh if none exists or it changed.
         lock.lock()
@@ -322,6 +347,10 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
         let ordered = preferredActions.filter { available.contains($0) }
         let candidates = ordered.isEmpty ? [kAXPressAction as String] : ordered
 
+        // A press answers only when the app's action handler returns (a sheet, a slow save, a modal panel): it keeps
+        // the system's usual wait, not the 1.5 s read limit (AXResponsiveness) — that one turned a press that worked
+        // into a failure, and the next candidate action or a retry pressed a second time.
+        AXUIElementSetMessagingTimeout(element, 6)
         var lastError: AXError = .failure
         for action in candidates {
             let err = AXUIElementPerformAction(element, action as CFString)
@@ -345,7 +374,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
             if AXUIElementCopyAttributeValue(appElement, attr as CFString, &ref) == .success,
                let ref,
                CFGetTypeID(ref) == AXUIElementGetTypeID() {
-                return (ref as! AXUIElement)
+                return unsafeBitCast(ref, to: AXUIElement.self)
             }
         }
         var windowsRef: CFTypeRef?
@@ -424,7 +453,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
 
     private func validValue(_ candidate: AnyObject) -> AnyObject? {
         if CFGetTypeID(candidate) == AXValueGetTypeID() {
-            let axVal = candidate as! AXValue
+            let axVal = unsafeBitCast(candidate, to: AXValue.self)
             if AXValueGetType(axVal) == .axError {
                 return nil
             }
@@ -434,7 +463,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
 
     private func extractCGPoint(_ val: AnyObject?) -> CGPoint? {
         guard let val, CFGetTypeID(val) == AXValueGetTypeID() else { return nil }
-        let axVal = val as! AXValue
+        let axVal = unsafeBitCast(val, to: AXValue.self)
         guard AXValueGetType(axVal) == .cgPoint else { return nil }
         var point = CGPoint.zero
         return AXValueGetValue(axVal, .cgPoint, &point) ? point : nil
@@ -442,7 +471,7 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
 
     private func extractCGSize(_ val: AnyObject?) -> CGSize? {
         guard let val, CFGetTypeID(val) == AXValueGetTypeID() else { return nil }
-        let axVal = val as! AXValue
+        let axVal = unsafeBitCast(val, to: AXValue.self)
         guard AXValueGetType(axVal) == .cgSize else { return nil }
         var size = CGSize.zero
         return AXValueGetValue(axVal, .cgSize, &size) ? size : nil

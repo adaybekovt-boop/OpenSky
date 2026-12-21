@@ -32,9 +32,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var callWatch: AnyCancellable?
     private var soundedTrace: UUID?
     private var soundsItem: NSMenuItem?
+    private var statsItem: NSMenuItem?
+    private var offlineItem: NSMenuItem?
+    private var statsWatch: AnyCancellable?
+    private var countedTrace: UUID?
     private var activateObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ScriptHand.isolatesAppScripts = true         // scripts for other apps run in a watched process, never on the main thread
+
+        // Two launches in a row that died within seconds: the settings that can cause it go to the safe state first,
+        // so the app comes up and says so, instead of dying the same way again.
+        let earlyDeaths = CrashGuard.begin()
+        var safeModeNote: [String]?
+        if CrashGuard.needsSafeMode(streak: earlyDeaths) {
+            var s = ModelSettings.load()
+            s.providerEnabled = false
+            s.save()
+            UserDefaults.standard.set(false, forKey: "skydrive.pushToTalk")
+            UserDefaults.standard.set(false, forKey: "skydrive.dryRun")
+            CrashGuard.markHealthy()
+            safeModeNote = ["Прошлые запуски закрылись сразу", "Внешняя модель выключена: включите её в Настройках"]
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + CrashGuard.probation) { CrashGuard.markHealthy() }
         // A Dock icon: the app can always be found, opened and quit like any other.
         NSApp.setActivationPolicy(.regular)
         PermissionCenter.promptsEnabled = true
@@ -43,7 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         setupStatusItem()
         let p = NotchPill(viewModel: viewModel)
         p.onLayoutChange = { [weak self] in self?.overlay.layoutChanged() }
-        p.onToggleMic = { [weak self] in self?.viewModel.toggleVoiceListening() }
+        p.onToggleMic = { [weak self] in self?.micPressed() }
         p.onExpandFromIdle = { [weak self] in self?.openPill(startVoice: true) }
         p.onClosed = { [weak self] in self?.viewModel.inputClosed() }
         pill = p
@@ -69,6 +89,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
         }
         connectRuntime()
+        // Every finished command is counted once: on the Mac or through a service (numbers only, never the text).
+        statsWatch = viewModel.$traces.dropFirst().sink { [weak self] traces in
+            MainActor.assumeIsolated {
+                guard let self, let t = traces.first, t.id != self.countedTrace else { return }
+                self.countedTrace = t.id
+                UsageStats.record(t)
+            }
+        }
         // A voice call has a beginning and an end you can hear.
         callWatch = viewModel.$voiceSessionActive.removeDuplicates().dropFirst().sink { on in
             MainActor.assumeIsolated { Sounds.play(on ? .callStart : .callEnd) }
@@ -85,13 +113,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         overlay.onAnswer = { [weak self] yes in
             _ = self?.viewModel.runtime?.broker.answer(yes: yes)
         }
+        // «Отменить» on the card does the same as saying «отмени»: the last command is taken back.
+        overlay.onUndo = { [weak self] in self?.viewModel.execute(command: "отмени") }
+        // Items unticked on a list card are what the answer leaves out, whether «да» is pressed, said or typed.
+        overlay.onSelectionChanged = { [weak self] unticked in self?.viewModel.runtime?.broker.setUnticked(unticked) }
         overlay.onOpenPermission = { title in
             if let kind = PermissionKind.kind(forTitle: title) { PermissionCenter.shared.openSettings(kind) }
         }
 
+        if let safeModeNote { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.overlay.showNote(safeModeNote, seconds: 12) } }
+        VoiceInstaller.shared.onInstalled = { [weak self] in self?.overlay.showNote(["Голос готов"], seconds: 3) }
         Task { await viewModel.bootstrap() }
-        // A new signature or a cleaned cache can take a requirement away: the setup screen comes back for it.
-        if !SetupModel.isDone || !SetupModel.requiredReady { showSetup() } else { pill?.showIdleIfNeeded() }
+        // The setup screen opens once, on the first launch. After that nothing is forced: a missing permission is asked for
+        // in place, when a command needs it, and the Dock icon opens this screen again.
+        if !SetupModel.isDone { showSetup() } else { pill?.showIdleIfNeeded() }
         updates.canRestartNow = { [weak self] in
             guard let self else { return false }
             return self.viewModel.agentPhase == .idle && self.viewModel.uiState != .running && !self.viewModel.isListening
@@ -124,17 +159,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
     }
 
-    private final class OpenProbe: @unchecked Sendable {
-        private let lock = NSLock()
-        private var calls: [String] = []
+    private final class OpenProbe: Sendable {
+        private let calls = Guarded<[String]>([])
         func intercept(_ event: HandIntercept) -> Bool {
-            lock.withLock {
-                if case .openApp(let app) = event { calls.append(app.bundleID) }
-                else { calls.append("unexpected") }
+            calls.withLock { list in
+                if case .openApp(let app) = event { list.append(app.bundleID) }
+                else { list.append("unexpected") }
             }
             return true
         }
-        func openedOnly(_ id: String) -> Bool { lock.withLock { calls == [id] } }
+        func openedOnly(_ id: String) -> Bool { calls.withLock { $0 == [id] } }
     }
 
     /// A fixed, non-interactive probe: no windows, capture, prompts, model, persistent history or app launch.
@@ -248,19 +282,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let update = NSMenuItem(title: "Проверить обновления", action: #selector(checkUpdates), keyEquivalent: "")
         update.target = self
         let quit = NSMenuItem(title: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        [command, stop, .separator(), dry, rec, sounds, journal, setup, settings, update, .separator(), quit].forEach { menu.addItem($0) }
+        let stats = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        stats.isEnabled = false
+        statsItem = stats
+        let offline = NSMenuItem(title: "Только на этом Mac", action: #selector(toggleOffline), keyEquivalent: "")
+        offline.target = self
+        offlineItem = offline
+        [command, stop, .separator(), stats, offline, .separator(), dry, rec, sounds, journal, setup, settings, update, .separator(), quit].forEach { menu.addItem($0) }
         item.menu = menu
         statusItem = item
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        let preset = HotKeyPreset.stored
-        commandItem?.keyEquivalent = hotKey?.isRegistered == true ? " " : ""
-        commandItem?.keyEquivalentModifierMask = hotKey?.isRegistered == true ? preset.menuModifiers : []
+        let spec = HotKeySpec.current
+        let key = hotKey?.isRegistered == true ? spec.menuKey : ""
+        commandItem?.keyEquivalent = key
+        commandItem?.keyEquivalentModifierMask = key.isEmpty ? [] : spec.menuModifiers
         stopItem?.isEnabled = viewModel.uiState == .running || viewModel.agentPhase != .idle
         dryRunItem?.state = UserDefaults.standard.bool(forKey: "skydrive.dryRun") ? .on : .off
         recordingItem?.state = RecordingVisibility.stored ? .on : .off
         soundsItem?.state = Sounds.enabled ? .on : .off
+        offlineItem?.state = ModelSettings.load().providerEnabled ? .off : .on
+        if let line = UsageStats.summary(UsageStats.today()) {
+            statsItem?.title = line
+            statsItem?.isHidden = false
+        } else {
+            statsItem?.isHidden = true
+        }
     }
 
     private func statusSymbol(_ name: String) -> NSImage? {
@@ -312,11 +360,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     // MARK: hotkey and pill
 
     private func applyHotkey() {
-        let preset = HotKeyPreset.stored
+        let spec = HotKeySpec.current
         hotKey = nil
-        hotKey = GlobalHotKey(keyCode: preset.keyCode, modifiers: preset.modifiers) { [weak self] in
-            Task { @MainActor in self?.togglePill() }
+        hotKey = GlobalHotKey(keyCode: spec.keyCode, modifiers: spec.modifiers, onTrigger: { [weak self] in
+            Task { @MainActor in self?.hotKeyDown() }
+        }, onRelease: { [weak self] in
+            Task { @MainActor in self?.hotKeyUp() }
+        })
+        // The system refused it (taken by another app): the recorded shortcut is dropped and the old one comes back, with a word.
+        if hotKey?.isRegistered != true, HotKeySpec.stored() != nil {
+            HotKeySpec.store(nil)
+            settingsModel?.syncHotkey()
+            hotKey = GlobalHotKey(keyCode: HotKeySpec.current.keyCode, modifiers: HotKeySpec.current.modifiers, onTrigger: { [weak self] in
+                Task { @MainActor in self?.hotKeyDown() }
+            }, onRelease: { [weak self] in
+                Task { @MainActor in self?.hotKeyUp() }
+            })
+            overlay.showNote(["Это сочетание занято другим приложением", "Вернул \(HotKeySpec.current.display)"], seconds: 6)
         }
+    }
+
+    /// Push-to-talk (`skydrive.pushToTalk`): held — the microphone listens with no end on pauses; let go — it runs.
+    /// Otherwise the hotkey opens and closes the island, as before.
+    private func hotKeyDown() {
+        guard viewModel.pushToTalkEnabled else { togglePill(); return }
+        if pill?.isVisible != true { openPill(startVoice: false) }
+        viewModel.beginPushToTalk()
+    }
+
+    private func hotKeyUp() {
+        guard viewModel.pushToTalkEnabled else { return }
+        viewModel.endPushToTalk()
     }
 
     @objc private func togglePill() {
@@ -332,7 +406,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         viewModel.refreshPermissions()
         pill?.show()
         viewModel.runtime?.warmUp()         // connection and prompt cache get ready while the user speaks
-        if startVoice { viewModel.requestListening() }
+        if startVoice {
+            if VoiceModels.isInstalled {
+                viewModel.requestListening()
+            } else {
+                // First use of the voice: the model downloads in the background, typing works meanwhile.
+                VoiceInstaller.shared.start()
+                overlay.showNote(["Скачиваю голосовую модель", "Пока можно печатать команды"], seconds: 6)
+            }
+        }
+    }
+
+    /// The microphone button: a call that is on is ended as always; a first use with no voice model starts the download.
+    private func micPressed() {
+        if viewModel.isListening || viewModel.isStartingVoice || viewModel.voiceSessionActive || VoiceModels.isInstalled {
+            viewModel.toggleVoiceListening()
+        } else {
+            VoiceInstaller.shared.start()
+            overlay.showNote(["Скачиваю голосовую модель", "Пока можно печатать команды"], seconds: 6)
+        }
     }
 
     @objc private func stopAll() { viewModel.stopExecution() }
@@ -343,6 +435,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     @objc private func toggleSounds() { Sounds.enabled.toggle() }
+
+    /// One click between «модель разрешена» and «только то, что умеет сам Mac»: nothing leaves the computer.
+    @objc private func toggleOffline() {
+        if let settingsModel {
+            settingsModel.providerEnabled.toggle()
+        } else {
+            var s = ModelSettings.load()
+            s.providerEnabled.toggle()
+            s.save()
+            viewModel.runtime?.configureModel(settings: s)
+        }
+    }
 
     @objc private func toggleDryRun() {
         let on = !UserDefaults.standard.bool(forKey: "skydrive.dryRun")
@@ -360,6 +464,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if settingsWindow == nil {
             let model = SettingsModel(viewModel: viewModel)
             model.onHotkeyChanged = { [weak self] in self?.applyHotkey() }
+            // While a new shortcut is recorded the old one must not fire: it would open the island instead.
+            model.onHotkeyRecording = { [weak self] on in if on { self?.hotKey = nil } else { self?.applyHotkey() } }
             model.onPillModeChanged = { [weak self] in self?.pill?.applyIdleMode() }
             settingsModel = model
             let host = NSHostingController(rootView: SettingsView(model: model))
@@ -414,6 +520,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             settingsModel?.stopWatching()
         }
     }
+
+    /// A normal quit is never counted as an early death.
+    func applicationWillTerminate(_ notification: Notification) { CrashGuard.markHealthy() }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         // The Dock icon opens the app's own window: what is set up, what is missing, «Начать».

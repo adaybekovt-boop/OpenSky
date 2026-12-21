@@ -36,6 +36,19 @@ struct LatencyV2Tests {
         #expect(calls == 5)
     }
 
+    @Test func memoLookupSeparatesAMissFromNothingRemembered() {
+        var memo = InterimPreviewMemo<String?>()
+        #expect(memo.cached("?") == nil)               // nothing remembered
+        memo.store("?", nil)                           // a remembered preview miss
+        let hit = memo.cached("?")
+        #expect(hit != nil)
+        #expect(hit! == nil)
+        #expect(memo.cached("другое") == nil)
+        memo.store("открой A", "plan")
+        #expect(memo.cached("?") == nil)               // one entry per capture: the newer text replaced it
+        #expect(memo.cached("открой A")! == "plan")
+    }
+
     @Test func voiceMismatchRetainsRealOriginAndPersistsOnce() async throws {
         let t = ContinuousClock.now.advanced(by: .seconds(-1))
         let anchors = try #require(LiveVoiceMarks(speechEnd: t, vadDetected: t.advanced(by: .milliseconds(480)),

@@ -6,14 +6,18 @@ struct FileOps: OperationHandler {
         "fs.open_folder", "fs.open_named", "fs.reveal_named", "fs.latest", "fs.new_folder", "fs.new_file",
         "fs.trash_selected", "fs.trash_named", "fs.rename_selected", "fs.selection_info", "fs.copy_selected_path",
         "fs.front_folder", "fs.finder_new_window", "fs.compress_selected", "fs.eject", "fs.toggle_hidden",
-        "fs.startup_disk",
+        "fs.startup_disk", "fs.restore",
+        // On the whole selection, without a model; each takes an optional `paths` (one per line) instead of the Finder selection.
+        "fs.rename_by_date", "fs.convert_images", "fs.merge_pdfs", "fs.trash_paths",
     ]
 
     func tier(of op: OpCall) -> HandTier {
         switch op.name {
         case "fs.trash_selected", "fs.rename_selected", "fs.selection_info", "fs.copy_selected_path",
-             "fs.front_folder", "fs.finder_new_window", "fs.compress_selected":
+             "fs.front_folder", "fs.finder_new_window":
             return .appScript
+        case "fs.compress_selected", "fs.rename_by_date", "fs.convert_images", "fs.merge_pdfs":
+            return Self.batchTier(op)
         default:
             return .urlAndWorkspace
         }
@@ -27,6 +31,7 @@ struct FileOps: OperationHandler {
             let name = try OpArgs.string(op, "name")
             let hits = try await Self.find(name: name, kind: .any, limit: 5, roots: ctx.options.searchRoots)
             guard let best = hits.first else { return .refuse("Не нашёл «\(name)»") }
+            await TrashCandidates.shared.remember(name: name, url: best.url)      // the step after the answer trashes this very file
             let exact = hits.filter { $0.rank >= 3 }
             if exact.count == 1, best.rank >= 3 { return .proceed }
             return .confirm(ConfirmationRequest(
@@ -59,7 +64,9 @@ struct FileOps: OperationHandler {
             let hits = try await Self.find(name: name, kind: kind, limit: 5, roots: ctx.options.searchRoots)
             guard let best = hits.first else { throw HandError.actionFailed("Не нашёл «\(name)»") }
             ctx.markFirst()
-            if op.name == "fs.open_named" { ws.open(best.url) } else { ws.activateFileViewerSelecting([best.url]) }
+            if op.name == "fs.open_named" {
+                guard ws.open(best.url) else { throw HandError.actionFailed("Не удалось открыть «\(best.url.lastPathComponent)»: нечем открыть этот файл") }
+            } else { ws.activateFileViewerSelecting([best.url]) }
             return HandActionResult(tier: .urlAndWorkspace, summary: (op.name == "fs.open_named" ? "Открыто: " : "Показано: ") + best.url.lastPathComponent, detail: best.url.path)
 
         case "fs.latest":
@@ -67,7 +74,8 @@ struct FileOps: OperationHandler {
             let action = op.args["action"] ?? "open"
             guard let url = Self.latestFile(in: which) else { throw HandError.actionFailed("Там пока ничего нет") }
             ctx.markFirst()
-            if action == "reveal" { ws.activateFileViewerSelecting([url]) } else { ws.open(url) }
+            if action == "reveal" { ws.activateFileViewerSelecting([url]) }
+            else if !ws.open(url) { throw HandError.actionFailed("Не удалось открыть «\(url.lastPathComponent)»: нечем открыть этот файл") }
             return HandActionResult(tier: .urlAndWorkspace, summary: (action == "reveal" ? "Показано: " : "Открыто: ") + url.lastPathComponent, detail: url.path)
 
         case "fs.new_folder", "fs.new_file":
@@ -91,12 +99,45 @@ struct FileOps: OperationHandler {
 
         case "fs.trash_named":
             let name = try OpArgs.string(op, "name")
-            let hits = try await Self.find(name: name, kind: .any, limit: 3, roots: ctx.options.searchRoots)
-            guard let best = hits.first else { throw HandError.actionFailed("Не нашёл «\(name)»") }
+            // The file the question was about, when it is still the same file at the same place; otherwise a fresh search.
+            let pinned = await TrashCandidates.shared.recall(name: name)
+            let target: URL
+            if let pinned { target = pinned } else {
+                let hits = try await Self.find(name: name, kind: .any, limit: 3, roots: ctx.options.searchRoots)
+                guard let best = hits.first else { throw HandError.actionFailed("Не нашёл «\(name)»") }
+                target = best.url
+            }
             ctx.markFirst()
             var result: NSURL?
-            try FileManager.default.trashItem(at: best.url, resultingItemURL: &result)
-            return HandActionResult(tier: .urlAndWorkspace, summary: "В Корзине: \(best.url.lastPathComponent)", detail: (result as URL?)?.path)
+            try FileManager.default.trashItem(at: target, resultingItemURL: &result)
+            await TrashCandidates.shared.forget(name: name)
+            let trashed = (result as URL?)?.path
+            return HandActionResult(tier: .urlAndWorkspace, summary: "В Корзине: \(target.lastPathComponent)", detail: trashed)
+                .withUndo(trashed.map { Self.restoreRecord(title: "В Корзине: \(target.lastPathComponent)", moves: [($0, target.path)]) })
+
+        case "fs.restore":
+            // Undo of a trash or a rename: each item goes back to where it was, never over something that is there now.
+            let froms = (op.args["from"] ?? "").split(separator: "\n").map(String.init)
+            let tos = (op.args["to"] ?? "").split(separator: "\n").map(String.init)
+            guard !froms.isEmpty, froms.count == tos.count else { throw HandError.actionFailed("Нечего возвращать") }
+            ctx.markFirst()
+            var back: [String] = []
+            var missing: [String] = []
+            for (from, to) in zip(froms, tos) {
+                let fm = FileManager.default
+                guard fm.fileExists(atPath: from) else { missing.append(URL(fileURLWithPath: to).lastPathComponent); continue }
+                guard !fm.fileExists(atPath: to) else { missing.append(URL(fileURLWithPath: to).lastPathComponent + " (на его месте уже другой файл)"); continue }
+                do {
+                    try fm.createDirectory(at: URL(fileURLWithPath: to).deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.moveItem(atPath: from, toPath: to)
+                    back.append(URL(fileURLWithPath: to).lastPathComponent)
+                } catch {
+                    missing.append(URL(fileURLWithPath: to).lastPathComponent + " (не удалось переместить)")
+                }
+            }
+            if back.isEmpty { throw HandError.actionFailed("Не удалось вернуть: \(missing.joined(separator: ", "))") }
+            let note = missing.isEmpty ? "" : "; не вернул: \(missing.joined(separator: ", "))"
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Возвращено: \(back.joined(separator: ", "))\(note)")
 
         case "fs.eject":
             let want = op.args["name"].map { $0.lowercased() }
@@ -155,27 +196,49 @@ struct FileOps: OperationHandler {
         case "fs.trash_selected":
             let before = try await selection(ctx)
             guard !before.isEmpty else { throw HandError.actionFailed("В Finder ничего не выбрано") }
-            _ = try await ctx.hands.script.runSource("tell application \"Finder\" to delete selection", onFirstAction: ctx.onFirstAction)
-            return HandActionResult(tier: .appScript, summary: "В Корзине: \(before.count)")
+            // Each item is moved by itself, so the place it went to in the Trash is known and «отмени» can bring it back.
+            ctx.markFirst()
+            var moves: [(from: String, to: String)] = []
+            var failed: [String] = []
+            var moved = 0
+            for path in before {
+                var result: NSURL?
+                do {
+                    try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &result)
+                    moved += 1
+                    if let t = (result as URL?)?.path { moves.append((t, URL(fileURLWithPath: path).path)) }
+                } catch {
+                    failed.append(URL(fileURLWithPath: path).lastPathComponent)
+                }
+            }
+            // Nothing moved: a plain failure. Some moved: the answer says which did not, and what did can still be taken back.
+            if moved == 0 { throw HandError.actionFailed("Не удалось переместить в Корзину: \(failed.joined(separator: ", "))") }
+            let summary = failed.isEmpty ? "В Корзине: \(moved)" : "В Корзине: \(moved) из \(before.count). Не удалось: \(failed.joined(separator: ", "))"
+            return HandActionResult(tier: .appScript, summary: summary, reply: failed.isEmpty ? nil : summary)
+                .withUndo(moves.isEmpty ? nil : Self.restoreRecord(title: "В Корзине: \(moved)", moves: moves))
         case "fs.rename_selected":
             let name = try OpArgs.string(op, "name")
+            let old = try? await selection(ctx).first
             _ = try await ctx.hands.script.runSource("tell application \"Finder\" to set name of (item 1 of (get selection)) to \(quoteAS(name))", onFirstAction: ctx.onFirstAction)
-            return HandActionResult(tier: .appScript, summary: "Переименовано: \(name)")
-        case "fs.compress_selected":
-            let list = try await selection(ctx)
-            guard let first = list.first else { throw HandError.actionFailed("В Finder ничего не выбрано") }
-            let src = URL(fileURLWithPath: first)
-            let zip = src.deletingPathExtension().appendingPathExtension("zip")
-            ctx.markFirst()
-            let r = try await SystemOps.runProcess("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", first, zip.path])
-            guard r.status == 0 else { throw HandError.actionFailed("Не удалось сжать") }
-            return HandActionResult(tier: .appScript, summary: "Архив: \(zip.lastPathComponent)", detail: zip.path)
+            let back = old.map { path -> UndoRecord in
+                let renamed = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(name).path
+                return Self.restoreRecord(title: "Переименовано: \(name)", moves: [(renamed, URL(fileURLWithPath: path).path)])
+            }
+            return HandActionResult(tier: .appScript, summary: "Переименовано: \(name)").withUndo(back)
+        case "fs.compress_selected", "fs.rename_by_date", "fs.convert_images", "fs.merge_pdfs", "fs.trash_paths":
+            return try await performBatch(op, context: ctx)
         default:
             throw HandError.unsupported("Неизвестная операция \(op.name)")
         }
     }
 
-    private func selection(_ ctx: ExecContext) async throws -> [String] {
+    /// Moves that put files back where they were (`from` → `to`, one pair per line).
+    static func restoreRecord(title: String, moves: [(from: String, to: String)]) -> UndoRecord {
+        UndoRecord(title: title, inverse: [OpCall("fs.restore", ["from": moves.map(\.from).joined(separator: "\n"),
+                                                                  "to": moves.map(\.to).joined(separator: "\n")])])
+    }
+
+    func selection(_ ctx: ExecContext) async throws -> [String] {
         let raw = try await ctx.hands.script.runSource("""
         tell application "Finder"
           set out to ""

@@ -85,13 +85,28 @@ struct LaunchTests {
         await vc.stopListening()
     }
 
-    @Test @MainActor func setupNeedsTheThreeRequired() {
+    @Test @MainActor func setupNeverBlocksTheStart() {
         let setup = SetupModel(viewModel: SkyDriveViewModel())
+        setup.preview([:])
+        #expect(setup.canStart && !setup.recommendedReady)        // nothing done: typing still works, «Начать» is there
         setup.preview([.microphone: .done, .accessibility: .done, .voice: .working(0.5)])
-        #expect(!setup.canStart)
-        setup.preview([.microphone: .done, .accessibility: .done, .voice: .done, .key: .missing, .screenRecording: .missing])
-        #expect(setup.canStart)                         // the optional ones never block «Начать»
-        #expect(SetupItem.allCases.filter(\.isRequired) == [.microphone, .accessibility, .voice])
+        #expect(setup.canStart && !setup.recommendedReady)        // the voice model is still downloading in the background
+        setup.preview([.microphone: .done, .accessibility: .done, .voice: .done, .screenRecording: .missing])
+        #expect(setup.canStart && setup.recommendedReady)         // the optional ones never matter
+        #expect(SetupItem.allCases.filter(\.isRecommended) == [.microphone, .accessibility, .voice])
+        #expect(!SetupItem.allCases.map(\.rawValue).contains("key"))     // the cloud model is never a step of the first run
+    }
+
+    @Test @MainActor func mainAndSpareServicesCanBeReplacedAndSwapped() {
+        let groq = ProviderCatalog.preset(.groq), claude = ProviderCatalog.preset(.anthropic)
+        let main = ProviderSlotModel(slot: ModelSlot(providerID: .groq, model: groq.fastModel, baseURL: groq.baseURL))
+        let spare = ProviderSlotModel(slot: ModelSlot(providerID: .anthropic, model: claude.fastModel, baseURL: claude.baseURL), role: .smart)
+        let first = main.slot, second = spare.slot
+        main.apply(second)
+        spare.apply(first)
+        #expect(main.slot == second && spare.slot == first)           // whole choices change places, nothing is reset to a default
+        #expect(main.modelName == "claude-haiku-5-5" && spare.modelName == groq.fastModel)
+        #expect(main.keyDraft.isEmpty && main.probe == nil && main.models.isEmpty)
     }
 
     @Test func riskyRepeatNeedsNewConsent() async {

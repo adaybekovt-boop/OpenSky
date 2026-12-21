@@ -2,14 +2,13 @@ import Foundation
 
 /// Shared switch: while a model is configured, the algorithm keeps only plain commands it explains fully.
 /// Without a model everything the library matches still runs locally (there is nobody better to ask).
-public final class RoutingPolicy: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _simpleOnly = false
+public final class RoutingPolicy: Sendable {
+    private let flag: Guarded<Bool>
     public var simpleOnly: Bool {
-        get { lock.withLock { _simpleOnly } }
-        set { lock.withLock { _simpleOnly = newValue } }
+        get { flag.withLock { $0 } }
+        set { flag.withLock { $0 = newValue } }
     }
-    public init(simpleOnly: Bool = false) { _simpleOnly = simpleOnly }
+    public init(simpleOnly: Bool = false) { flag = Guarded(simpleOnly) }
 }
 
 /// Does a local plan explain the whole phrase, or did an open slot swallow a sentence it does not understand?
@@ -29,18 +28,18 @@ public enum SimpleCommand {
     static let deicticOK: [String] = ["br.tab.", "win.", "media.", "clip.read", "clip.clear", "clip.open_url", "clip.search", "app.hide", "app.quit", "app.open", "keys.scroll", "vol.", "sys.",
                                        "power.", "info.", "time.", "timer.", "calc.", "bright.", "display.", "net.", "web.speedtest",
                                        "keys.select", "keys.copy", "keys.paste", "keys.cut", "keys.undo", "keys.redo"]
-    static let conversational = try! NSRegularExpression(pattern: #"^(?:я|мы|ты)\s+(?:же\s+)?(?:говорил|говорила|имел|имела|хотел|хотела|сказал|сказала|просил|просила)\b"#, options: .caseInsensitive)
+    static let conversational = SafeRegex.make(pattern: #"^(?:я|мы|ты)\s+(?:же\s+)?(?:говорил|говорила|имел|имела|хотел|хотела|сказал|сказала|просил|просила)\b"#, options: .caseInsensitive)
     /// «впиши привет в Gemini», «напечатай в поле…»: typing with a named destination is a task, not «type into whatever has focus».
-    static let typedTarget = try! NSRegularExpression(pattern: #"\s(?:в|во)\s+\S+"#, options: .caseInsensitive)
+    static let typedTarget = SafeRegex.make(pattern: #"\s(?:в|во)\s+\S+"#, options: .caseInsensitive)
     /// «создай папку тест и добавь дату»: a second instruction swallowed into a name.
-    static let swallowedInstruction = try! NSRegularExpression(
+    static let swallowedInstruction = SafeRegex.make(
         pattern: #"\bи\s+(?:добавь|допиши|впиши|вставь|напиши|открой|сделай|переименуй|положи|перемести|создай|закрой|удали|включи|найди|отправь|скопируй|покажи|поставь|сохрани)\b"#,
         options: .caseInsensitive)
     /// «найди в гугле <любой длинный запрос>»: the user named the search, so a long literal is still one plain command.
-    static let explicitSearch = try! NSRegularExpression(
+    static let explicitSearch = SafeRegex.make(
         pattern: #"\b(?:в\s+гугле|в\s+google|в\s+яндексе|загугли|в\s+интернете|на\s+ютубе|в\s+youtube|в\s+википедии)\b"#, options: .caseInsensitive)
     /// Text inside quotes is the user's literal words: «найди песню "объясни мне"» has no thinking verb.
-    static let quoted = try! NSRegularExpression(pattern: #"«[^»]*»|"[^"]*"|“[^”]*”"#)
+    static let quoted = SafeRegex.make(pattern: #"«[^»]*»|"[^"]*"|“[^”]*”"#)
 
     /// Verbs that ask to think, not to press: no library command means them, whatever else the phrase contains.
     static let thinkingVerbs: Set<String> = ["сравни", "сравнить", "объясни", "объяснить", "проанализируй", "придумай", "сочини",

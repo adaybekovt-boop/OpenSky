@@ -28,7 +28,7 @@ enum AXMenuTools {
         try requireTrust(for: pid)
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.6)
-        guard let bar = attr(app, kAXMenuBarAttribute as String) else { throw HandError.actionFailed("У приложения нет строки меню") }
+        guard let bar = attr(app, kAXMenuBarAttribute as String), CFGetTypeID(bar) == AXUIElementGetTypeID() else { throw HandError.actionFailed("У приложения нет строки меню") }
         var out: [Item] = []
         func walk(_ el: AXUIElement, _ path: [String], depth: Int) {
             guard depth < 5, out.count < maxItems else { return }
@@ -47,7 +47,7 @@ enum AXMenuTools {
                 }
             }
         }
-        walk(bar as! AXUIElement, [], depth: 0)
+        walk(unsafeBitCast(bar, to: AXUIElement.self), [], depth: 0)
         return out
     }
 
@@ -85,7 +85,7 @@ enum AXMenuTools {
             else if q.allSatisfy({ qt in t.contains(where: { $0.norm == qt.norm || $0.stem == qt.stem || $0.norm.hasPrefix(qt.norm) }) }) { score = 0.7 }
             // allow the parent menu name in the query: «файл экспорт»
             else if q.allSatisfy({ qt in it.path.contains(where: { RuMorph.tokenize($0).contains(where: { $0.norm == qt.norm || $0.stem == qt.stem }) }) }) { score = 0.6 }
-            if score > 0, best == nil || score > best!.1 || (score == best!.1 && it.title.count < best!.0.title.count) { best = (it, score) }
+            if score > 0, best.map({ score > $0.1 || (score == $0.1 && it.title.count < $0.0.title.count) }) ?? true { best = (it, score) }
         }
         return best?.0
     }
@@ -148,13 +148,12 @@ struct UIOps: OperationHandler {
         case "win.close_all":
             try AXMenuTools.requireTrust(for: pid)
             let fresh = Self.windows(AXUIElementCreateApplication(pid))
-            let review = WindowActionReview(pid: pid, elements: fresh, titles: fresh.map(Self.title))
-            guard ctx.confirmed, ctx.reviewedTargets == .windows(review) else {
+            guard let confirmedWindows = ctx.confirmedWindows(pid: pid, fresh: fresh) else {
                 throw HandError.actionFailed("Список окон изменился. Ничего не закрыто; повторите команду.")
             }
             ctx.markFirst()
             var n = 0
-            for w in fresh {
+            for w in confirmedWindows {
                 try Task.checkCancellation()
                 if let b = Self.element(w, kAXCloseButtonAttribute as String), AXUIElementPerformAction(b, kAXPressAction as CFString) == .success { n += 1 }
             }
@@ -173,14 +172,15 @@ struct UIOps: OperationHandler {
         guard AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success else { return nil }
         return v as AnyObject?
     }
-    static func element(_ el: AXUIElement, _ name: String) -> AXUIElement? { attr(el, name).map { $0 as! AXUIElement } }
+    static func element(_ el: AXUIElement, _ name: String) -> AXUIElement? { attr(el, name).flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? unsafeBitCast($0, to: AXUIElement.self) : nil } }
     static func windows(_ app: AXUIElement) -> [AXUIElement] { (attr(app, kAXWindowsAttribute as String) as? [AXUIElement]) ?? [] }
     static func title(_ w: AXUIElement) -> String { (attr(w, kAXTitleAttribute as String) as? String) ?? "(без названия)" }
 
     private func frame(_ w: AXUIElement) -> CGRect? {
-        guard let p = Self.attr(w, kAXPositionAttribute as String), let s = Self.attr(w, kAXSizeAttribute as String) else { return nil }
+        guard let p = Self.attr(w, kAXPositionAttribute as String), let s = Self.attr(w, kAXSizeAttribute as String),
+              CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
         var pt = CGPoint.zero, sz = CGSize.zero
-        guard AXValueGetValue(p as! AXValue, .cgPoint, &pt), AXValueGetValue(s as! AXValue, .cgSize, &sz) else { return nil }
+        guard AXValueGetValue(unsafeBitCast(p, to: AXValue.self), .cgPoint, &pt), AXValueGetValue(unsafeBitCast(s, to: AXValue.self), .cgSize, &sz) else { return nil }
         return CGRect(origin: pt, size: sz)
     }
 

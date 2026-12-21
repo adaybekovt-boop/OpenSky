@@ -20,7 +20,9 @@
         "(плей|плэй|плей-ка|плэй-ка) [музыка|музыку|трек|песню|плеер|музон|музло]",
         "(keep playing|continue playing|continue playback|resume playing|resume playback|start playing|start playback|start the music|start music|play music|play some music|play the music|play my music|resume music|resume the music|unpause|unpause music|unpause the music|turn on music|turn on the music|put on some music|put on music|play the song|play the track|play song|play track)",
         "(can you|could you|would you|i want to|i wanna|lets|let's) (play|resume|unpause|start|continue) [the|some|my] [music|song|track|playback|player]",
-        "(включи|верни|вруби) (звук музыки|звук плеера|звук трека|воспроизведение звука)"
+        "(включи|верни|вруби) (звук музыки|звук плеера|звук трека|воспроизведение звука)",
+        "(плейни|плэйни|заплей|заплэй|плей|плэй|распаузь|анпаузь|снимай с паузы) [музыку|трек|песню|плеер|воспроизведение|музон|дальше|это]",
+        "(жми|жмякни|нажми|тыкни) (плей|плэй|play)"
       ],
       "steps": [
         {
@@ -56,7 +58,8 @@
         "(pause|stop) (playing|playback|the playback|this song|this track)",
         "pause (it|this|that)",
         "(can you|could you|would you|i want to|i wanna|lets|let's) (pause|stop|halt) [the|my|this] [music|song|track|playback|player]",
-        "(останови|остановить|поставь на паузу|выключи) (видос|видео|музыку|плеер|песню|трек) [или музыку|или видос|или видео]"
+        "(останови|остановить|поставь на паузу|выключи) (видос|видео|музыку|плеер|песню|трек) [или музыку|или видос|или видео]",
+        "(запаузь|запаузить|паузни|паузь|паузнуть|паузани|тормозни|притормози) [музыку|трек|песню|плеер|воспроизведение|видео|это|всё|все]"
       ],
       "steps": [
         {
@@ -124,7 +127,8 @@
         "(play|go to|switch to|jump to|change to|move to|put on) [the] next (track|song|one|music)",
         "(skip|skip this|skip the|skip current) [this|the|current] (song|track|one)",
         "(change|switch|swap|skip) [the] (song|track|music)",
-        "(can you|could you|would you|i want to|i wanna|lets|let's) (skip|play next|go to next|change) [the|this] [song|track|next song|next track|next one]"
+        "(can you|could you|would you|i want to|i wanna|lets|let's) (skip|play next|go to next|change) [the|this] [song|track|next song|next track|next one]",
+        "(скипай|скипаем|скипнём|перескипни|перескипай|свитчни|свични|кидай|гони) [трек|песню|композицию|музыку|это|дальше|следующий|следующую]"
       ],
       "steps": [
         {
@@ -158,7 +162,8 @@
         "(go|skip|jump|rewind|step) back [to the previous|to previous|a track|a song|one track|one song|to the last] [track|song]",
         "(play|go to|switch to|jump to|go back to|put on) [the] (previous|last|prior) (track|song|one|music)",
         "(previous|prior|last) (one|song|track)",
-        "(can you|could you|would you|i want to|i wanna|lets|let's) (go back|play previous|play the previous|go to previous|go to the previous|skip back) [a track|a song|to the previous song|to the previous track]"
+        "(can you|could you|would you|i want to|i wanna|lets|let's) (go back|play previous|play the previous|go to previous|go to the previous|skip back) [a track|a song|to the previous song|to the previous track]",
+        "(скипни|скипай|откати|бэкни|бекни|верни) (назад|трек назад|песню назад|на трек назад|на песню назад)"
       ],
       "steps": [
         {

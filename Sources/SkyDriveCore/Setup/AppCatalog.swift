@@ -43,6 +43,11 @@ public struct AppEntry: Codable, Sendable, Equatable, Identifiable {
             || lower.contains("operasoftware")
     }
 
+    /// A browser whose tabs can be listed and closed by a script (Chromium backend or SafariBackend): Chromium family and Safari.
+    public var isTabScriptable: Bool {
+        isChromium || bundleID.lowercased().contains("apple.safari")
+    }
+
     /// Any browser that opens a link: Chromium family, Safari, Firefox, DuckDuckGo, Orion.
     public var isWebBrowser: Bool {
         if isChromium { return true }
@@ -185,7 +190,7 @@ public struct AppCatalog: Sendable {
             if item.normalized.hasPrefix(prefixA) || item.normalized.hasPrefix(prefixB) {
                 score = max(score, 0.96)
             }
-            if score >= threshold, best == nil || score > best!.score {
+            if score >= threshold, best.map({ score > $0.score }) ?? true {
                 best = AppMatch(app: entries[item.appIndex], matchedAlias: item.rawAlias, score: score)
             }
         }
@@ -193,16 +198,15 @@ public struct AppCatalog: Sendable {
     }
 }
 
-final class MatchMemo: @unchecked Sendable {
+final class MatchMemo: Sendable {
     struct Slot { let value: AppMatch? }
-    private let lock = NSLock()
-    private var table: [String: Slot] = [:]
-    func get(_ key: String) -> Slot? { lock.lock(); defer { lock.unlock() }; return table[key] }
+    private let table = Guarded<[String: Slot]>([:])
+    func get(_ key: String) -> Slot? { table.withLock { $0[key] } }
     func set(_ key: String, _ value: AppMatch?) {
-        lock.lock()
-        if table.count > 8192 { table.removeAll(keepingCapacity: true) }
-        table[key] = Slot(value: value)
-        lock.unlock()
+        table.withLock { t in
+            if t.count > 8192 { t.removeAll(keepingCapacity: true) }
+            t[key] = Slot(value: value)
+        }
     }
 }
 

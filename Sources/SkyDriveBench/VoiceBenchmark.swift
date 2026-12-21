@@ -416,11 +416,14 @@ enum VoiceBenchmarkRunner {
         }
 
         // Choose lowest threshold with 0 premature triggers & 0 wrong-first executions (preferring highest exactSuccesses)
-        let chosenRow: VADSweepRow = sweepRows.first(where: { $0.prematureTriggers == 0 && $0.wrongFirstExecutions == 0 })
+        guard let chosenRow: VADSweepRow = sweepRows.first(where: { $0.prematureTriggers == 0 && $0.wrongFirstExecutions == 0 })
             ?? sweepRows.min(by: {
                 if $0.prematureTriggers != $1.prematureTriggers { return $0.prematureTriggers < $1.prematureTriggers }
                 return $0.thresholdMs < $1.thresholdMs
-            })!
+            }) else {
+            print("No VAD sweep rows: nothing to choose from")
+            return
+        }
         let chosenThreshold = chosenRow.thresholdMs
         let rationale = "Минимальный порог с 0 преждевременных срабатываний и 0 ложных выполнений первой версии на тесте пауз (300–450 мс) и самопоправок: \(Int(chosenThreshold)) мс (точность \(chosenRow.exactSuccesses)/\(chosenRow.totalCases)). Порог 200 мс из спеки даёт преждевременные срабатывания на паузах посреди фразы и самопоправках."
         print("\n>>> Selected VAD silence threshold: \(Int(chosenThreshold)) ms — \(rationale)")
@@ -638,19 +641,10 @@ enum VoiceBenchmarkRunner {
             }
 
             // Capture ~550 ms of live ambient audio from the physical microphone and feed Silero VAD Core ML
-            final class LiveCollector: @unchecked Sendable {
-                let lock = NSLock()
-                var samples: [Float] = []
-                func append(_ s: [Float]) {
-                    lock.lock()
-                    samples.append(contentsOf: s)
-                    lock.unlock()
-                }
-                func snapshot() -> [Float] {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    return samples
-                }
+            final class LiveCollector: Sendable {
+                private let samples = Guarded<[Float]>([])
+                func append(_ s: [Float]) { samples.withLock { $0.append(contentsOf: s) } }
+                func snapshot() -> [Float] { samples.withLock { $0 } }
             }
             let collector = LiveCollector()
             _ = try mic.startRecording { chunk in

@@ -67,7 +67,11 @@ public actor PermissionCenter {
 
     // MARK: status (no prompts)
 
+    /// Tests pretend that a permission is on or off (nil ⇒ ask the system). The app never sets it.
+    public nonisolated(unsafe) static var statusOverride: (@Sendable (PermissionKind) -> PermissionStatus?)?
+
     public nonisolated func status(_ kind: PermissionKind) -> PermissionStatus {
+        if let forced = Self.statusOverride?(kind) { return forced }
         switch kind {
         case .accessibility:
             return AXIsProcessTrusted() ? .granted : .denied

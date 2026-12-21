@@ -43,6 +43,14 @@ public protocol ChromiumBackend: Sendable {
     func newWindow(bundleID: String, url: String?, incognito: Bool) async throws
     func closeWindow(bundleID: String, windowID: String) async throws
     func navigate(bundleID: String, tab: TabInfo, action: TabNavigation) async throws
+    /// The visible text of a tab (for «прочитай страницу»). Backends that cannot read pages throw.
+    func pageText(bundleID: String, tab: TabInfo) async throws -> String
+}
+
+public extension ChromiumBackend {
+    func pageText(bundleID: String, tab: TabInfo) async throws -> String {
+        throw HandError.unsupported("Этот браузер не даёт прочитать текст страницы")
+    }
 }
 
 // MARK: - AppleScript backend (the product path: talks to the user's running Chromium browser)
@@ -138,8 +146,24 @@ public struct AppleScriptChromiumBackend: ChromiumBackend {
     }
 
     public func navigate(bundleID: String, tab: TabInfo, action: TabNavigation) async throws {
-        let verb = ["reload": "reload", "back": "go back", "forward": "go forward"][action.rawValue]!
+        let verb = ["reload": "reload", "back": "go back", "forward": "go forward"][action.rawValue] ?? "reload"
         _ = try await script.runSource("tell application id \"\(bundleID)\" to \(verb) (first tab of window id \(tab.windowID) whose id is \(tab.tabID))")
+    }
+
+    public func pageText(bundleID: String, tab: TabInfo) async throws -> String {
+        do {
+            return try await script.runSource("""
+            tell application id "\(bundleID)"
+              execute (first tab of window id \(tab.windowID) whose id is \(tab.tabID)) javascript "document.body ? document.body.innerText : ''"
+            end tell
+            """)
+        } catch {
+            let text = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+            if text.lowercased().contains("javascript") {
+                throw HandError.permissionRequired("браузер: включите «Вид → Разработчикам → Разрешить JavaScript из Apple Events»")
+            }
+            throw error
+        }
     }
 }
 
@@ -170,7 +194,7 @@ public struct CDPChromiumBackend: ChromiumBackend {
     }
 
     public func openTab(bundleID: String, url: String?, windowID: String?) async throws {
-        let target = url.map { "?" + $0.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)! } ?? "?about:blank"
+        let target = url.map { "?" + ($0.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") } ?? "?about:blank"
         _ = try await get("/json/new\(target)", method: "PUT")
     }
 
@@ -242,18 +266,23 @@ public struct CDPChromiumBackend: ChromiumBackend {
 }
 
 /// Tabs closed by the agent, newest last, so «верни закрытую вкладку» works without any permission.
-public final class ClosedTabStack: @unchecked Sendable {
+public final class ClosedTabStack: Sendable {
     public static let shared = ClosedTabStack()
-    private let lock = NSLock()
-    private var stack: [(url: String, title: String)] = []
+    private let stack = Guarded<[(url: String, title: String)]>([])
     public func push(_ tabs: [TabInfo]) {
-        lock.lock(); defer { lock.unlock() }
-        for t in tabs where !t.url.isEmpty && t.url != "about:blank" { stack.append((t.url, t.title)) }
-        if stack.count > 50 { stack.removeFirst(stack.count - 50) }
+        stack.withLock { s in
+            for t in tabs where !t.url.isEmpty && t.url != "about:blank" { s.append((t.url, t.title)) }
+            if s.count > 50 { s.removeFirst(s.count - 50) }
+        }
     }
-    func pop() -> (url: String, title: String)? {
-        lock.lock(); defer { lock.unlock() }
-        return stack.popLast()
+    func pop() -> (url: String, title: String)? { stack.withLock { $0.popLast() } }
+    public func clear() { stack.withLock { $0.removeAll() } }
+    /// Tabs that came back another way (undo): «верни закрытую вкладку» must not open them a second time.
+    func discard(urls: [String]) {
+        stack.withLock { s in
+            for u in urls.reversed() {
+                if let i = s.lastIndex(where: { $0.url == u }) { s.remove(at: i) }
+            }
+        }
     }
-    public func clear() { lock.lock(); stack.removeAll(); lock.unlock() }
 }

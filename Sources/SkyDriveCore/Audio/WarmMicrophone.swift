@@ -34,13 +34,15 @@ public struct AudioChunk: Sendable {
 /// Always-warm AVAudioEngine microphone capture resampled to 16 kHz mono Float32.
 /// Audio hardware stays warm in standby; pressing the hotkey flips a lock-free flag (sub-millisecond start)
 /// and prepends a short pre-roll ring buffer so the first syllable is never clipped.
+// Not Sendable on its own: it owns an `AVAudioEngine` and its converter, and guards all of its state with one lock.
 public final class WarmMicrophone: @unchecked Sendable {
     public static let targetSampleRate: Double = 16_000
 
     private let lock = NSLock()
     private let audioEngine = AVAudioEngine()
     private var converter: AVAudioConverter?
-    private let targetFormat: AVAudioFormat
+    /// 16 kHz mono Float32; nil only if the system cannot describe it (then the microphone reports a converter error instead of stopping the app).
+    private let targetFormat: AVAudioFormat?
 
     private var isWarmed = false
     private var isCapturing = false
@@ -55,6 +57,7 @@ public final class WarmMicrophone: @unchecked Sendable {
         MicWarmPolicy.stored == .always ? nil : LoadGovernor.now().micHoldSeconds
     }
     private var coolDownWork: DispatchWorkItem?
+    private var configObserver: NSObjectProtocol?
 
     public init() {
         self.targetFormat = AVAudioFormat(
@@ -62,11 +65,44 @@ public final class WarmMicrophone: @unchecked Sendable {
             sampleRate: Self.targetSampleRate,
             channels: 1,
             interleaved: false
-        )!
+        )
         self.preRollBuffer.reserveCapacity(preRollCapacity * 2)
+        // Headphones connected or taken off, another input chosen: the engine stops by itself and must be brought back on the new device.
+        configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: nil) { [weak self] _ in
+            self?.audioDeviceChanged()
+        }
+    }
+
+    /// The hardware changed under a running engine. What was being heard goes on with the new device: the engine is built again
+    /// for its format (a Bluetooth device needs a moment, so a few tries), and a phrase in progress keeps its callback.
+    private func audioDeviceChanged() {
+        lock.lock()
+        let wasWarmed = isWarmed
+        isWarmed = false
+        lock.unlock()
+        guard wasWarmed else { return }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        audioEngine.stop()
+        rewarm(triesLeft: 6)
+    }
+
+    private func rewarm(triesLeft: Int) {
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try self.warmUp()
+            } catch {
+                if triesLeft > 1 { self.rewarm(triesLeft: triesLeft - 1) }
+                else {
+                    // No input device came back: whatever was listening stops, and the next press starts afresh.
+                    self.lock.lock(); self.isCapturing = false; self.onChunk = nil; self.lock.unlock()
+                }
+            }
+        }
     }
 
     deinit {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
         stopEngine()
     }
 
@@ -124,8 +160,8 @@ public final class WarmMicrophone: @unchecked Sendable {
 
         let inputNode = audioEngine.inputNode
         let hwFormat = inputNode.outputFormat(forBus: 0)
-        guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0,
-              let conv = AVAudioConverter(from: hwFormat, to: targetFormat) else {
+        guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0, let target = targetFormat,
+              let conv = AVAudioConverter(from: hwFormat, to: target) else {
             throw MicrophoneError.converterInitFailed
         }
 
@@ -247,7 +283,7 @@ public final class WarmMicrophone: @unchecked Sendable {
         guard let converter else { return nil }
         let ratio = Self.targetSampleRate / buffer.format.sampleRate
         let outCapacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 16
-        guard let outBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCapacity) else {
+        guard let target = targetFormat, let outBuffer = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: outCapacity) else {
             return nil
         }
 

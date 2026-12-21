@@ -63,6 +63,15 @@ public actor StepLog {
         self.encoder = e
     }
 
+    /// «Очистить всю историю и логи»: both files are deleted.
+    public func clear() {
+        try? handle?.close()
+        handle = nil
+        guard let url else { return }
+        try? FileManager.default.removeItem(at: url)
+        try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("1.jsonl"))
+    }
+
     public func record(_ r: StepRecord) {
         guard let url, var data = try? encoder.encode(r) else { return }
         data.append(0x0A)

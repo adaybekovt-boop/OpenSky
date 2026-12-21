@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 
 struct ClipboardOps: OperationHandler {
-    let ops = ["clip.read", "clip.set", "clip.clear", "clip.open_url", "clip.search"]
+    let ops = ["clip.read", "clip.set", "clip.clear", "clip.open_url", "clip.search", "clip.restore"]
 
     func tier(of op: OpCall) -> HandTier { .urlAndWorkspace }
 
@@ -19,12 +19,19 @@ struct ClipboardOps: OperationHandler {
             return HandActionResult(tier: .urlAndWorkspace, summary: "В буфере: \(s.count) симв.", reply: shown)
         case "clip.set":
             let t = try OpArgs.string(op, "text")
+            let back = Self.undoRecord(previous: pb.string(forType: .string), title: "Скопировано в буфер")
             pb.clearContents()
             pb.setString(t, forType: .string)
-            return HandActionResult(tier: .urlAndWorkspace, summary: "Скопировано в буфер: \(t.count) симв.")
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Скопировано в буфер: \(t.count) симв.").withUndo(back)
         case "clip.clear":
+            let back = Self.undoRecord(previous: pb.string(forType: .string), title: "Буфер очищен")
             pb.clearContents()
-            return HandActionResult(tier: .urlAndWorkspace, summary: "Буфер очищен")
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Буфер очищен").withUndo(back)
+        case "clip.restore":
+            // Undo of clip.set / clip.clear: the earlier text comes back (or the clipboard is emptied, as it was).
+            pb.clearContents()
+            if op.args["empty"] != "1", let t = op.args["text"] { pb.setString(t, forType: .string) }
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Буфер обмена возвращён")
         case "clip.open_url":
             let raw = (pb.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard let url = Self.extractURL(raw) else { throw HandError.actionFailed("В буфере нет ссылки") }
@@ -54,6 +61,12 @@ struct ClipboardOps: OperationHandler {
         default:
             throw HandError.unsupported("Неизвестная операция \(op.name)")
         }
+    }
+
+    /// The clipboard text as it was, to put back. Only plain text is kept (a picture or files are not copied around).
+    static func undoRecord(previous: String?, title: String) -> UndoRecord {
+        if let previous { return UndoRecord(title: title, inverse: [OpCall("clip.restore", ["text": previous])]) }
+        return UndoRecord(title: title, inverse: [OpCall("clip.restore", ["empty": "1"])])
     }
 
     static func extractURL(_ s: String) -> URL? {

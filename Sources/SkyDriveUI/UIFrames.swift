@@ -27,12 +27,12 @@ public enum UIFrames {
             vm.isListening = false
             vm.interimTranscript = ""
             vm.inputText = "отправь Маше что я опаздываю"
-            vm.agentPhase = .thinking
+            vm.preview(.executing(thinking: true))
             out += try save(pill(vm, state: expanded, size: NotchLayout.pillSize), "pill_thinking_\(suffix)", dark: dark, radius: NotchLayout.pillSize.height / 2, to: directory)
 
-            vm.agentPhase = .acting
+            vm.preview(.executing(thinking: false))
             out += try save(pill(vm, state: expanded, size: NotchLayout.pillSize), "pill_acting_\(suffix)", dark: dark, radius: 26, to: directory)
-            vm.agentPhase = .awaitingConfirmation
+            vm.preview(.awaitingConfirmation(listening: false))
             out += try save(pill(vm, state: expanded, size: NotchLayout.pillSize), "pill_approval_\(suffix)", dark: dark, radius: 26, to: directory)
 
             // Cards.
@@ -58,8 +58,8 @@ public enum UIFrames {
                                   "sticker_\(suffix)", dark: dark, size: CGSize(width: 260, height: 130), to: directory)
             let setup = SetupModel(viewModel: vm)
             setup.preview([.microphone: .done, .accessibility: .missing, .voice: .working(0.42), .inputMonitoring: .done,
-                           .automation: .missing, .screenRecording: .missing, .key: .done])
-            out += try saveWindow(AnyView(SetupView(model: setup, version: "0.0.1-alpha", appeared: true)), "setup_\(suffix)", dark: dark, size: CGSize(width: 560, height: 680), to: directory)
+                           .automation: .missing, .screenRecording: .missing])
+            out += try saveWindow(AnyView(SetupView(model: setup, version: "0.0.1-alpha", appeared: true)), "setup_\(suffix)", dark: dark, size: CGSize(width: 560, height: 744), to: directory)
         }
         return out
     }
@@ -67,7 +67,7 @@ public enum UIFrames {
     // MARK: pieces
 
     private static func pill(_ vm: SkyDriveViewModel, state: PillState, size: NSSize) -> NSView {
-        let host = NSHostingView(rootView: PillView(viewModel: vm, state: state, onMic: {}, onClose: {}, onExpand: {}, onCompactHover: { _ in }))
+        let host = NSHostingView(rootView: PillView(viewModel: vm, state: state, suggestions: SuggestionModel(), onMic: {}, onClose: {}, onExpand: {}, onCompactHover: { _ in }))
         host.frame = NSRect(origin: .zero, size: size)
         return host
     }
@@ -147,7 +147,7 @@ public enum UIFrames {
 
     private static func context(_ size: CGSize, scale: CGFloat) -> CGContext? {
         let ctx = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
-                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         ctx?.scaleBy(x: scale, y: scale)
         return ctx
     }
@@ -156,7 +156,7 @@ public enum UIFrames {
         let colors: [CGColor] = dark
             ? [NSColor(red: 0.07, green: 0.09, blue: 0.16, alpha: 1).cgColor, NSColor(red: 0.20, green: 0.15, blue: 0.30, alpha: 1).cgColor]
             : [NSColor(red: 0.74, green: 0.83, blue: 0.95, alpha: 1).cgColor, NSColor(red: 0.93, green: 0.84, blue: 0.90, alpha: 1).cgColor]
-        let g = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colors as CFArray, locations: [0, 1])!
+        guard let g = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colors as CFArray, locations: [0, 1]) else { return }
         ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: size.height), end: CGPoint(x: size.width, y: 0), options: [])
     }
 

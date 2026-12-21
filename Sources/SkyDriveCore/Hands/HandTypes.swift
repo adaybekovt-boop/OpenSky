@@ -66,6 +66,8 @@ public struct HandActionResult: Sendable {
     public let target: CGRect?
     /// A reduced screenshot for the model (tier 5 only).
     public let image: ScreenImage?
+    /// How to take this step back (UndoCenter); nil when it cannot be or need not be.
+    public var undo: UndoRecord?
 
     public init(
         tier: HandTier,
@@ -87,5 +89,12 @@ public struct HandActionResult: Sendable {
         self.visualEvidence = visualEvidence
         self.detail = detail
         self.snapshot = snapshot
+    }
+
+    /// The same result, with the way back attached.
+    public func withUndo(_ u: UndoRecord?) -> HandActionResult {
+        var r = self
+        r.undo = u
+        return r
     }
 }

@@ -22,7 +22,7 @@ public enum SpeechTextProcessor {
     ]
 
     // Anchored cancellation with spoken restarts: never match markers inside a search/title.
-    private static let restatedAbort = try! NSRegularExpression(pattern: #"^(?:(?:ой|нет|ладно|погоди|подожди|пожалуйста)[,\s]+){0,3}(?:отмена|отбой|стоп|я\s+передумал[аи]?|cancel\s+that)(?:[,\s]+(?:ничего\s+не\s+(?:делай|открывай|запускай|меняй)|не\s+надо|пожалуйста|please))?[.!?…]*$"#, options: .caseInsensitive)
+    private static let restatedAbort = SafeRegex.make(pattern: #"^(?:(?:ой|нет|ладно|погоди|подожди|пожалуйста)[,\s]+){0,3}(?:отмена|отбой|стоп|я\s+передумал[аи]?|cancel\s+that)(?:[,\s]+(?:ничего\s+не\s+(?:делай|открывай|запускай|меняй)|не\s+надо|пожалуйста|please))?[.!?…]*$"#, options: .caseInsensitive)
 
     /// Leading action verb prefixes that are inherited when a self-correction only replaces the target.
     /// Example: "открой Brave, нет, Safari" -> prefix "открой " + "Safari" = "открой Safari".
@@ -49,13 +49,13 @@ public enum SpeechTextProcessor {
     /// Captures: (1) before pivot, (2) pivot marker, (3) after pivot.
     private static let correctionRegex: NSRegularExpression = {
         let pattern = #"^(.+?)(?:[\s,.\-…!?]+)(а\s+нет|нет|ой|точнее|вернее|не\s+то|вместо\s+этого|подожди|стой|стоп)(?:[\s,.\-…!?]+)(.+)$"#
-        return try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+        return SafeRegex.make(pattern: pattern, options: [.caseInsensitive])
     }()
 
     /// Trailing self-correction abort without replacement target: "открой Brave, нет" / "открой Brave, отмена".
     private static let trailingAbortRegex: NSRegularExpression = {
         let pattern = #"^(.+?)(?:[\s,.\-…!?]+)(отмена|отмени|не\s+надо|забудь|отбой|стоп|а\s+нет)$"#
-        return try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+        return SafeRegex.make(pattern: pattern, options: [.caseInsensitive])
     }()
 
     public static func resolveSelfCorrection(_ raw: String) -> SelfCorrectionResult {
@@ -165,10 +165,10 @@ public enum SpeechTextProcessor {
     /// Only where an app or site name stands: the user's own words are left as heard.
     /// «напечатай бриф про сафари»: after a dictation verb everything is the user's text.
     /// «создай папку Бриф на рабочем столе»: a folder, file or note name is the user's text too.
-    static let dictationVerb = try! NSRegularExpression(
+    static let dictationVerb = SafeRegex.make(
         pattern: #"\b(?:напечатай|напиши|впиши|введи|набери|запиши|продиктуй|скажи|ответь|допиши|вставь\s+текст)\b"#,
         options: .caseInsensitive)
-    static let nameSlot = try! NSRegularExpression(
+    static let nameSlot = SafeRegex.make(
         pattern: #"\b(?:папк[уаеи]|файл|документ|заметк[уаи]|назови(?:\s+(?:е[её]|его))?|под\s+названием|с\s+именем|с\s+названием)\s+(?!(?:в|во|на)\s)(.+?)(?=\s+(?:в|во|на|и)\s|[,.!?]|$)"#,
         options: .caseInsensitive)
 

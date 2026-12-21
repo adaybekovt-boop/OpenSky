@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 
 /// High-level runtime facade tying Setup, Store, Router, Hands, Engine, and Trace together.
-public final class SkyDriveRuntime: @unchecked Sendable {
+public final class SkyDriveRuntime: Sendable {
     public let catalog: AppCatalog
     public let router: CommandRouter
     public let engine: ExecutionEngine
@@ -16,9 +16,31 @@ public final class SkyDriveRuntime: @unchecked Sendable {
     public let memory: PlanMemory?
     public let stepLog: StepLog?
     /// The latest command was spoken: the app turns the microphone on for the answer to a question.
-    public private(set) var lastRunWasVoice = false
-    public private(set) var modelAgent: ModelAgent?
-    private var eventSink: (any AgentEventSink)?
+    private struct State {
+        var lastRunWasVoice = false
+        var modelAgent: ModelAgent?
+        var eventSink: (any AgentEventSink)?
+    }
+    private let state = Guarded(State())
+    public private(set) var lastRunWasVoice: Bool {
+        get { state.withLock { $0.lastRunWasVoice } }
+        set { state.withLock { $0.lastRunWasVoice = newValue } }
+    }
+    public private(set) var modelAgent: ModelAgent? {
+        get { state.withLock { $0.modelAgent } }
+        set { state.withLock { $0.modelAgent = newValue } }
+    }
+    private var eventSink: (any AgentEventSink)? {
+        get { state.withLock { $0.eventSink } }
+        set { state.withLock { $0.eventSink = newValue } }
+    }
+    private let routeMemo = RouteMemo<ExecutionPlan?>()
+
+    /// The router's plan for `text`, worked out once: the voice loop's preview of the last words and the final run
+    /// share it, and a miss is not routed a second time.
+    public func routeOnce(_ text: String) -> ExecutionPlan? {
+        routeMemo.value(text, policy: router.policy.simpleOnly ? "simple" : "all") { router.route($0) }
+    }
 
     public init(
         catalog: AppCatalog,
@@ -96,20 +118,32 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         return runtime
     }
 
+    /// Reads the disk for apps again. The list is saved for the next start when it differs from the one in use.
+    /// Returns true when it differs. Runs off the caller's thread; nothing in this runtime changes.
+    public func rescanApplicationsIfChanged() async -> Bool {
+        func signature(_ e: AppEntry) -> String { e.bundleID + "|" + e.appURL.path + "|" + e.localizedName }
+        let known = Set(catalog.entries.map(signature))
+        let fresh: [AppEntry] = await Task.detached(priority: .utility) { AppScanner().scan(progress: nil).entries }.value
+        guard Set(fresh.map(signature)) != known, !fresh.isEmpty else { return false }
+        if let store { try? await store.saveApps(fresh) }
+        return true
+    }
+
     // MARK: model
 
     /// Builds the model path from the saved settings and the Keychain; returns false when there is no key to use.
+    /// With a second service set up, the two work as one: the second takes over on a limit or an outage.
     @discardableResult
     public func configureModel(settings: ModelSettings = .load()) -> Bool {
         guard settings.providerEnabled, library != nil else { modelAgent?.cancel(); modelAgent = nil; router.policy.simpleOnly = false; return false }
-        let key = settings.apiKey()
-        if key == nil && !settings.keyIsOptional { modelAgent = nil; router.policy.simpleOnly = false; return false }
+        let first = settings.primary.makeProvider()
+        let second = settings.secondary?.makeProvider()
         let provider: any ModelProvider
-        switch settings.kind {
-        case .anthropic:
-            provider = AnthropicProvider(apiKey: key ?? "", model: settings.model, baseURL: settings.baseURL)
-        case .openAICompatible:
-            provider = OpenAICompatibleProvider(apiKey: key, model: settings.model, baseURL: settings.baseURL)
+        switch (first, second) {
+        case (let a?, let b?): provider = FallbackProvider(primary: a, secondary: b)
+        case (let a?, nil): provider = a
+        case (nil, let b?): provider = b      // only the second has a key: it works alone
+        case (nil, nil): modelAgent = nil; router.policy.simpleOnly = false; return false
         }
         useModel(provider: provider, speed: settings.speed)
         return true
@@ -181,6 +215,12 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         spec.mark(on: session)
 
         lastRunWasVoice = voice != nil
+        // «отмени», «верни как было» on their own: the last reversible command comes back the way it was.
+        // Only when there is one: otherwise the phrase keeps its old meaning (a withdrawn phrase, ⌘Z in the front app).
+        if wantsUndo(command) {
+            await undoLaunches(spec, keeping: { _ in false }, session: session)
+            if let outcome = await engine.undoLast() { return outcome }
+        }
         // «…нет, отмена»: the speaker took the command back. It stays local: no memory, no model, nothing runs.
         if case .aborted = SpeechTextProcessor.resolveSelfCorrection(command.trimmingCharacters(in: .whitespacesAndNewlines)) {
             await undoLaunches(spec, keeping: { _ in false }, session: session)
@@ -188,7 +228,7 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         }
         // «найди мне какой-нибудь видос»: the choice is left to the agent, so a template must not paste the words into a search box.
         let judgement = modelAgent != nil && JudgementGate.needsJudgement(command)
-        if let plan = (judgement ? router.localDialoguePlan(command) : router.route(command)) {
+        if let plan = (judgement ? router.localDialoguePlan(command) : routeOnce(command)) {
             session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
             session.mark(.planSelected, detail: "\(plan.routeName) (conf=\(String(format: "%.2f", plan.confidence)), steps=\(plan.steps.count))")
             await reconcile(spec, with: plan, session: session)
@@ -232,9 +272,43 @@ public final class SkyDriveRuntime: @unchecked Sendable {
         // An early launch the final phrase no longer asks for (a corrected target) is taken back before the model starts.
         await undoLaunches(spec, keeping: { finalKeys.contains(SpeculativeKind.openApp($0).key) }, session: session)
         let note = spec.records.isEmpty ? nil : spec.modelNote(valid: valid, frontApp: NSWorkspace.shared.frontmostApplication?.localizedName)
-        let outcome = await agent.run(text: command, snapshot: snapshot, alreadyDone: note, session: session, events: eventSink)
+        // Tab titles read early go to the model as data: third-party text, so the firewall is on from the start.
+        let readTabs = valid.contains { if case .listTabs = $0.kind { return true } else { return false } }
+        let outcome = await agent.run(text: command, snapshot: snapshot, alreadyDone: note, untrusted: readTabs ? ["страницу браузера"] : [],
+                                      session: session, events: eventSink)
         if !judgement, let memory, !(await engine.runOptions.dryRun) { await memory.remember(command, plan: outcome.plan, outcome: outcome) }
         return outcome
+    }
+
+    // MARK: privacy
+
+    /// «Очистить всю историю и логи»: the command history and remembered plans, traces.jsonl, steps.jsonl,
+    /// the conversation the model sees, and the undo stack. The app list and settings stay.
+    public func clearAllHistory() async {
+        await traceRecorder.clearAll()
+        try? await store?.clearHistory()
+        await stepLog?.clear()
+        engine.conversation.clear()
+        engine.undo.clear()
+        ClosedTabStack.shared.clear()
+    }
+
+    // MARK: undo
+
+    /// The last reversible command, as the «↩ Отменить» button shows it; nil when there is nothing to take back.
+    public var undoTitle: String? { engine.undo.latest?.title }
+
+    /// The phrase asks to take back the last command, and there is one to take back.
+    public func wantsUndo(_ command: String) -> Bool {
+        UndoIntent.matches(command) && engine.undo.canUndo
+    }
+
+    /// «↩ Отменить», ⌘Z in the island, «отмени», «верни как было»: the last reversible command comes back.
+    /// nil: nothing to take back. An open question is not touched here: there «отмени» is «нет» (see the broker).
+    @discardableResult
+    public func undo() async -> ExecutionOutcome? {
+        modelAgent?.cancel()
+        return await engine.undoLast()
     }
 
     // MARK: speculation reconciliation

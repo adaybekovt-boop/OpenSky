@@ -65,6 +65,14 @@ struct InterimPreviewMemo<Value> {
     private var entry: (text: String, value: Value)?
     mutating func reset() { entry = nil }
 
+    /// The remembered value for exactly this text (a remembered miss comes back as the Value nil), else nothing.
+    func cached(_ text: String) -> Value? {
+        guard let entry, entry.text == text else { return nil }
+        return .some(entry.value)
+    }
+
+    mutating func store(_ text: String, _ value: Value) { entry = (text, value) }
+
     mutating func preview(_ text: String, using resolve: (String) -> Value) -> Value {
         if let entry, entry.text == text { return entry.value }
         let value = resolve(text)

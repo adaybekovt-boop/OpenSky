@@ -13,11 +13,12 @@ public struct AppVersion: Comparable, Sendable, CustomStringConvertible {
         if s.hasPrefix("v") || s.hasPrefix("V") { s.removeFirst() }
         let main = s.split(separator: "+", maxSplits: 1).first.map(String.init) ?? s
         let parts = main.split(separator: "-", maxSplits: 1).map(String.init)
-        let nums = parts[0].split(separator: ".").map { Int($0) }
+        guard let head = parts.first else { return nil }       // an empty text has no version
+        let nums = head.split(separator: ".").map { Int($0) }
         guard (1...3).contains(nums.count), nums.allSatisfy({ $0 != nil }) else { return nil }
-        major = nums[0]!
-        minor = nums.count > 1 ? nums[1]! : 0
-        patch = nums.count > 2 ? nums[2]! : 0
+        major = nums[0] ?? 0
+        minor = nums.count > 1 ? (nums[1] ?? 0) : 0
+        patch = nums.count > 2 ? (nums[2] ?? 0) : 0
         pre = parts.count > 1 ? parts[1].split(separator: ".").map(String.init) : []
     }
 

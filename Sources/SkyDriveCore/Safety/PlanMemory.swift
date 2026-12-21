@@ -54,6 +54,7 @@ public struct PlanMemory: Sendable {
             return true
         }
         guard !kept.isEmpty else { return nil }
+        guard Set(kept.map(\.id)).count == kept.count else { return nil }      // repeated ids: such a plan is not worth keeping
         let newID = Dictionary(uniqueKeysWithValues: kept.enumerated().map { ($1.id, "m\($0)") })
         var out: [StoredStep] = []
         for step in kept {
@@ -132,6 +133,41 @@ public struct PlanMemory: Sendable {
         }
         return plan
     }
+
+    /// What the person sees in the list of remembered plans.
+    public struct Summary: Sendable, Equatable, Identifiable {
+        public var phrase: String
+        /// What the plan does, step by step, in the words the island showed while it ran.
+        public var steps: [String]
+        public var hits: Int
+        public var updatedAt: Date
+        public var pinned: Bool
+        public var id: String { phrase }
+    }
+
+    /// Newest first. A row that cannot be read any more is shown without steps, so it can still be removed.
+    public func list(limit: Int = 200) async -> [Summary] {
+        guard let rows = try? await store.listPlans(limit: limit) else { return [] }
+        return rows.map { row in
+            let stored = try? JSONDecoder().decode(StoredPlan.self, from: Data(row.payload.utf8))
+            return Summary(phrase: row.phrase, steps: stored?.steps.map(\.desc) ?? [], hits: row.hits, updatedAt: row.updatedAt, pinned: row.pinned)
+        }
+    }
+
+    /// A pinned plan is not pushed out when the memory is full.
+    public func setPinned(phrase: String, _ pinned: Bool) async { try? await store.setPlanPinned(phrase: phrase, pinned: pinned) }
+
+    /// The plan answers to other words. They go through the same rules as a plan being remembered: at least two words,
+    /// and nothing that points at the conversation («вставь его»). Returns the phrase now in use, nil when the words do not fit.
+    public func rename(phrase old: String, to newText: String) async -> String? {
+        let key = Self.key(for: newText)
+        guard key.split(separator: " ").count >= 2, !Self.pointsAtConversation(key) else { return nil }
+        guard (try? await store.renamePlan(from: old, to: key)) == true else { return nil }
+        return key
+    }
+
+    /// Removes one plan by the phrase `list` gave.
+    public func forget(phrase: String) async { try? await store.forgetPlan(phrase: phrase) }
 
     public func forget(_ text: String) async { try? await store.forgetPlan(phrase: Self.key(for: text)) }
     public func clear() async { try? await store.clearPlans() }

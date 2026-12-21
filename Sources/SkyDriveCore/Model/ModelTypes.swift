@@ -150,6 +150,8 @@ public enum ModelEvent: Sendable, Equatable {
     /// One finished tool call: it is emitted the moment its block closes, not when the whole answer ends.
     case toolCall(ToolCall)
     case opaque(JSONValue)
+    /// The next piece of the text the model is writing into `reply`, before that call is finished (the card shows it at once).
+    case replyDelta(String)
     case finished(ModelStop, ModelUsage)
 }
 
@@ -177,22 +179,9 @@ public protocol ModelProvider: Sendable {
     func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error>
     /// Opens the connection and fills the provider's prompt cache; failures are silent.
     func warmUp(system: String, tools: [ToolSpec], speed: ModelSpeed) async
+    var capabilities: ProviderCapabilities { get }
 }
 
-// MARK: - secrets never reach logs
-
-public enum Secrets {
-    /// Replaces every known secret and every key-shaped token in `text`.
-    public static func redact(_ text: String, secrets: [String] = []) -> String {
-        var out = text
-        for s in secrets where s.count >= 8 { out = out.replacingOccurrences(of: s, with: "«ключ»") }
-        // sk-ant-…, sk-…, Bearer …
-        let patterns = ["sk-ant-[A-Za-z0-9_\\-]{8,}", "sk-[A-Za-z0-9_\\-]{16,}", "Bearer\\s+[A-Za-z0-9._\\-]{12,}"]
-        for p in patterns {
-            if let re = try? NSRegularExpression(pattern: p) {
-                out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "«ключ»")
-            }
-        }
-        return out
-    }
+public extension ModelProvider {
+    var capabilities: ProviderCapabilities { .default }
 }

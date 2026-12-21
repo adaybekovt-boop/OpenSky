@@ -1,0 +1,24 @@
+# Plan §7.2, level 3: no crash by force in the code that ships.
+# Run by hand (`swiftlint lint`), not in CI: macOS minutes are expensive and the three rules below are the whole config.
+# Severity is «warning» while the last force unwraps are replaced one by one (see docs/IMPROVEMENT_STATUS_RU.md);
+# when the count is zero, change it to «error».
+
+only_rules:
+  - force_try
+  - force_cast
+  - force_unwrapping
+
+included:
+  - Sources
+
+excluded:
+  - .build
+
+force_try:
+  severity: warning
+
+force_cast:
+  severity: warning
+
+force_unwrapping:
+  severity: warning

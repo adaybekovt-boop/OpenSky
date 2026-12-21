@@ -25,7 +25,7 @@ final class OverlayWindow: NSWindow {
         v.setAccessibilityElement(false)
         v.wantsLayer = true
         contentView = v
-        let root = v.layer!
+        let root = v.layer ?? CALayer()
         for l in [targetRing, flash] {
             l.fillColor = nil
             l.opacity = 0
@@ -100,6 +100,14 @@ public final class OverlayController {
     /// «Открыть» on a permission card: the app opens the matching pane of System Settings.
     public var onOpenPermission: (@MainActor (String) -> Void)? {
         didSet { card.onOpenPermission = onOpenPermission }
+    }
+    /// The person ticked or unticked an item of a list on the question card.
+    public var onSelectionChanged: (@MainActor (Set<Int>) -> Void)? {
+        didSet { card.onSelectionChanged = onSelectionChanged }
+    }
+    /// «Отменить» pressed on the card after a reversible command.
+    public var onUndo: (@MainActor () -> Void)? {
+        didSet { card.onUndo = onUndo }
     }
     /// The question was answered by voice: the card goes away.
     public func dismissQuestion() { card.dismiss() }
@@ -228,6 +236,8 @@ public final class OverlayController {
             card.showQuestion(request)
         case .planPreview(let lines):
             card.showNote(lines, seconds: 7)
+        case .replyStreaming(let text):
+            card.showStreaming(text)
         case .reply(let text):
             card.showNote([text], seconds: max(3.5, min(9, Double(text.count) / 18)))
         case .permissionNeeded(let title, let reason):
@@ -246,6 +256,8 @@ public final class OverlayController {
             stickers.place(text, near: near)
         case .stickersCleared:
             stickers.clear()
+        case .undoAvailable(let title):
+            if let title, !title.isEmpty { card.showUndo(title) } else { card.dismissUndo() }
         }
     }
 

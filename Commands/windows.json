@@ -16,7 +16,8 @@
         "(минимизируй|минимизировать) [это |текущее |активное ](окно|окошко)",
         "(minimize|minimise|shrink|dock|hide) (it|this|this window|the window|current window)",
         "(put|send|move|drop) [this |the ]window (to|into|in) [the ]dock",
-        "(minimize|minimise) [the |this |current |my ]window [to dock|to the dock]"
+        "(minimize|minimise) [the |this |current |my ]window [to dock|to the dock]",
+        "(минимайзни|заминимайзь|минимайз|минимизни|свернись|скрой в док) [это |текущее |активное |его ][окно|окошко]"
       ],
       "steps": [
         {
@@ -133,7 +134,9 @@
         "(во весь экран|на весь монитор|во весь монитор|на фуллскрин)",
         "[можешь |можно |надо |нужно |мне надо |мне нужно |хочу ](включить|выключить|развернуть) (на весь экран|во весь экран|полноэкранный режим)",
         "(toggle|enter|exit|leave|turn on|turn off|go|start|stop) [the |out of ](full screen|fullscreen) [mode]",
-        "(get|make it) (full screen|fullscreen)"
+        "(get|make it) (full screen|fullscreen)",
+        "(разверни|открой|включи|вруби|сделай|переведи|кинь|давай) [это |текущее |его ] [окно|окошко|приложение] (на фулл|на фуллскрин|в фуллскрин|в фулл скрин|на фулл скрин|фуллскрин|фулскрин|на фулскрин|в фулскрин|фулл скрин)",
+        "(фуллскрин|фулскрин|фулл скрин|на фулл)"
       ],
       "steps": [
         {
@@ -165,7 +168,11 @@
         "[можешь |можно |надо |нужно |мне надо |мне нужно |хочу ](поставить|прижать|сдвинуть|перенести) окно (влево|налево|слева|на левую половину)",
         "(snap|tile|move|put|send) [this |the ]window (left|to the left|on the left|to the left side|to the left half)",
         "window (left|to the left|on the left|left half|left side)",
-        "(left|left half|left side) of [the ]screen"
+        "(left|left half|left side) of [the ]screen",
+        "(сплитни|сплитани|сплитануть|сплитуй|присплитуй|снапни|снэпни|заснапь|заснэпь|прилепи|подтяни) [экран|окно|окошко|это окно|текущее окно|его|её|приложение|аппку|апп] (влево|налево|слева|на левую половину|в левую половину|на левую сторону|к левому краю)",
+        "(сделай|сделать|поставь|давай) сплит [экрана|окна|экран|окно] (влево|налево|слева)",
+        "сплит [экрана|окна|экран|окно] (влево|налево|слева)",
+        "(split|snap) [the|this|my] [screen|window|app] [to the] (left|left side|left half)"
       ],
       "steps": [
         {
@@ -196,7 +203,11 @@
         "[можешь |можно |надо |нужно |мне надо |мне нужно |хочу ](поставить|прижать|сдвинуть|перенести) окно (вправо|направо|справа|на правую половину)",
         "(snap|tile|move|put|send) [this |the ]window (right|to the right|on the right|to the right side|to the right half)",
         "window (right|to the right|on the right|right half|right side)",
-        "(right|right half|right side) of [the ]screen"
+        "(right|right half|right side) of [the ]screen",
+        "(сплитни|сплитани|сплитануть|сплитуй|присплитуй|снапни|снэпни|заснапь|заснэпь|прилепи|подтяни) [экран|окно|окошко|это окно|текущее окно|его|её|приложение|аппку|апп] (вправо|направо|справа|на правую половину|в правую половину|на правую сторону|к правому краю)",
+        "(сделай|сделать|поставь|давай) сплит [экрана|окна|экран|окно] (вправо|направо|справа)",
+        "сплит [экрана|окна|экран|окно] (вправо|направо|справа)",
+        "(split|snap) [the|this|my] [screen|window|app] [to the] (right|right side|right half)"
       ],
       "steps": [
         {
@@ -418,6 +429,56 @@
         {
           "op": "display.sleep",
           "caption": "Погасить экран"
+        }
+      ]
+    },
+    {
+      "id": "win.split_with",
+      "category": "windows",
+      "title": "Два окна рядом",
+      "priority": 2,
+      "slots": {
+        "app": {
+          "type": "app"
+        }
+      },
+      "phrases": [
+        "(сплитни|сплитани|сплитуй|раздели|разделить|разбей|сделай сплит|поставь сплит) [экран|экрана|окно|окна|это окно] (с|со|вместе с|и|на пару с) {app}",
+        "(поставь|поставить|положи|помести|разложи|раскинь) [это окно] (слева|влево) и {app} (справа|вправо)",
+        "(split|tile) [the|this] [screen|window] (with|and) {app}"
+      ],
+      "steps": [
+        {
+          "id": "left",
+          "op": "win.action",
+          "args": {
+            "action": "left",
+            "app": "front"
+          },
+          "caption": "Это окно влево"
+        },
+        {
+          "id": "open",
+          "op": "app.open",
+          "args": {
+            "app": "{app}"
+          },
+          "after": [
+            "left"
+          ],
+          "caption": "Открыть {app.display}"
+        },
+        {
+          "id": "right",
+          "op": "win.action",
+          "args": {
+            "action": "right",
+            "app": "{app}"
+          },
+          "after": [
+            "open"
+          ],
+          "caption": "{app.display} вправо"
         }
       ]
     }
