@@ -23,7 +23,7 @@ open build/SkyDrive.app
 
 ## Выпуск версии
 
-Версия записана в `VERSION` (сейчас `0.0.1-alpha`). Поднимите её, закоммитьте и отправьте тег:
+Версия записана в `VERSION` (сейчас `0.0.2-beta`). Поднимите её, закоммитьте и отправьте тег:
 
 ```bash
 git tag v$(cat VERSION) && git push origin v$(cat VERSION)
