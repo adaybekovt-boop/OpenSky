@@ -39,6 +39,9 @@ public final class SkyDriveViewModel: ObservableObject {
     /// `voiceSessionActive` are all read from it, so they can never disagree.
     @Published public private(set) var session: SessionState = .idle
     private var machine = SessionMachine()
+    /// The engine is still working. The session forgets that while the mic is open for an answer or the next phrase,
+    /// and «Стоп» has to stay on screen regardless.
+    @Published public private(set) var engineBusy = false
     /// The last command that «↩ Отменить» would take back, or nil (UndoCenter).
     @Published public private(set) var undoTitle: String?
     /// When the nearest running timer ends (the small island counts down to it); nil when none runs.
@@ -102,6 +105,11 @@ public final class SkyDriveViewModel: ObservableObject {
 
     /// The machine moves; the published flags follow; `onStateChanged` hears when the coarse UI state changes.
     private func send(_ event: SessionEvent) {
+        switch event {
+        case .engine(.thinking), .engine(.acting), .engine(.awaitingConfirmation): engineBusy = true
+        case .engine(.idle), .runFinished, .stopRequested: engineBusy = false
+        default: break
+        }
         let before = uiState
         guard machine.send(event) else { return }
         session = machine.state
@@ -144,7 +152,7 @@ public final class SkyDriveViewModel: ObservableObject {
     /// What the island says and offers right now.
     public var island: IslandContent {
         IslandContent.make(session: session, stepCaption: stepCaption, stepIndex: stepIndex, stepTotal: stepTotal,
-                           connectionSlow: connectionSlow, result: result)
+                           connectionSlow: connectionSlow, result: result, engineBusy: engineBusy)
     }
     /// The runtime exists (apps scanned, store open); voice is still loading after this.
     public var onRuntimeReady: (@MainActor (SkyDriveRuntime) async -> Void)?
@@ -465,6 +473,11 @@ public final class SkyDriveViewModel: ObservableObject {
     private func show(_ shown: ResultPresentation) {
         result = shown
         statusMessage = shown.kind == .failed ? shown.detail ?? shown.title : shown.title
+        // A result takes no focus, so VoiceOver is told about it.
+        if let app = NSApp {
+            NSAccessibility.post(element: app, notification: .announcementRequested,
+                                 userInfo: [.announcement: statusMessage, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        }
         resultExpiry?.cancel()
         let seconds: Double
         switch shown.kind {

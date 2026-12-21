@@ -100,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             guard let self else { return }
             self.refreshStatusIcon()
             if state == .listening { self.pill?.phaseChanged(.listening) }
+            self.overlay.layoutChanged()
         }
         connectRuntime()
         // Every finished command is counted once: on the Mac or through a service (numbers only, never the text).
@@ -113,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // The screen and the speakers speak about the current command only: the view model decides which that is.
         overlay.interaction = viewModel.interaction
         overlay.pendingRequest = { [weak self] in self?.viewModel.runtime?.broker.pending }
+        overlay.islandShowsStop = { [weak self] in self?.viewModel.island.showsStop ?? false }
         viewModel.onResult = { [weak self] result in self?.overlay.showResult(result) }
         viewModel.onStopped = { [weak self] in self?.overlay.runStopped() }
 
@@ -219,6 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     /// A spoken command that needs «да»: the microphone opens by itself for the answer.
     private func questionAsked() {
+        overlay.showPendingQuestion()
         guard let rt = viewModel.runtime, rt.broker.pending != nil, rt.lastRunWasVoice else { return }
         viewModel.requestListening(continuous: false)
     }
@@ -346,7 +349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let key = hotKey?.isRegistered == true ? spec.menuKey : ""
         commandItem?.keyEquivalent = key
         commandItem?.keyEquivalentModifierMask = key.isEmpty ? [] : spec.menuModifiers
-        stopItem?.isEnabled = viewModel.uiState == .running || viewModel.agentPhase != .idle
+        stopItem?.isEnabled = viewModel.uiState == .running || viewModel.island.showsStop
         dryRunItem?.state = UserDefaults.standard.bool(forKey: "skydrive.dryRun") ? .on : .off
         recordingItem?.state = RecordingVisibility.stored ? .on : .off
         soundsItem?.state = Sounds.enabled ? .on : .off

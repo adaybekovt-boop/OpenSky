@@ -39,19 +39,21 @@ public struct IslandContent: Equatable, Sendable {
     public static let ready = "Готов к команде"
 
     public static func make(session: SessionState, stepCaption: String? = nil, stepIndex: Int = 0, stepTotal: Int = 0,
-                            connectionSlow: Bool = false, result: ResultPresentation? = nil) -> IslandContent {
+                            connectionSlow: Bool = false, result: ResultPresentation? = nil,
+                            engineBusy: Bool = false) -> IslandContent {
         func content(_ status: String, _ tone: IslandTone, stop: Bool = false, field: Bool = false, step: String? = nil,
                      mood: OrbMood? = nil) -> IslandContent {
             IslandContent(status: status, tone: tone, showsStop: stop, showsField: field, step: step, mood: mood ?? Self.mood(of: tone))
         }
         switch session {
         case .idle:
+            if engineBusy { return content("Выполняю", .working, stop: true) }
             guard let result else { return content(ready, .idle, field: true) }
             return content(result.title, tone(of: result.kind), field: true)
         case .startingMic:
-            return content("Включаю микрофон", .listening)
+            return content("Включаю микрофон", .listening, stop: engineBusy)
         case .listening:
-            return content("Слушаю", .listening)
+            return content("Слушаю", .listening, stop: engineBusy)
         case .routing:
             return content("Разбираю команду", .working, stop: true)
         case .executing(thinking: true):

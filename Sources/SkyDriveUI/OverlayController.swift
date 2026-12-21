@@ -97,6 +97,8 @@ public final class OverlayController {
     public var onAnswer: (@MainActor (Bool) -> Void)?
     /// Shared with the view model: which events are stale, and what sounds.
     public var interaction: InteractionModel?
+    /// Whether the island's own «Стоп» is drawn right now.
+    public var islandShowsStop: (@MainActor () -> Bool)?
     /// The question the broker is waiting on now.
     public var pendingRequest: (@MainActor () -> ConfirmationRequest?)?
     private var binding = QuestionBinding<ConfirmationRequest>()
@@ -145,10 +147,27 @@ public final class OverlayController {
 
     private func answered(_ yes: Bool) {
         if let pendingRequest {
-            guard let id = binding.id, binding.mayAnswer(id: id, pending: pendingRequest()) else { return }
+            guard let id = binding.id, binding.mayAnswer(id: id, pending: pendingRequest()) else {
+                binding.resolve()
+                showPendingQuestion()
+                return
+            }
         }
         binding.resolve()
         onAnswer?(yes)
+    }
+
+    /// The broker's current question gets its card (two parallel steps can ask at once; only one is being waited on).
+    public func showPendingQuestion() {
+        guard let request = pendingRequest?() else { return }
+        ask(request)
+    }
+
+    private func ask(_ request: ConfirmationRequest) {
+        let shown = binding.present(request)
+        guard shown.isNew else { return }
+        card.showQuestion(request)
+        interaction?.sounds.question(id: shown.id)
     }
     /// A short note under the notch (an error line, for instance).
     public func showNote(_ lines: [String], seconds: TimeInterval = 4) { card.showNote(lines, seconds: seconds) }
@@ -303,10 +322,8 @@ public final class OverlayController {
         case .caption(let text):
             setCaption(text)
         case .confirmation(let request):
-            let shown = binding.present(request)
-            guard shown.isNew else { break }
-            card.showQuestion(request)
-            interaction?.sounds.question(id: shown.id)
+            // The event can run ahead of the broker's queue: the card always shows the question that is waited on.
+            ask(pendingRequest?() ?? request)
         case .planPreview(let lines):
             card.showNote(lines, seconds: 7)
         case .replyStreaming(let text):
@@ -516,8 +533,8 @@ public final class OverlayController {
 
     private func syncStopPanelVisibility() {
         let active = phase == .thinking || phase == .acting || phase == .awaitingConfirmation
-        // The open island has its own «Стоп»; the separate capsule covers for it when the island is folded or away.
-        if active && !NotchLayout.pillExpanded {
+        // The open island has its own «Стоп»; the separate capsule covers for it whenever that button is not on screen.
+        if active && !(NotchLayout.pillExpanded && islandShowsStop?() == true) {
             stopPanel.show()
         } else {
             stopPanel.hide()

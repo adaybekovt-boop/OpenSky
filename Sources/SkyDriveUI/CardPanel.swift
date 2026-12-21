@@ -116,7 +116,7 @@ final class CardPanel {
     func dismissNote() { if kind == .note, !offersUndo, panel?.isVisible == true { dismiss() } }
 
     /// «Стоп»: everything of the run goes; the way back stays.
-    func dismissForStop() { if kind != .undo, panel?.isVisible == true || isShowingQuestion { dismiss() } }
+    func dismissForStop() { if kind != .undo, !offersUndo, panel?.isVisible == true || isShowingQuestion { dismiss() } }
 
     /// The pointer over a card keeps it: it is being read.
     private func hover(_ inside: Bool) {

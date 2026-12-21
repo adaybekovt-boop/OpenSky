@@ -57,11 +57,14 @@ public struct RunGate: Sendable, Equatable {
         return ticket.id < latest ? .superseded : .current
     }
 
-    /// A spoken command's outcome does not carry its ticket, only when its words were ready. It belongs to the first
-    /// voice ticket taken after that moment (tickets whose run never started are skipped over and dropped).
+    /// A spoken command's outcome does not carry its ticket, only when its words were ready. It belongs to the voice
+    /// ticket taken right after that moment (tickets whose run never started are skipped over and dropped). A run that
+    /// made a second trace later on (a retry through the model) has a later moment: it is the newest ticket before it.
     public mutating func verdictForVoice(textReady: Date) -> Verdict {
         var mine: Ticket?
-        if let index = voice.firstIndex(where: { $0.begunAt >= textReady.addingTimeInterval(-0.05) }) {
+        let earliest = textReady.addingTimeInterval(-0.05), latestStart = textReady.addingTimeInterval(1)
+        if let index = voice.firstIndex(where: { $0.begunAt >= earliest && $0.begunAt <= latestStart })
+            ?? voice.lastIndex(where: { $0.begunAt < earliest }) {
             mine = voice[index]
             voice.removeFirst(index + 1)
         }

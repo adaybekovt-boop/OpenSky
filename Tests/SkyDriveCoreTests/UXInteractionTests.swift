@@ -115,6 +115,20 @@ private func opened(_ app: String = "Brave") -> RunFacts {
         #expect(rig.model.completeVoice(textReady: start + 4.99, trace: UUID(), facts: opened()) != nil)
     }
 
+    @Test("A second trace of one run belongs to it, not to a newer command")
+    func retryTrace() {
+        let alone = Rig()
+        _ = alone.model.submit(voice: true, at: start)
+        #expect(alone.model.completeVoice(textReady: start + 4, trace: UUID(), facts: opened()) != nil)
+
+        for newerIsVoice in [false, true] {
+            let rig = Rig()
+            _ = rig.model.submit(voice: true, at: start)
+            _ = rig.model.submit(voice: newerIsVoice, at: start + 8)
+            #expect(rig.model.completeVoice(textReady: start + 4, trace: UUID(), facts: opened()) == nil)
+        }
+    }
+
     @Test("A «да» counts only for the question still waiting")
     func oneQuestion() {
         var binding = QuestionBinding<String>()
@@ -306,6 +320,11 @@ struct UXIslandTests {
         #expect(!lost.showsStop)
         #expect(lost.status == "Нет доступа к микрофону")
         #expect(IslandContent.make(session: .idle).status == IslandContent.ready)
+        // The mic may be open for the next phrase while the engine still works: «Стоп» stays.
+        for state in [SessionState.idle, .startingMic(.once), .listening(.once), .listening(.pushToTalk)] {
+            #expect(IslandContent.make(session: state, engineBusy: true).showsStop)
+            #expect(!IslandContent.make(session: state).showsStop)
+        }
     }
 
     @Test("Progress names the current step, and an unverified result is neither done nor failed")
