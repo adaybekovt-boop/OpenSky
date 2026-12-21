@@ -8,6 +8,7 @@ struct VoiceRoutineTests {
     private let store = RoutineStore(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
     private let calls = CountingHandler(ops: ["win.action", "vol.change", "vol.set", "bright.set", "timer.start", "dnd.set", "appearance.set"])
     private let apps = Guarded<[String]>([])
+    private let front = Guarded<FrontApp?>(nil)
     private let phrase = "Когда я говорю «фокус», открой Заметки, сделай звук потише и поставь таймер на 25 минут."
 
     private func make() async -> SkyDriveRuntime {
@@ -20,6 +21,8 @@ struct VoiceRoutineTests {
             if case .openApp(let a) = event { apps.withLock { $0.append(a.bundleID) } }
             return true
         }
+        front.withLock { $0 = nil }
+        await runtime.engine.trackFixtureActivations(front)
         runtime.router.policy.simpleOnly = true
         return runtime
     }
@@ -171,7 +174,9 @@ struct VoiceRoutineTests {
         #expect(review.items.count == 2 && outcome.trace.status == .succeeded)
         #expect(store.load().first?.steps.map(\.kind) == [.openApp,.volumeDelta])
         #expect(apps.withLock { $0.count } == 1 && calls.count == 1)
-        _ = await rt.run(command: "чтение")
+        front.withLock { $0 = FrontApp(pid: 13, bundleID: "com.apple.Safari", name: "Safari") }
+        let replay = await rt.run(command: "чтение")
+        #expect(replay.trace.status == .succeeded && front.withLock { $0?.bundleID } == "com.apple.Notes")
         #expect(apps.withLock { $0.count } == 2 && calls.count == 2)
         _ = await rt.run(command: "Сколько будет 5 плюс 5?")
         let refused = await rt.run(command: "Запомни это как личное")
@@ -239,7 +244,10 @@ struct VoiceRoutineTests {
     @Test func oddDisplaysAndUndoTimerIsolation() {
         let screen = CGRect(x: -1501, y: 50, width: 1501, height: 841)
         let a = UIOps.half("left", inside: screen), b = UIOps.half("right", inside: screen)
-        #expect(a.maxX == b.minX && a.union(b) == screen && !a.intersects(b))
+        #expect(a.maxX == b.minX && a.union(b) == screen && a.intersection(b).isEmpty)
+        #if os(macOS)
+        #expect(!a.intersects(b))
+        #endif
         #expect(!UIOps.closeEnough(a, b))
         let timers = TimerCenter()
         let existing = timers.start(seconds: 300, label: "чужой", events: nil)

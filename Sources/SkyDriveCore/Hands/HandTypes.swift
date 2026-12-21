@@ -73,6 +73,7 @@ public struct HandActionResult: Sendable {
     /// A written text (a prompt, a letter) or a long answer: shown as a note, never cut into a sticker.
     public var keepNote = false
     // Local references are not serialized into prompts, logs or cached plans.
+    var pendingElement: ElementEffect?
     var timerID: Int?
     var recentFiles: [URL] = []
     var weatherCity: String?

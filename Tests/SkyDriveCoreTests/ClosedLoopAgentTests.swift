@@ -18,7 +18,12 @@ private final class FakeBrowserWindow: BrowserObservationSource, @unchecked Send
 
     init(page: String = "blank") { self.page = page }
 
-    func open(_ url: URL) { lock.withLock { if url.host?.contains("youtube") == true { page = "results" } } }
+    private var document = "https://www.youtube.com/results?search_query=квантовая+физика"
+    func open(_ url: URL) {
+        lock.withLock {
+            if url.host == "www.youtube.com" { page = "results"; document = url.absoluteString }
+        }
+    }
 
     private static func link(_ ref: Int, _ title: String) -> SnapshotElement {
         SnapshotElement(ref: ref, axRole: "AXLink", russianRole: "ссылка", title: title)
@@ -50,7 +55,7 @@ private final class FakeBrowserWindow: BrowserObservationSource, @unchecked Send
     func browserObservation() -> BrowserObservation? {
         lock.withLock {
             switch page {
-            case "results": return BrowserObservation(document: "https://www.youtube.com/results?search_query=квантовая+физика",
+            case "results": return BrowserObservation(document: document,
                 videos: [2: "lecture0001", 3: "lecture0002", 4: "lecture0003"])
             case "video": return BrowserObservation(document: "https://www.youtube.com/watch?v=lecture0002")
             default: return nil

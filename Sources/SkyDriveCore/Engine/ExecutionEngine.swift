@@ -547,6 +547,9 @@ public actor ExecutionEngine {
                 for res in waveResults { if let snap = res.snapshot { latestSnap = snap } }
             }
 
+            if collectedResults.contains(where: Self.leftChoiceOpen) {
+                throw EngineError.refused("Несколько совпадений. Уточни выбор.")
+            }
             let summary = collectedResults.map(\.summary).joined(separator: "; ")
             return await finish(traceSession, plan: plan, status: .succeeded, summary: summary, results: collectedResults, snapshot: latestSnap)
         } catch is CancellationError {
@@ -923,7 +926,9 @@ public actor ExecutionEngine {
             return result
         }
         do {
-            let result = try await perform(step, session: session, input: input)
+            let dispatched = try await perform(step, session: session, input: input)
+            try checkStop()
+            let result = try await verify(step, dispatched)
             try checkStop()
             runTaint.observe(step.action)
             if let u = result.undo, !runIsUndo, !runOptions.dryRun { runUndo.append(u) }
@@ -954,6 +959,57 @@ public actor ExecutionEngine {
             await askForPermissionIfNeeded(error, step: step)
             throw error
         }
+    }
+
+    private func verify(_ step: PlanStep, _ result: HandActionResult) async throws -> HandActionResult {
+        let unverified = EngineError.refused("Не удалось подтвердить результат. Проверь приложение.")
+        switch step.action {
+        case .openApp(let app):
+            guard front()?.bundleID == app.bundleID else {
+                throw EngineError.refused("Не удалось подтвердить, что \(app.displayName) на переднем плане.")
+            }
+            return HandActionResult(tier: result.tier, summary: result.summary, visualEvidence: .targetActive,
+                                    detail: result.detail, target: result.target)
+        case .openURL(let url, let app) where ["https", "http"].contains(url.scheme?.lowercased()):
+            // A search is verified by the dependent results read, including its query and ordinal.
+            if step.searchGoal != nil { return result }
+            if step.observesAfterTurn && shieldRefusal(for: .captureWindowSnapshot(maxElements: 1)) != nil { return result }
+            let requested = url.absoluteString
+            guard let active = front(), let bundle = active.bundleID, app == nil || app?.bundleID == bundle,
+                  TabDestination.allowed(requested) else { throw unverified }
+            for delay in [0, 45, 100, 200, 360] {
+                if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+                try checkStop()
+                guard active == front(), shieldRefusal(for: .captureWindowSnapshot(maxElements: 1)) == nil else { break }
+                let observed: String?
+                if let backend = runOptions.chromiumBackend {
+                    let tabs = try await backend.listTabs(bundleID: bundle)
+                    let first = tabs.map(\.windowIndex).min()
+                    let selected = tabs.filter { $0.windowIndex == first && $0.active }
+                    guard selected.count == 1, let tab = selected.first,
+                          runOptions.browserScope.windowIDs?.contains(tab.windowID) != false else { break }
+                    observed = tab.url
+                } else if usesLiveDesktop(), let source = axHand.snapshotEngine as? any ActiveDocumentProviding {
+                    observed = source.activeDocument(pid: active.pid)
+                } else if !(axHand.snapshotEngine is SwiftAXSnapshotEngine), axHand.isTrusted() {
+                    observed = currentPage()?.document
+                } else { break }
+                try checkStop()
+                if let observed, active == front(), TabDestination.matches(observed, requested: requested) {
+                    return HandActionResult(tier: result.tier, summary: "Открыта страница \(url.host ?? "").",
+                                            visualEvidence: .targetActive, detail: "url_verified")
+                }
+            }
+            throw EngineError.refused("Не удалось подтвердить адрес активной страницы. Проверь вкладку.")
+        case .op(let op) where op.name == "ax.observe": return result
+        default:
+            guard result.visibleConfirmed || Self.leftChoiceOpen(result) || result.pendingElement != nil else { throw unverified }
+            return result
+        }
+    }
+
+    func confirmedEffect(_ observed: ElementEffect, in snapshot: WindowSnapshot) -> Bool {
+        observed.confirmed(in: snapshot, current: currentObservation(), page: currentPage())
     }
 
     private func perform(_ step: PlanStep, session: TraceSession, input: InputTarget? = nil) async throws -> HandActionResult {
@@ -1200,7 +1256,10 @@ public actor ExecutionEngine {
     /// Only internal code can attach this observation to a model step. Screen text cannot mint a binding.
     func currentObservation() -> ObservedWindow? {
         guard let snapshot = latestWindow() else { return nil }
-        return ObservedWindow(snapshot, engine: axHand.snapshotEngine, front: front())
+        let active = front()
+        if let bundle = active?.bundleID, let expected = snapshot.bundleID,
+           bundle.caseInsensitiveCompare(expected) != .orderedSame { return nil }
+        return ObservedWindow(snapshot, engine: axHand.snapshotEngine, front: active)
     }
 
     func usesLiveDesktop() -> Bool {
@@ -1252,7 +1311,8 @@ public actor ExecutionEngine {
                   currentPage()?.promoted.contains(ref) == false else { throw EngineError.refused(ObservedWindow.changed) }
             playbackResults = nil
         }
-        let result = try focus ? axHand.focus(ref: ref, onFirstAction: ctx.onFirstAction)
+        let effect = ElementEffect(control: target, window: observed, title: snap.windowTitle, page: currentPage())
+        var result = try focus ? axHand.focus(ref: ref, onFirstAction: ctx.onFirstAction)
                                : axHand.click(ref: ref, onFirstAction: ctx.onFirstAction)
         if let desired = step.playbackTarget {
             for delay in [0, 50, 120, 250, 500] {
@@ -1276,7 +1336,10 @@ public actor ExecutionEngine {
         }
         // A model turn will verify the intended goal from its observation. For local
         // navigation check the specific control or a transition in this window here.
-        if step.observesAfterTurn && !focus { return result }
+        if step.observesAfterTurn && !focus {
+            result.pendingElement = effect
+            return result
+        }
         for attempt in 0...1 {
             try checkStop()
             if attempt > 0 { try await waitForWindowChange() }
@@ -1284,10 +1347,7 @@ public actor ExecutionEngine {
                   let after = try axHand.captureActiveWindow(maxElements: observed.limit).snapshot,
                   after.bundleID == observed.bundle, observed.identity?.window == currentObservation()?.identity?.window
             else { break }
-            let updated = after.elements.first { $0.ref == ref && $0.axRole == target.axRole && $0.title == label }
-            let moved = after.windowTitle != snap.windowTitle || updated == nil || updated?.states != target.states
-            let focused = updated?.states.contains("фокус") == true
-            if focus ? focused : moved {
+            if effect.confirmed(in: after, current: currentObservation(), page: currentPage(), focus: focus) {
                 return HandActionResult(tier: result.tier, summary: result.summary, visualEvidence: .targetActive,
                                         detail: result.detail, target: result.target)
             }

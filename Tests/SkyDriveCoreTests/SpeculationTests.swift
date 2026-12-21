@@ -89,6 +89,11 @@ struct SpeculationTests {
         #expect(await rt.engine.speculate(.openApp(brave), revision: 2, gate: gate, epoch: epoch) == nil)
 
         await vc.stopListening()
+        // The fixture distinguishes a second, foreground activation from a quiet launch.
+        await rt.engine.setFrontAppResolver {
+            guard log.all.filter({ $0 == "open test.spec.safari" }).count == 2 else { return nil }
+            return FrontApp(pid: 12, bundleID: safari.bundleID, name: "Safari")
+        }
         let out = await rt.run(command: "открой сафари", voice: .init(vadPauseMs: 300, asrMs: 50), speculation: report)
         #expect(out.trace.status == .succeeded)
         // Brave was launched only by speculation and the final phrase does not use it: hidden, never quit.

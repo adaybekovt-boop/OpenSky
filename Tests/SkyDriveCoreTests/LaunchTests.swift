@@ -20,6 +20,7 @@ struct LaunchTests {
         let rt = isolatedRuntime()
         let hand = await rt.engine.urlHand
         hand.interceptor = { _ in true }
+        await rt.engine.trackFixtureActivations()
         var loads = 0
         var attached = 0
         let vm = SkyDriveViewModel(makeRuntime: { loads += 1; await Task.yield(); return rt })
@@ -193,6 +194,7 @@ struct LaunchTests {
         guard case .openApp(let app) = plan.steps.first?.action else { Issue.record("Wrong action"); return }
         try #require(app.bundleID.lowercased() == "com.brave.browser")
         let hand = await rt.engine.urlHand; hand.interceptor = { _ in true }
+        await rt.engine.trackFixtureActivations()
         let out = await rt.run(command: result.finalTranscript, voice: .init(vadPauseMs: result.vadPauseMs, asrMs: result.asrDurationMs))
         #expect(out.stepResults.first?.detail == "intercepted")
         // Feed the actual live consumer too. Unknown or misheard audio must not cause real actions.

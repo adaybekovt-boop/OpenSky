@@ -3,6 +3,19 @@ import SkyDriveCore
 import Testing
 
 extension ExecutionEngine {
+    /// An intercepted launch has to change the simulated front app as well.
+    func trackFixtureActivations(_ active: Guarded<FrontApp?> = Guarded(nil)) {
+        let hook = urlHand.interceptor
+        urlHand.interceptor = { command in
+            guard hook?(command) != false else { return true }
+            if case .openApp(let app) = command {
+                active.withLock { $0 = FrontApp(pid: .max, bundleID: app.bundleID, name: app.displayName) }
+            }
+            return true
+        }
+        setFrontAppResolver { active.withLock { $0 } }
+    }
+
     /// Tests with simulated clicks and keystrokes also need a simulated front
     /// window. Locking the host Mac must not change their consent or routing.
     func useFixtureFront(_ bundle: String = "com.brave.browser", name: String = "Brave") {
@@ -14,6 +27,8 @@ final class MockSnapshotEngine: WindowSnapshotEngine, @unchecked Sendable {
     let engineName = "MockAX"
     var trusted = true
     var clickedRefs: [Int] = []
+    // Optional destinations, not inferred from a click or from a risky label.
+    var opensView: [Int: String] = [:]
     private var snapshot: WindowSnapshot?
 
     init(elements: [SnapshotElement]? = nil) {
@@ -73,7 +88,8 @@ final class MockSnapshotEngine: WindowSnapshotEngine, @unchecked Sendable {
                 let states = e.states.filter { $0 != state } + (e.ref == ref ? [state] : [])
                 return SnapshotElement(ref: e.ref, axRole: e.axRole, russianRole: e.russianRole, title: e.title, states: states, frame: e.frame)
             }
-            snapshot = WindowSnapshot(appName: before.appName, bundleID: before.bundleID, windowTitle: before.windowTitle,
+            let title = opensView[ref] ?? before.windowTitle
+            snapshot = WindowSnapshot(appName: before.appName, bundleID: before.bundleID, windowTitle: title,
                 elements: updated, durationMs: before.durationMs, visitedNodeCount: before.visitedNodeCount,
                 truncated: before.truncated, engineName: engineName)
         }
@@ -202,6 +218,7 @@ struct SkyDriveCoreTests {
     @Test("Window snapshot format and click by @N ref")
     func snapshotAndClickByRef() async {
         let mockAX = MockSnapshotEngine()
+        mockAX.opensView = [2: "Поиск"]
         let recorder = TraceRecorder(logFileURL: nil)
         let engine = ExecutionEngine(
             axHand: AccessibilityHand(snapshotEngine: mockAX),

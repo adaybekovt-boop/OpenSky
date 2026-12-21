@@ -33,7 +33,7 @@ struct AgentToolsEngineTests {
         let engine = ExecutionEngine(axHand: AccessibilityHand(snapshotEngine: mock), traceRecorder: TraceRecorder(logFileURL: nil),
                                      registry: OpRegistry(handlers: []))
         // A fixed front app: the shield and consent binding never ask the real one (no Accessibility calls in tests).
-        await engine.setFrontAppResolver { FrontApp(pid: 1, bundleID: "test.front", name: "Окно") }
+        await engine.useFixtureFront()
         let stub = StubProvider(turns: turns)
         let agent = ModelAgent(provider: stub, engine: engine, catalog: AppCatalog(entries: []),
                                library: CommandLibrary(commands: [], tables: .empty, knownOps: nil), speed: .fast)
@@ -45,6 +45,7 @@ struct AgentToolsEngineTests {
         let (a, stub, mock) = await agent([.init(events: [call("c", "click_element", #"{"query":"Поиск","role":"button"}"#), .finished(.toolUse, ModelUsage())])],
                                     elements: [SnapshotElement(ref: 1, axRole: "AXTextField", russianRole: "поле", title: "Поиск"),
                                                SnapshotElement(ref: 2, axRole: "AXButton", russianRole: "кнопка", title: "Поиск")])
+        mock.opensView = [2: "Поиск"]
         let out = await a.run(text: "нажми поиск")
         #expect(out.trace.status == .succeeded)
         #expect(mock.clickedRefs == [2])
@@ -58,7 +59,9 @@ struct AgentToolsEngineTests {
             .init(events: [call("k", "click", #"{"ref":"@9"}"#), .finished(.toolUse, ModelUsage())]),
         ], elements: [SnapshotElement(ref: 4, axRole: "AXButton", russianRole: "кнопка", title: "Подробнее"),
                       SnapshotElement(ref: 9, axRole: "AXButton", russianRole: "кнопка", title: "Подробнее")])
-        _ = await a.run(text: "нажми подробнее у второго")
+        mock.opensView = [9: "Подробнее"]
+        let outcome = await a.run(text: "нажми подробнее у второго")
+        #expect(outcome.trace.status == .succeeded)
         #expect(stub.requests.count == 2)
         let answer = try #require(stub.requests.last?.messages.last)
         let text = answer.blocks.compactMap { b -> String? in if case .toolResult(_, let c, _) = b { return c } else { return nil } }.joined()

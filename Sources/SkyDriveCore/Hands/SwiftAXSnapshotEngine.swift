@@ -261,8 +261,9 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
                 collected.append(item)
                 handleMap[ref] = (current, item)
                 if promoted { page.promoted.insert(ref) }
-                if videoPage, role == "AXLink", let url = address(current), let id = PlaybackGoal.videoID(url) {
-                    page.videos[ref] = id
+                if role == "AXLink", let url = address(current), TabDestination.allowed(url) {
+                    page.links[ref] = url
+                    if videoPage, let id = PlaybackGoal.videoID(url) { page.videos[ref] = id }
                 }
                 if collected.count >= limit {
                     truncated = head < queue.count || !(attrs.children?.isEmpty ?? true)
@@ -679,5 +680,26 @@ extension SwiftAXSnapshotEngine: ChatComposer {
         }
         guard isCurrent(window) else { throw HandError.actionFailed(ChatObservation.changed) }
         return matches
+    }
+}
+
+extension SwiftAXSnapshotEngine: ActiveDocumentProviding {
+    func activeDocument(pid: pid_t) -> String? {
+        guard !Task.isCancelled, isAccessibilityTrusted(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let window = AXQuick.element(AXQuick.attr(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute as String))
+        else { return nil }
+        let doc = copyStringAttribute(window, kAXDocumentAttribute)
+        if let doc, TabDestination.allowed(doc) { return doc }
+        // Chromium may expose the address only on the top-level web area.
+        var queue = [window]
+        var i = 0
+        while i < queue.count && i < 100 {
+            guard !Task.isCancelled else { return nil }
+            let element = queue[i]
+            i += 1
+            if copyStringAttribute(element, kAXRoleAttribute) == "AXWebArea" { return address(element) }
+            if queue.count < 100 { queue.append(contentsOf: AXQuick.children(element).prefix(100 - queue.count)) }
+        }
+        return nil
     }
 }

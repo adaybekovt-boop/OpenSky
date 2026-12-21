@@ -84,6 +84,7 @@ private final class SpeechRig: Sendable {
     let decodes = Guarded<[Int]>([])
     let outcomes = Guarded<[VoiceCommandOutcome]>([])
     let actions = Guarded(0)
+    let active = Guarded<FrontApp?>(nil)
     let questions = Guarded(0)
     let ops = CountingHandler(ops: ["keys.press", "keys.type", "vol.change", "text.paste", "msg.send"])
     var requests: Int { primary.requests.count + backup.requests.count + primary.warmUps + backup.warmUps }
@@ -98,8 +99,12 @@ private final class SpeechRig: Sendable {
         rt.useModel(provider: FallbackProvider(primary: primary, secondary: backup), speed: .fast, observesAfterActions: true)
         rt.broker.onWaiting = { [questions] _ in questions.withLock { $0 += 1 } }
         let hand = await rt.engine.urlHand
-        hand.interceptor = { [actions] _ in actions.withLock { $0 += 1 }; return true }
-        await rt.engine.useFixtureFront()
+        hand.interceptor = { [actions, active] call in
+            actions.withLock { $0 += 1 }
+            if case .openApp(let app) = call { active.withLock { $0 = FrontApp(pid: 12, bundleID: app.bundleID, name: app.displayName) } }
+            return true
+        }
+        await rt.engine.setFrontAppResolver { [active] in active.withLock { $0 } }
         vc = VoiceSessionController(runtime: rt, vad: SileroVADDetector(score: score), bargeInput: interruption.start) { [decodes, text] pcm in
             decodes.withLock { $0.append(pcm.count) }
             return AstraPCM.hearing(text.withLock { $0 }, count: pcm.count)
@@ -131,6 +136,7 @@ struct AstraAudioTests {
         let rig = await SpeechRig()
         for hz in [96.0, 145, 235, 310] {
             for gain: Float in [0.00042, 0.002, 0.06] {
+                rig.active.withLock { $0 = nil }
                 let short = AstraPCM.voice(2_560, gain: gain, hz: hz)
                 let pcm = AstraPCM.noise(830, gain: gain / 10) + short + AstraPCM.silence(2_560) + short + AstraPCM.silence(14_336)
                 let result = try await rig.vc.replayAudioStream(samples16k: pcm)

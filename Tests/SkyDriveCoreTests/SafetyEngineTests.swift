@@ -98,12 +98,13 @@ struct ConsentEngineTests {
         let confirm = ScriptedConfirmation(answer: true)
         let engine = ExecutionEngine(axHand: AccessibilityHand(snapshotEngine: mock), traceRecorder: TraceRecorder(logFileURL: nil),
                                      registry: OpRegistry(handlers: [handler]), confirmation: confirm)
-        await engine.setFrontAppResolver { FrontApp(pid: 7, bundleID: "test.front", name: "Окно") }
+        await engine.useFixtureFront()
         let out = await engine.execute(plan: plan([
             PlanStep(id: "m", action: .op(OpCall("msg.send", ["to": "Маша", "text": "x"])), description: "Отправить сообщение"),
             PlanStep(id: "c", action: .clickElementByName("Отправить", preferredRole: nil), dependsOn: ["m"], description: "Нажать"),
         ]))
-        #expect(out.trace.status == .succeeded)
+        // The button only gained focus. Even with consent, there is no proof of a second send.
+        #expect(out.trace.status == .failed && out.reply == nil)
         #expect(confirm.asked.count == 1 && confirm.asked.first?.items.count == 2)
         #expect(mock.clickedRefs == [1] && handler.count == 1)
     }

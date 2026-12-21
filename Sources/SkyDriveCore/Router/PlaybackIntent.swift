@@ -95,7 +95,9 @@ extension PlaybackGoal {
     func plan(for text: String) -> ExecutionPlan {
         var steps: [PlanStep] = []
         if let app { steps.append(PlanStep(id: "browser", action: .openApp(app), description: "Открываю \(app.displayName)")) }
-        steps.append(PlanStep(id: "search", action: .openURL(url, inApp: app), dependsOn: steps.map(\.id), description: "Ищу видео"))
+        var search = PlanStep(id: "search", action: .openURL(url, inApp: app), dependsOn: steps.map(\.id), description: "Ищу видео")
+        search.searchGoal = self
+        steps.append(search)
         var read = PlanStep(id: "results", action: .op(OpCall("ax.observe")), dependsOn: ["search"], description: "Проверяю выдачу")
         read.searchGoal = self
         var pick = PlanStep(id: "play", action: .op(OpCall("ax.play_result")), dependsOn: ["results"], description: "Включаю ролик №\(ordinal)")

@@ -28,6 +28,7 @@ struct VisibleActionsTests {
         hand.interceptor = { _ in true }
         let engine = ExecutionEngine(urlHand: hand, traceRecorder: TraceRecorder(logFileURL: nil), catalog: AppCatalog(entries: [app()]),
                                      tables: .empty, registry: OpRegistry(handlers: []))
+        await engine.trackFixtureActivations()
         let calls = PresenterCount()
         await engine.setPresenter { _, _, _ in calls.hit() }
         let plan = ExecutionPlan(inputText: "открой Visible", routeName: "app.open", confidence: 1,

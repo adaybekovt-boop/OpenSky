@@ -532,6 +532,8 @@ public final class ModelAgent: Sendable {
         var lastSeen: WindowSnapshot? = observing && snapshot != nil ? await engine.latestWindow() : nil
         var binding = lastSeen == nil ? nil : await engine.currentObservation()
         var pendingEvidence = false
+        var awaitingClick: ElementEffect?
+        var correctedLink = false
         var protectedReason: String?
         var unresolvedChoice = false
         var stalls = 0
@@ -647,6 +649,20 @@ public final class ModelAgent: Sendable {
                             break turns
                         }
                         if mapped.error == nil, !dryRun {
+                            if pendingEvidence && PostActionObserver.changesScreen(call) {
+                                // Only a different, reversible link on the same unchanged page
+                                // can repair a dead link. An unrelated successful tool proves nothing.
+                                guard !correctedLink, let previous = awaitingClick, previous.mayCorrectLink,
+                                      previous.window == binding, mapped.steps.count == 1,
+                                      let ref = mapped.steps.first?.action.elementReference, ref != previous.control.ref,
+                                      let new = lastSeen?.elements.first(where: { $0.ref == ref }),
+                                      new.axRole == "AXLink", RiskTable.clickRequest(label: new.title) == nil else {
+                                    failure = EngineError.refused("Не удалось подтвердить предыдущее действие.")
+                                    break turns
+                                }
+                                correctedLink = true
+                                awaitingClick = nil
+                            }
                             let refers = mapped.steps.contains { $0.action.elementReference != nil }
                             if refers && (mutated || binding == nil) {
                                 failure = EngineError.refused(ObservedWindow.changed)
@@ -672,6 +688,7 @@ public final class ModelAgent: Sendable {
                             for var st in mapped.steps {
                                 if st.action.isElementAction && !mutated { st.observation = binding }
                                 st.observesAfterTurn = observing && PostActionObserver.changesScreen(call)
+                                if case .openURL = st.action, searching { st.searchGoal = goal }
                                 try Task.checkCancellation()
                                 emittedIDs.append(st.id)
                                 turnIDs.append(st.id)
@@ -725,8 +742,18 @@ public final class ModelAgent: Sendable {
                     case .done(let r)?:
                         if Self.denied(st, r) { failure = CancellationError(); break turns }
                         if st.playbackTarget != nil, r.detail == "player_verified" { played = true }
-                        if ExecutionEngine.leftChoiceOpen(r) { unresolvedChoice = true }
-                        else if st.action.isElementAction { unresolvedChoice = false }
+                        if ExecutionEngine.leftChoiceOpen(r) {
+                            unresolvedChoice = true
+                            continue     // listing choices has no effect to verify
+                        }
+                        if st.action.isElementAction { unresolvedChoice = false }
+                        if let click = r.pendingElement {
+                            guard awaitingClick == nil else {
+                                failure = EngineError.refused("Не удалось разделить результаты нажатий.")
+                                break turns
+                            }
+                            awaitingClick = click
+                        }
                         if PostActionObserver.changesScreen(item.call),
                            !Self.nativeEvidence(st, r) { verifiedNatively = false }
                     case .skipped? where unresolvedChoice: continue
@@ -756,7 +783,7 @@ public final class ModelAgent: Sendable {
             let replied = tracked.contains { $0.call.name == "reply" && $0.mapped.error == nil }
             var observeID: String?
             if acted && !dryRun {
-                pendingEvidence = !verifiedNatively
+                pendingEvidence = pendingEvidence || !verifiedNatively
                 binding = nil
             }
             if observing, acted, !unresolvedChoice, (!replied || pendingEvidence), !Task.isCancelled {
@@ -852,9 +879,9 @@ public final class ModelAgent: Sendable {
                         let unchanged = PostActionObserver.unchanged(lastSeen, snap)
                         stalls = unchanged ? stalls + 1 : 0
                         binding = await engine.currentObservation()
-                        if pendingEvidence, !unchanged, !snap.elements.isEmpty,
-                           let prior = lastSeen, prior.bundleID == snap.bundleID {
+                        if pendingEvidence, let click = awaitingClick, await engine.confirmedEffect(click, in: snap) {
                             pendingEvidence = false
+                            awaitingClick = nil
                             session.mark(.visibleResult, detail: "ax_observed_change")
                         }
                         var body = PostActionObserver.describe(snap, previous: lastSeen)
@@ -910,7 +937,7 @@ public final class ModelAgent: Sendable {
 
     private static func nativeEvidence(_ step: PlanStep, _ result: HandActionResult) -> Bool {
         if step.action.isElementAction { return result.visualEvidence != nil }
-        if case .openURL = step.action { return false }
+        if case .openURL = step.action { return result.detail == "url_verified" }
         return result.visibleConfirmed
     }
 

@@ -5,6 +5,7 @@ import Foundation
 struct BrowserObservation: Sendable {
     var document: String?
     var videos: [Int: String] = [:]
+    var links: [Int: String] = [:]
     var promoted: Set<Int> = []
     var playerAd = false
 }
@@ -53,5 +54,61 @@ struct PlaybackResults: Sendable {
     func pick(_ ordinal: Int) -> PlaybackTarget? {
         guard observedAt.duration(to: .now) < .seconds(30), ordinal > 0, ordinal <= items.count else { return nil }
         return items[ordinal - 1]
+    }
+}
+
+/// A fresh read of the active document. This deliberately asks for no page text
+/// and does not replace a model's numbered snapshot.
+protocol ActiveDocumentProviding: WindowSnapshotEngine {
+    func activeDocument(pid: pid_t) -> String?
+}
+
+struct ElementEffect: Sendable {
+    let control: SnapshotElement
+    let window: ObservedWindow
+    let title: String
+    private let videoID: String?
+    private let destination: String?
+
+    init(control: SnapshotElement, window: ObservedWindow, title: String, page: BrowserObservation?) {
+        self.control = control
+        self.window = window
+        self.title = title
+        videoID = page?.videos[control.ref]
+        destination = page?.links[control.ref]
+    }
+
+    var mayCorrectLink: Bool {
+        control.axRole == "AXLink" && RiskTable.clickRequest(label: control.title) == nil
+    }
+
+    func confirmed(in snapshot: WindowSnapshot, current: ObservedWindow?, page now: BrowserObservation?, focus: Bool = false) -> Bool {
+        guard let current, current.pid == window.pid, snapshot.bundleID == window.bundle,
+              current.identity?.window == window.identity?.window else { return false }
+        let same = snapshot.elements.first { $0.ref == control.ref && $0.axRole == control.axRole && $0.title == control.title }
+        if focus { return same?.states.contains("фокус") == true }
+        guard RiskTable.clickRequest(label: control.title, axRole: control.axRole) == nil else { return false }
+        if let id = videoID {
+            return now?.document.flatMap(PlaybackGoal.videoID) == id && now?.playerAd == false
+        }
+        if let address = destination {
+            return now?.document.map { TabDestination.matches($0, requested: address) } == true
+        }
+        if let same {
+            let before = Set(control.states).subtracting(["фокус"])
+            let after = Set(same.states).subtracting(["фокус"])
+            if before != after && !after.isDisjoint(with: ["вкл", "выкл", "выбрана", "отмечено"]) { return true }
+            if ["AXTextArea", "AXTextField", "AXSearchField"].contains(control.axRole) {
+                return same.states.contains("фокус")
+            }
+        }
+        // Focus, an unrelated notification or a different counter do not verify navigation.
+        if !control.title.isEmpty, snapshot.windowTitle != title,
+           snapshot.windowTitle.localizedCaseInsensitiveContains(control.title) { return true }
+        if same == nil, !snapshot.truncated, !snapshot.elements.contains(where: { $0.title == control.title }) {
+            return snapshot.windowTitle != title
+                || RiskTable.clearingWords.contains { RiskTable.clearsOnly($0, RiskTable.words(control.title)) }
+        }
+        return false
     }
 }
