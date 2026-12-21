@@ -74,6 +74,7 @@ public struct HandActionResult: Sendable {
     public var keepNote = false
     // Local references are not serialized into prompts, logs or cached plans.
     var pendingElement: ElementEffect?
+    var readObservation: ObservedWindow?
     var timerID: Int?
     var recentFiles: [URL] = []
     var weatherCity: String?

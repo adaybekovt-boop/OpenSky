@@ -47,6 +47,14 @@ struct ObservedWindow: Sendable, Equatable {
     static let changed = "Окно или элемент изменились. Обнови выбор."
 }
 
+/// The local identity is paired with the text at read time. Only the text
+/// goes to the provider. A later ref table cannot lend its identity to it.
+struct ModelWindow: Sendable {
+    let text: String
+    let observation: ObservedWindow?
+    var adopted = false
+}
+
 extension StepAction {
     var elementReference: Int? {
         switch self {

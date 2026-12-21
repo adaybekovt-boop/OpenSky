@@ -73,6 +73,117 @@ func astraRuntime(_ w: AstraWindow, _ provider: any ModelProvider, events: Astra
         #expect(out.reply != "Готово")
     }
 
+    @Test func neverBindOldWindowTextToTheCurrentRefTable() async throws {
+        let w = AstraWindow()
+        let old = try w.captureActiveWindow(maxElements: 120)
+        w.state.withLock {
+            $0.window = UUID()
+            $0.rows = [astraElement(34, "AXButton", "Новый объект")]
+        }
+        _ = try w.captureActiveWindow(maxElements: 120)
+        let stub = StubProvider(turns: [.init(events: [astraTool("press", "click", #"{"ref":"@34"}"#),
+                                                       astraTool("r", "reply", #"{"text":"Готово"}"#), astraDone])])
+        let rt = await astraRuntime(w, stub)
+        let model = try #require(rt.modelAgent)
+        let out = await model.run(text: "Перейди дальше", snapshot: old.formattedText)
+        #expect(w.state.withLock { $0.clicks.isEmpty })
+        #expect(out.trace.status == .failed && out.reply == nil && stub.requests.count == 1)
+    }
+
+    @Test func identicalWindowTextDoesNotRenewTheObservation() async throws {
+        let w = AstraWindow()
+        let stub = StubProvider(turns: [.init(events: [astraTool("press", "click", #"{"ref":"@34"}"#),
+                                                       astraTool("r", "reply", #"{"text":"Готово"}"#), astraDone])])
+        let rt = await astraRuntime(w, stub)
+        let model = try #require(rt.modelAgent)
+        let command = "Нажми на кнопку"
+        let before = try #require(await rt.engine.modelWindow(for: command))
+        w.state.withLock { $0.window = UUID() }
+        let after = try w.captureActiveWindow(maxElements: 300)
+        #expect(before.text == after.formattedText)
+        let result = await model.run(text: command, window: before)
+        #expect(w.state.withLock { $0.clicks.isEmpty } && result.trace.status == .failed && result.reply == nil)
+    }
+
+    @Test func focusStolenWhileTheProviderIsThinking() async throws {
+        for tool in [astraTool("t", "type_text", #"{"text":"черновик"}"#),
+                     astraTool("p", "paste_text", #"{"text":"черновик"}"#),
+                     astraTool("k", "press_keys", #"{"combo":"cmd+a"}"#),
+                     astraTool("c", "click_element", #"{"query":"Дальше"}"#)] {
+            let w = AstraWindow()
+            let old = try w.captureActiveWindow(maxElements: 120)
+            let stub = StubProvider(turns: [.init(events: [tool, astraTool("r", "reply", #"{"text":"Готово"}"#),
+                                                           astraDone], delaysMs: [85, 0, 0])])
+            let writes = CountingHandler(ops: ["keys.type", "text.paste", "keys.press"])
+            let rt = await astraRuntime(w, stub, registry: OpRegistry(handlers: [writes]))
+            let model = try #require(rt.modelAgent)
+            let task = Task { await model.run(text: "Выполни действие здесь", snapshot: old.formattedText) }
+            try #require(await astraEventually { !stub.requests.isEmpty })
+            // Same app, title, roles, labels and numbers. Only the actual
+            // window changed. There has been no new scan by the agent.
+            w.state.withLock { $0.window = UUID() }
+            let out = await task.value
+            #expect(writes.count == 0 && w.state.withLock { $0.clicks.isEmpty })
+            #expect(out.trace.status == .failed && out.reply == nil && stub.requests.count == 1)
+        }
+    }
+
+    @Test func expandedShortcutInvalidatesTheRestOfARefBatch() async throws {
+        let w = AstraWindow()
+        let old = try w.captureActiveWindow(maxElements: 120)
+        let stub = StubProvider(turns: [.init(events: [
+            astraTool("first", "run_command", #"{"id":"keys.press","args":{"combo":"cmd+t"}}"#),
+            astraTool("second", "click", #"{"ref":"@34"}"#), astraDone])])
+        let keys = CountingHandler(ops: ["keys.press"])
+        let rt = await astraRuntime(w, stub, registry: OpRegistry(handlers: [keys]))
+        let agent = try #require(rt.modelAgent)
+        let out = await agent.run(text: "Открой вкладку и перейди дальше", snapshot: old.formattedText)
+        #expect(out.trace.status == .failed && out.reply == nil)
+        #expect(w.state.withLock { $0.clicks.isEmpty })
+    }
+
+    @Test func anExpandedShortcutCanBeFollowedByAFreshRead() async throws {
+        let w = AstraWindow()
+        w.state.withLock { s in
+            s.onClick = { live, ref in
+                live.rows = [astraElement(ref, "AXButton", "Дальше", ["выбрана"])]
+                live.revision = UUID()
+            }
+        }
+        let old = try w.captureActiveWindow(maxElements: 120)
+        let stub = StubProvider(turns: [
+            .init(events: [astraTool("first", "run_command", #"{"id":"keys.press","args":{"combo":"cmd+t"}}"#), astraDone]),
+            .init(events: [astraTool("second", "click", #"{"ref":"@34"}"#), astraDone]),
+            .init(events: [astraTool("r", "reply", #"{"text":"Выбран раздел"}"#), astraDone])
+        ])
+        let keys = CountingHandler(ops: ["keys.press"])
+        let rt = await astraRuntime(w, stub, registry: OpRegistry(handlers: [keys]))
+        let agent = try #require(rt.modelAgent)
+        let out = await agent.run(text: "Открой вкладку и перейди дальше", snapshot: old.formattedText)
+        #expect(out.trace.status == .succeeded && out.reply == "Выбран раздел")
+        #expect(keys.performed.map { $0["combo"] } == ["cmd+t"] && stub.requests.count == 3)
+        #expect(w.state.withLock { $0.clicks } == [34])
+    }
+
+    @Test func aBatchCannotCarryANamedClickThroughNavigation() async throws {
+        let w = AstraWindow()
+        w.state.withLock { s in
+            s.rows.append(astraElement(32, "AXLink", "Раздел"))
+            s.onClick = { live, ref in
+                if ref == 32 { live.window = UUID(); live.revision = UUID() }
+            }
+        }
+        let old = try w.captureActiveWindow(maxElements: 120)
+        let stub = StubProvider(turns: [.init(events: [astraTool("first", "click", #"{"ref":"@32"}"#),
+            astraTool("second", "click_element", #"{"query":"Дальше"}"#),
+            astraTool("r", "reply", #"{"text":"Готово"}"#), astraDone])])
+        let rt = await astraRuntime(w, stub)
+        let model = try #require(rt.modelAgent)
+        let out = await model.run(text: "Выбери раздел и нажми дальше", snapshot: old.formattedText)
+        #expect(out.trace.status == .failed && out.reply == nil)
+        #expect(w.state.withLock { !$0.clicks.contains(34) })
+    }
+
     @Test func cancellationAndEmptyStreamsNeverSucceed() async {
         for cancel in [false, true] {
             let w = AstraWindow()

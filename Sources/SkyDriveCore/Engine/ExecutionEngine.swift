@@ -961,8 +961,11 @@ public actor ExecutionEngine {
         do {
             let dispatched = try await perform(step, session: session, input: input)
             try checkStop()
-            let result = try await verify(step, dispatched)
+            var result = try await verify(step, dispatched)
             try checkStop()
+            if let snap = result.snapshot, snap == latestWindow() {
+                result.readObservation = currentObservation()
+            }
             runTaint.observe(step.action)
             if let u = result.undo, !runIsUndo, !runOptions.dryRun { runUndo.append(u) }
             // More steps follow a page that is still loading: the next one would act on a blank tab.
@@ -1074,6 +1077,15 @@ public actor ExecutionEngine {
     private func perform(_ step: PlanStep, session: TraceSession, input: InputTarget? = nil) async throws -> HandActionResult {
         var ctx = makeContext(session: session, step: step)
         ctx.inputTarget = input
+        if let seen = step.observation, !step.action.isElementAction, Self.aimsAtFront(step.action) {
+            // Focus may already have changed before this step started, while
+            // the provider was thinking. Validate against what it actually saw.
+            guard canObserveWindow(), currentObservation() == seen,
+                  shieldRefusal(for: .captureWindowSnapshot(maxElements: 1)) == nil,
+                  try axHand.captureActiveWindow(maxElements: seen.limit).snapshot != nil,
+                  currentObservation() == seen else { throw EngineError.refused(ObservedWindow.changed) }
+            try checkStop()
+        }
         try input?.validate()
         let markFirst = ctx.onFirstAction
 
@@ -1681,6 +1693,22 @@ public actor ExecutionEngine {
     /// The longest model answer that is pinned as a sticker; a longer one is shown as a note.
     static let pinnedReplyMax = 110
 
+    /// Pair the prompt and its scope before cleanup, model startup or any
+    /// other suspension can replace the reference table.
+    func modelWindow(for text: String, adopting early: SpeculativeRecord? = nil) -> ModelWindow? {
+        guard !Task.isCancelled, canObserveWindow(),
+              shieldRefusal(for: .captureWindowSnapshot(maxElements: 1)) == nil else { return nil }
+        let prepared = early.flatMap { adoptSpeculativeRead($0) }
+        let snapshot: WindowSnapshot?
+        if let prepared { snapshot = prepared }
+        else {
+            guard ModelPrompt.isAboutScreen(text) else { return nil }
+            snapshot = try? axHand.captureActiveWindow(maxElements: 300).snapshot
+        }
+        guard let snapshot, snapshot == latestWindow(), let observed = currentObservation() else { return nil }
+        return ModelWindow(text: snapshot.formattedText, observation: observed, adopted: prepared != nil)
+    }
+
     /// The live window snapshot (the one @N refs point into), if any.
     public func latestWindow() -> WindowSnapshot? { axHand.snapshotEngine.latestSnapshot() }
 
@@ -1718,7 +1746,7 @@ public actor ExecutionEngine {
         case .clickElementRef, .clickElementByName: return true
         case .op(let c):
             if c.name == "menu.click" || c.name == "win.action" || c.name == "win.close_all" { return (c.args["app"] ?? "front") == "front" }
-            return ["keys.press", "keys.type", "keys.click_at", "text.paste", "ax.click_ref", "ax.click_name", "ax.click_find",
+            return ["keys.press", "keys.type", "keys.scroll", "keys.click_at", "text.paste", "ax.click_ref", "ax.click_name", "ax.click_find",
                     "sel.replace", "sel.append"].contains(c.name)
         default: return false
         }

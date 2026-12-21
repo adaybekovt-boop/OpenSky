@@ -399,7 +399,8 @@ public final class SkyDriveRuntime: Sendable {
             else { return outcome }
             let retry = TraceSession(inputText: command)
             retry.mark(.planSelected, detail: "model after missing control")
-            return await agent.run(text: command, snapshot: agent.screenSnapshotIfRelevant(for: command, axHand: axHand),
+            let window = await engine.modelWindow(for: command)
+            return await agent.run(text: command, window: window,
                                    alreadyDone: "Элемент не найден. Ничего не нажато.", session: retry, events: eventSink)
         }
         let selection = PlaybackIntent.selection(command)
@@ -436,15 +437,10 @@ public final class SkyDriveRuntime: Sendable {
         let valid = spec.records.filter { r in
             r.ok && (finalKeys.contains(r.kind.key) || (r.kind.isReadOnly && r.revision == spec.finalRevision))
         }
-        let snapshot: String?
-        if let early = SpeculationReport.latestRead(in: valid), let s = await engine.adoptSpeculativeRead(early) {
-            // Read while the user was still speaking and still the same window: it becomes the live snapshot the
-            // model's @refs point into, and the window is not read a second time.
+        let early = SpeculationReport.latestRead(in: valid)
+        let window = await engine.modelWindow(for: command, adopting: early)
+        if window?.adopted == true, let early {
             session.mark(.speculativeReused, detail: "ax.window rev=\(early.revision) for the model")
-            snapshot = s.formattedText
-        } else {
-            let allow = await engine.canObserveWindow()
-            snapshot = allow ? agent.screenSnapshotIfRelevant(for: command, axHand: axHand) : nil
         }
         // An early launch the final phrase no longer asks for (a corrected target) is taken back before the model starts.
         await undoLaunches(spec, keeping: { finalKeys.contains(SpeculativeKind.openApp($0).key) }, session: session)
@@ -452,7 +448,7 @@ public final class SkyDriveRuntime: Sendable {
         let note = spec.records.isEmpty ? nil : spec.modelNote(valid: valid, frontApp: live ? NSWorkspace.shared.frontmostApplication?.localizedName : nil)
         // Tab titles read early go to the model as data: third-party text, so the firewall is on from the start.
         let readTabs = valid.contains { if case .listTabs = $0.kind { return true } else { return false } }
-        let outcome = await agent.run(text: command, snapshot: snapshot, alreadyDone: note, untrusted: readTabs ? ["страницу браузера"] : [],
+        let outcome = await agent.run(text: command, window: window, alreadyDone: note, untrusted: readTabs ? ["страницу браузера"] : [],
                                       session: session, events: eventSink)
         if selection == nil, !judgement, let memory, !(await engine.runOptions.dryRun) { await memory.remember(command, plan: outcome.plan, outcome: outcome) }
         return outcome
