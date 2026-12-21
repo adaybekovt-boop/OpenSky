@@ -61,15 +61,20 @@ public struct SafariBackend: ChromiumBackend {
     }
 
     public func openTab(bundleID: String, url: String?, windowID: String?) async throws {
+        guard windowID == nil || windowID.flatMap(Int.init) != nil else { throw HandError.actionFailed("Окно не найдено") }
         let props = url.map { " with properties {URL:\(quoteAS($0))}" } ?? ""
         let target = windowID.flatMap { Int($0) }.map { "window id \($0)" } ?? "front window"
         _ = try await script.runSource("""
         tell application id "\(bundleID)"
           if (count of windows) = 0 then
+            \(windowID == nil ? "" : "error number -1728")
             make new document\(props)
           else
-            tell \(target) to set current tab to (make new tab\(props))
+            set w to \(target)
+            tell w to set current tab to (make new tab at end of tabs\(props))
+            set index of w to 1
           end if
+          activate
         end tell
         """)
     }

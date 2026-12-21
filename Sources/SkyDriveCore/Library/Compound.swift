@@ -77,11 +77,20 @@ extension CommandLibrary {
     func searchOnOpenedSite(_ parts: [LibraryMatch], catalog: AppCatalog) -> [LibraryMatch] {
         var out: [LibraryMatch] = []
         for part in parts {
-            if part.command.id == "web.search_any", let prev = out.last, prev.command.id == "web.open_site",
+            if part.command.id == "web.search_any", let prev = out.last, ["web.open_site", "br.tab.new_site"].contains(prev.command.id),
                let site = prev.bindings["site"]?.raw, let query = part.bindings["query"]?.raw,
                let onSite = match("найди на \(site) \(query)", catalog: catalog),
                onSite.command.id == "web.search_site", onSite.score >= Self.partScore {
-                out[out.count - 1] = onSite
+                if prev.command.id == "br.tab.new_site",
+                   case .openURL(let url, _) = plan(for: onSite, inputText: "", catalog: catalog).steps.first?.action {
+                    var bindings = prev.bindings
+                    bindings["site"]?.extras["home"] = url.absoluteString
+                    out[out.count - 1] = LibraryMatch(command: prev.command, bindings: bindings,
+                        score: min(prev.score, onSite.score), literalCount: prev.literalCount,
+                        pattern: prev.pattern, runnerUps: prev.runnerUps)
+                } else {
+                    out[out.count - 1] = onSite
+                }
                 continue
             }
             out.append(part)

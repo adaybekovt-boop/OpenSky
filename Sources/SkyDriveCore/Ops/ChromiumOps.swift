@@ -28,8 +28,9 @@ struct ChromiumOps: OperationHandler {
     func resolveBrowser(_ op: OpCall, _ ctx: ExecContext) throws -> AppEntry {
         let arg = op.args["browser"] ?? "auto"
         if arg != "auto", !arg.isEmpty {
-            if let a = ctx.catalog.app(bundleID: arg) { return a }
-            if let m = ctx.catalog.bestMatch(for: arg, threshold: 0.8) { return m.app }
+            guard let a = ctx.catalog.app(bundleID: arg) ?? ctx.catalog.bestMatch(for: arg, threshold: 0.94)?.app,
+                  Self.scriptable(a) || ctx.options.chromiumBackend != nil else { throw HandError.appNotFound(arg) }
+            return a
         }
         if let pref = ctx.options.browserScope.browser, let a = ctx.catalog.app(bundleID: pref) { return a }
         if let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, let a = ctx.catalog.app(bundleID: front), Self.scriptable(a) { return a }
@@ -154,6 +155,57 @@ struct ChromiumOps: OperationHandler {
         return UndoRecord(title: title, inverse: [OpCall("br.tabs.reopen", ["browser": app.bundleID, "urls": urls.joined(separator: "\n")])])
     }
 
+    /// Opening a tab is not idempotent. Repeat only the read. An unacknowledged write
+    /// must never be replayed as a new URL action.
+    private func openVerifiedTab(_ url: String?, in app: AppEntry, via be: any ChromiumBackend,
+                                 context ctx: ExecContext) async throws -> HandActionResult {
+        if let url, !TabDestination.allowed(url) {
+            throw HandError.actionFailed("Нужен обычный адрес сайта без учётных данных.")
+        }
+        let id = app.bundleID
+        let cold = ctx.options.chromiumBackend == nil &&
+            !NSRunningApplication.runningApplications(withBundleIdentifier: id).contains { !$0.isTerminated }
+        let before = cold ? [] : try await be.listTabs(bundleID: id)
+        let scoped = visibleTabs(before, ctx, frontOnly: true)
+        let window = scoped.first?.windowID
+        if ctx.options.browserScope.windowIDs != nil, window == nil {
+            throw HandError.actionFailed("Выбранное окно браузера больше недоступно.")
+        }
+        try Task.checkCancellation()
+        if cold {
+            // Launch once, with the target. Launching first, then making a tab creates a blank.
+            if let url, let target = URL(string: url) {
+                _ = try await ctx.hands.url.openURL(target, inApp: app, onFirstAction: ctx.onFirstAction)
+            } else {
+                _ = try await ctx.hands.url.openApp(app, activates: true, onFirstAction: ctx.onFirstAction)
+            }
+        } else {
+            ctx.markFirst()
+            try await be.openTab(bundleID: id, url: url, windowID: window)
+        }
+        for delay in [0, 40, 100, 200, 360] {
+            try Task.checkCancellation()
+            if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+            let after = try await be.listTabs(bundleID: id)
+            try Task.checkCancellation()
+            let front = visibleTabs(after, ctx, frontOnly: true)
+            guard front.count <= scoped.count + 1, window == nil || front.allSatisfy({ $0.windowID == window }) else { break }
+            guard front.count == scoped.count + 1, let active = front.first(where: \.active),
+                  front.filter(\.active).count == 1, TabDestination.matches(active.url, requested: url) else { continue }
+            let others = front.filter { $0.tabID != active.tabID }
+            // Safari's IDs are indices. Its existing URLs must survive in the same order.
+            if SafariBackend.handles(id) {
+                guard others.map(\.url) == scoped.map(\.url) else { break }
+            } else {
+                guard !scoped.contains(where: { $0.tabID == active.tabID }),
+                      Set(others.map(\.tabID)) == Set(scoped.map(\.tabID)) else { break }
+            }
+            if ctx.options.chromiumBackend == nil, NSWorkspace.shared.frontmostApplication?.bundleIdentifier != id { continue }
+            return HandActionResult(tier: .appScript, summary: "Новая вкладка в \(app.displayName)", visualEvidence: .targetActive)
+        }
+        throw HandError.actionFailed("Не удалось подтвердить новую вкладку. Проверь окно браузера.")
+    }
+
     // MARK: perform
 
     func perform(_ op: OpCall, context ctx: ExecContext) async throws -> HandActionResult {
@@ -174,15 +226,7 @@ struct ChromiumOps: OperationHandler {
 
         case "br.tab.new":
             let url = op.args["url"].flatMap { $0.isEmpty ? nil : $0 }
-            if ctx.options.chromiumBackend == nil,
-               !NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).contains(where: { !$0.isTerminated }) {
-                _ = try await ctx.hands.url.openApp(app, activates: true, onFirstAction: ctx.onFirstAction)
-            }
-            let all = ctx.options.browserScope.windowIDs != nil ? try await be.listTabs(bundleID: app.bundleID) : []
-            let win = visibleTabs(all, ctx, frontOnly: true).first?.windowID
-            ctx.markFirst()
-            try await be.openTab(bundleID: app.bundleID, url: url, windowID: win)
-            return HandActionResult(tier: .appScript, summary: "Новая вкладка: \(app.displayName)")
+            return try await openVerifiedTab(url, in: app, via: be, context: ctx)
 
         case "br.tab.close":
             try requireRunning(app, ctx)
@@ -312,9 +356,7 @@ struct ChromiumOps: OperationHandler {
 
         case "br.tab.restore":
             if let last = ClosedTabStack.shared.pop() {
-                ctx.markFirst()
-                try await be.openTab(bundleID: app.bundleID, url: last.url, windowID: nil)
-                return HandActionResult(tier: .appScript, summary: "Возвращена вкладка: \(last.title.prefix(40))")
+                return try await openVerifiedTab(last.url, in: app, via: be, context: ctx)
             }
             // Nothing closed by SkyDrive: ask the browser itself (⇧⌘T) — needs event-posting permission.
             return try await KeyOps().perform(OpCall("keys.press", ["combo": "cmd+shift+t", "app": app.bundleID]), context: ctx)

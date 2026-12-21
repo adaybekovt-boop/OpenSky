@@ -148,6 +148,10 @@ public struct CommandRouter: Sendable {
             return safetyPlan
         }
 
+        // A result ordinal depends on what the search actually returned. A split library
+        // command would borrow the search verb and submit «включи второй» as another query.
+        if PlaybackIntent.selection(trimmed) != nil { return nil }
+
         // 0b. The command library (data): known commands become a plan without any model call.
         if let lib = library {
             let whole = lib.match(trimmed, catalog: catalog)

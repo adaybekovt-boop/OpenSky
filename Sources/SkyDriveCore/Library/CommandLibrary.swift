@@ -334,6 +334,7 @@ public final class CommandLibrary: Sendable {
         guard !tokens.isEmpty else { return nil }
         let resolver = SlotResolver(catalog: catalog, tables: tables, indexes: indexes)
 
+        if let tab = namedTab(u, resolver: resolver) { return tab }
         var best = tryPatterns(candidateSet(tokens, typos: false), u: u, resolver: resolver)
         if best == nil {
             // Slow path: a typo in the first word or in a word the pattern hangs on.
@@ -344,6 +345,35 @@ public final class CommandLibrary: Sendable {
             if best.map({ core.score > $0.score }) ?? true { best = core }
         }
         return best
+    }
+
+    /// A browser is a modifier of the whole tab request. Remove only an explicit, resolved
+    /// modifier, then require a complete match, including the object. Never take a substring.
+    private func namedTab(_ u: Utterance, resolver: SlotResolver) -> LibraryMatch? {
+        let tokens = u.tokens
+        guard tokens.count <= 18, tokens.contains(where: { ["вкладку", "вкладка", "вкладке", "таб", "табе", "tab"].contains($0.norm) }) else { return nil }
+        var words = tokens
+        var browser: SlotBinding?
+        for i in tokens.indices where ["в", "во", "in"].contains(tokens[i].norm) && i + 1 < tokens.count && !u.words[i].quoted {
+            let candidates = resolver.candidates(spec: SlotSpec(type: "browser"), utterance: u, at: i + 1)
+            guard let match = candidates.first(where: { $0.binding.confidence >= 0.86 }) else { continue }
+            guard browser == nil else { return nil }
+            words.removeSubrange(i...(i + match.length))
+            browser = match.binding
+        }
+        // «открой новую вкладку X» has the same structure as «открой новую вкладку с X».
+        if let i = words.firstIndex(where: { ["вкладку", "таб"].contains($0.norm) }), i > 0,
+           ["новую", "новый", "одну"].contains(words[i - 1].norm), i + 1 < words.count,
+           !["с", "со", "на", "для"].contains(words[i + 1].norm) {
+            words.insert(Token(raw: "с"), at: i + 1)
+        } else if browser == nil { return nil }
+        let phrase = Utterance(words.map(\.raw).joined(separator: " "))
+        guard let m = tryPatterns(candidateSet(phrase.tokens, typos: false), u: phrase, resolver: resolver),
+              ["br.tab.new_site", "br.tab.new"].contains(m.command.id), m.score >= Self.confidentScore else { return nil }
+        var bindings = m.bindings
+        bindings["browser"] = browser
+        return LibraryMatch(command: m.command, bindings: bindings, score: min(m.score, browser?.confidence ?? 1),
+                            literalCount: m.literalCount, pattern: m.pattern, runnerUps: m.runnerUps)
     }
 
     // MARK: core extraction (people talk around the command)
@@ -418,6 +448,8 @@ public final class CommandLibrary: Sendable {
             let u = Utterance(sub)
             guard !u.tokens.isEmpty else { return nil }
             guard var m = tryPatterns(candidateSet(u.tokens, typos: false), u: u, resolver: resolver) else { return nil }
+            // Discarding a site or a browser turns an incomplete match into a different action.
+            if ["br.tab.new", "br.tab.new_site"].contains(m.command.id) { return nil }
             // A one-word core only counts for commands whose pattern is that single word (no slots to guess).
             if kept == 1 && !m.bindings.isEmpty { return nil }
             let penalty = min(0.03 * Double(dropped), maxPenalty)
@@ -586,6 +618,7 @@ public final class CommandLibrary: Sendable {
                 counter += 1
                 var args: [String: String] = [:]
                 for (k, v) in def.args ?? [:] { args[k] = Self.expand(v, bindings: match.bindings, item: item) }
+                if def.op == "br.tab.new", let browser = match.bindings["browser"] { args["browser"] = browser.value }
                 let baseID = def.id ?? "s\(counter)"
                 let stepID = items.count > 1 ? "\(baseID)_\(ii)" : baseID
                 var after = def.after ?? []

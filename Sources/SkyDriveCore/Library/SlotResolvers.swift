@@ -202,9 +202,10 @@ public struct SlotResolver: Sendable {
             let phrase = toks[start..<(start + len)].map(\.raw).joined(separator: " ")
             // «в Заметках»: the case ending of the last word is not part of the app's name.
             var found = catalog.bestMatch(for: phrase, threshold: 0.8)
-            if found == nil, let last = toks[start + len - 1] as Token?, last.norm.count >= 5 {
+            if (found?.score ?? 0) < 0.90, let last = toks[start + len - 1] as Token?, last.norm.count >= 5 {
                 let stemmed = (toks[start..<(start + len - 1)].map(\.raw) + [RuMorph.caseStem(last.norm)]).joined(separator: " ")
-                found = catalog.bestMatch(for: stemmed, threshold: 0.86)
+                if let exact = catalog.bestMatch(for: stemmed, threshold: 0.86), exact.score > (found?.score ?? 0),
+                   found == nil || found?.app.bundleID == exact.app.bundleID { found = exact }
             }
             guard let m = found else { continue }
             if spec.kind == "chromium", !m.app.isChromium { continue }

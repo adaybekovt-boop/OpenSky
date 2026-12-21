@@ -85,3 +85,26 @@ public enum TabLinks {
         "Сохранил \(FileNaming.count(count, "ссылку", "ссылки", "ссылок")) из окна \(browser) в Заметки"
     }
 }
+
+/// Navigation evidence must be stricter than the similarity used to find duplicate tabs.
+/// In particular a different search on the same host is a different destination.
+enum TabDestination {
+    static func allowed(_ raw: String) -> Bool {
+        guard OpenTargetSafety.isAllowed(raw), let c = URLComponents(string: raw),
+              ["http", "https"].contains(c.scheme?.lowercased()), c.host?.isEmpty == false,
+              c.user == nil, c.password == nil else { return false }
+        return true
+    }
+
+    static func matches(_ observed: String, requested: String?) -> Bool {
+        guard let requested else {
+            return ["", "about:blank", "about:newtab", "chrome://newtab/", "brave://newtab/",
+                    "chrome://new-tab-page/", "edge://newtab/", "favorites://"].contains(observed.lowercased())
+        }
+        guard allowed(requested), allowed(observed), let a = URLComponents(string: requested),
+              let b = URLComponents(string: observed), a.host?.lowercased() == b.host?.lowercased(),
+              a.port == b.port, a.scheme == b.scheme || (a.scheme == "http" && b.scheme == "https") else { return false }
+        func path(_ c: URLComponents) -> String { c.percentEncodedPath.isEmpty ? "/" : c.percentEncodedPath }
+        return path(a) == path(b) && a.queryItems == b.queryItems && a.fragment == b.fragment
+    }
+}

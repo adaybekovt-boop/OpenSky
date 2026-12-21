@@ -96,16 +96,24 @@ public struct AppleScriptChromiumBackend: ChromiumBackend {
     }
 
     public func openTab(bundleID: String, url: String?, windowID: String?) async throws {
+        guard windowID == nil || windowID.flatMap(Int.init) != nil else { throw HandError.actionFailed("Окно не найдено") }
         let props = url.map { " with properties {URL:\(quoteAS($0))}" } ?? ""
         let target = windowID.map { "window id \($0)" } ?? "front window"
         let src = """
         tell application id "\(bundleID)"
           if (count of windows) = 0 then
+            \(windowID == nil ? "" : "error number -1728")
             make new window
             \(url.map { "set URL of active tab of front window to \(quoteAS($0))" } ?? "")
           else
-            tell \(target) to make new tab\(props)
+            set w to \(target)
+            tell w
+              set t to make new tab at end of tabs\(props)
+              set active tab index to (count of tabs)
+            end tell
+            set index of w to 1
           end if
+          activate
         end tell
         """
         _ = try await script.runSource(src)
