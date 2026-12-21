@@ -277,7 +277,7 @@ struct SystemOps: OperationHandler {
                 p.arguments = args
                 let out = Pipe()
                 p.standardOutput = out
-                p.standardError = Pipe()
+                p.standardError = FileHandle.nullDevice      // never read: a pipe nobody empties would stop a chatty process
                 do {
                     try p.run()
                     let timer = DispatchWorkItem { if p.isRunning { p.terminate() } }

@@ -39,6 +39,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var activateObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Two launches in a row that died within seconds: the settings that can cause it go to the safe state first,
+        // so the app comes up and says so, instead of dying the same way again.
+        let earlyDeaths = CrashGuard.begin()
+        var safeModeNote: [String]?
+        if CrashGuard.needsSafeMode(streak: earlyDeaths) {
+            var s = ModelSettings.load()
+            s.providerEnabled = false
+            s.save()
+            UserDefaults.standard.set(false, forKey: "skydrive.pushToTalk")
+            UserDefaults.standard.set(false, forKey: "skydrive.dryRun")
+            CrashGuard.markHealthy()
+            safeModeNote = ["Прошлые запуски закрылись сразу", "Внешняя модель выключена: включите её в Настройках"]
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + CrashGuard.probation) { CrashGuard.markHealthy() }
         // A Dock icon: the app can always be found, opened and quit like any other.
         NSApp.setActivationPolicy(.regular)
         PermissionCenter.promptsEnabled = true
@@ -103,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             if let kind = PermissionKind.kind(forTitle: title) { PermissionCenter.shared.openSettings(kind) }
         }
 
+        if let safeModeNote { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.overlay.showNote(safeModeNote, seconds: 12) } }
         VoiceInstaller.shared.onInstalled = { [weak self] in self?.overlay.showNote(["Голос готов"], seconds: 3) }
         Task { await viewModel.bootstrap() }
         // The setup screen opens once, on the first launch. After that nothing is forced: a missing permission is asked for
@@ -502,6 +517,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             settingsModel?.stopWatching()
         }
     }
+
+    /// A normal quit is never counted as an early death.
+    func applicationWillTerminate(_ notification: Notification) { CrashGuard.markHealthy() }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         // The Dock icon opens the app's own window: what is set up, what is missing, «Начать».

@@ -201,3 +201,69 @@ struct AppVersionTextTests {
         #expect(AppVersion("1.0")?.description == "1.0.0")
     }
 }
+
+@Suite("Arithmetic")
+struct MathPrecedenceTests {
+    @Test("a minus before a power binds looser, as in school: -2^2 is -4")
+    func unaryMinus() {
+        #expect(MathEval.evaluate("-2^2") == -4)
+        #expect(MathEval.evaluate("(-2)^2") == 4)
+        #expect(MathEval.evaluate("2^-2") == 0.25)
+        #expect(MathEval.evaluate("2^3^2") == 512)               // right to left
+        #expect(MathEval.evaluate("-2*3") == -6)
+        #expect(MathEval.evaluate("5-3") == 2)
+        #expect(MathEval.evaluate("5 - -3") == 8)
+        #expect(MathEval.evaluate("2^10") == 1024)
+    }
+
+    @Test("brackets group: they were dropped as punctuation, so (2+3)*4 came out as 14")
+    func brackets() {
+        #expect(MathEval.evaluate("(2+3)*4") == 20)
+        #expect(MathEval.evaluate("2*(3+4)") == 14)
+        #expect(MathEval.evaluate("(1+2)*(3+4)") == 21)
+        #expect(MathEval.evaluate("( 2 + 3 ) * 4") == 20)
+        #expect(MathEval.evaluate("скобка открывается 2 плюс 3 скобка закрывается умножить на 4") == 20)
+        #expect(MathEval.evaluate("-(2)^2") == -4)
+        #expect(MathEval.evaluate("(2+3") == nil)          // an unclosed bracket is no answer
+        #expect(MathEval.evaluate("2+3)") == nil)
+    }
+}
+
+@Suite("Early deaths at launch")
+struct CrashGuardTests {
+    private func defaults() -> UserDefaults {
+        let name = "skydrive.test.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        d.removePersistentDomain(forName: name)
+        return d
+    }
+
+    @Test("two launches in a row that never reached health switch the safe mode on")
+    func streak() {
+        let d = defaults()
+        #expect(CrashGuard.begin(defaults: d) == 0)                    // the first launch ever
+        #expect(CrashGuard.begin(defaults: d) == 1)                    // the first one never got healthy
+        #expect(!CrashGuard.needsSafeMode(streak: 1))
+        let third = CrashGuard.begin(defaults: d)
+        #expect(third == 2 && CrashGuard.needsSafeMode(streak: third))
+    }
+
+    @Test("a launch that lived, or was quit by the person, clears the count")
+    func healthy() {
+        let d = defaults()
+        CrashGuard.begin(defaults: d)
+        CrashGuard.begin(defaults: d)
+        CrashGuard.markHealthy(defaults: d)
+        #expect(CrashGuard.begin(defaults: d) == 0)
+        CrashGuard.markHealthy(defaults: d)
+        #expect(CrashGuard.begin(defaults: d) == 0)
+    }
+
+    @Test("after the safe mode is applied the next healthy launch starts clean")
+    func recovery() {
+        let d = defaults()
+        for _ in 0..<3 { CrashGuard.begin(defaults: d) }
+        CrashGuard.markHealthy(defaults: d)
+        #expect(CrashGuard.begin(defaults: d) == 0)
+    }
+}

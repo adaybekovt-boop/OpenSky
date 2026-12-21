@@ -87,6 +87,16 @@ public final class UndoCenter: @unchecked Sendable {
         return e
     }
 
+    /// Puts an entry back on top, with its original age: what an undo could not finish stays available.
+    public func restore(_ entry: UndoEntry) {
+        let cb: (@Sendable (UndoEntry?) -> Void)? = lock.withLock {
+            stack.append(entry)
+            if stack.count > capacity { stack.removeFirst(stack.count - capacity) }
+            return _onChange
+        }
+        cb?(entry)
+    }
+
     /// Everything forgotten (a privacy wipe, a new session).
     public func clear() {
         let cb: (@Sendable (UndoEntry?) -> Void)? = lock.withLock {

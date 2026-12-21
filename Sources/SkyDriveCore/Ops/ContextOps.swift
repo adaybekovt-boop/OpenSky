@@ -66,8 +66,10 @@ struct SelectionOps: OperationHandler {
         PasteOps.press(8, .maskCommand)                    // ⌘C
         for _ in 0..<14 where pb.changeCount == before { try await Task.sleep(for: .milliseconds(50)) }
         guard pb.changeCount != before else { throw HandError.actionFailed("Ничего не выделено") }
+        let copiedCount = pb.changeCount
         let text = pb.string(forType: .string) ?? ""
-        PasteOps.restore(saved, to: pb)
+        // The person may have copied something of their own in the meantime: that is not ours to overwrite.
+        if pb.changeCount == copiedCount { PasteOps.restore(saved, to: pb) }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw HandError.actionFailed("Ничего не выделено") }
         return text
     }

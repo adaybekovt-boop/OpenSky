@@ -28,6 +28,9 @@ public enum MathEval {
         if !s.contains(where: { "+-*/^".contains($0) }) { s = regexReplace(s, #"(?<=\S)\s+на\s+(?=\S)"#, " * ") }
         s = regexReplace(s, #"([\+\-\*/\^\(\)%:])"#, " $1 ")
         s = s.replacingOccurrences(of: " : ", with: " / ")
+        // The tokenizer trims brackets off the edges of a word as sentence punctuation, so a lone «(» would vanish and
+        // «(2+3)*4» would be read as «2+3*4». Brackets travel as private marks instead.
+        s = s.replacingOccurrences(of: "(", with: " ⟦ ").replacingOccurrences(of: ")", with: " ⟧ ")
 
         var tokens: [MathToken] = []
         let words = RuMorph.tokenize(s)
@@ -38,8 +41,8 @@ public enum MathEval {
             if let (v, used) = NumberWords.parse(words[i...]) { tokens.append(.num(Double(v))); i += used; continue }
             switch w {
             case "+", "-", "*", "/", "^": tokens.append(.op(Character(w))); i += 1
-            case "(": tokens.append(.lparen); i += 1
-            case ")": tokens.append(.rparen); i += 1
+            case "⟦": tokens.append(.lparen); i += 1
+            case "⟧": tokens.append(.rparen); i += 1
             case "%": tokens.append(.percent); i += 1
             case "sqrt": tokens.append(.sqrt); i += 1
             case "равно", "будет", "сколько", "сколько будет", "посчитай", "вычисли", "результат", "=", "?": i += 1
@@ -106,21 +109,18 @@ private struct MathParser {
     }
 
     mutating func parsePower() -> Double? {
-        guard let base = parseUnary() else { return nil }
+        // A leading minus is looser than ^, as in school arithmetic: -2^2 is -(2^2), and 2^-2 is 2 to the power of -2.
+        if pos < tokens.count, case .op(let o) = tokens[pos], o == "-" {
+            pos += 1
+            return parsePower().map { -$0 }
+        }
+        guard let base = parsePrimary() else { return nil }
         if pos < tokens.count, case .op(let o) = tokens[pos], o == "^" {
             pos += 1
             guard let exp = parsePower() else { return nil }
             return pow(base, exp)
         }
         return base
-    }
-
-    mutating func parseUnary() -> Double? {
-        if pos < tokens.count, case .op(let o) = tokens[pos], o == "-" {
-            pos += 1
-            return parseUnary().map { -$0 }
-        }
-        return parsePrimary()
     }
 
     mutating func parsePrimary() -> Double? {

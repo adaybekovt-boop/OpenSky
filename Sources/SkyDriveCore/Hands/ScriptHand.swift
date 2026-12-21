@@ -149,7 +149,11 @@ public final class ScriptHand: @unchecked Sendable {
                     throw HandError.scriptFailed("Не удалось инициализировать NSAppleScript")
                 }
                 var compileErr: NSDictionary?
-                if fresh.compileAndReturnError(&compileErr) { self.compiledCache[source] = fresh }
+                if fresh.compileAndReturnError(&compileErr) {
+                    // Scripts carry the user's words (names, URLs): the cache is small and forgets everything when it fills.
+                    if self.compiledCache.count >= 64 { self.compiledCache.removeAll(keepingCapacity: true) }
+                    self.compiledCache[source] = fresh
+                }
                 script = fresh
             }
             onFirstAction?()

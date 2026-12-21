@@ -59,7 +59,9 @@ struct FileOps: OperationHandler {
             let hits = try await Self.find(name: name, kind: kind, limit: 5, roots: ctx.options.searchRoots)
             guard let best = hits.first else { throw HandError.actionFailed("Не нашёл «\(name)»") }
             ctx.markFirst()
-            if op.name == "fs.open_named" { ws.open(best.url) } else { ws.activateFileViewerSelecting([best.url]) }
+            if op.name == "fs.open_named" {
+                guard ws.open(best.url) else { throw HandError.actionFailed("Не удалось открыть «\(best.url.lastPathComponent)»: нечем открыть этот файл") }
+            } else { ws.activateFileViewerSelecting([best.url]) }
             return HandActionResult(tier: .urlAndWorkspace, summary: (op.name == "fs.open_named" ? "Открыто: " : "Показано: ") + best.url.lastPathComponent, detail: best.url.path)
 
         case "fs.latest":
@@ -67,7 +69,8 @@ struct FileOps: OperationHandler {
             let action = op.args["action"] ?? "open"
             guard let url = Self.latestFile(in: which) else { throw HandError.actionFailed("Там пока ничего нет") }
             ctx.markFirst()
-            if action == "reveal" { ws.activateFileViewerSelecting([url]) } else { ws.open(url) }
+            if action == "reveal" { ws.activateFileViewerSelecting([url]) }
+            else if !ws.open(url) { throw HandError.actionFailed("Не удалось открыть «\(url.lastPathComponent)»: нечем открыть этот файл") }
             return HandActionResult(tier: .urlAndWorkspace, summary: (action == "reveal" ? "Показано: " : "Открыто: ") + url.lastPathComponent, detail: url.path)
 
         case "fs.new_folder", "fs.new_file":
@@ -112,9 +115,13 @@ struct FileOps: OperationHandler {
                 let fm = FileManager.default
                 guard fm.fileExists(atPath: from) else { missing.append(URL(fileURLWithPath: to).lastPathComponent); continue }
                 guard !fm.fileExists(atPath: to) else { missing.append(URL(fileURLWithPath: to).lastPathComponent + " (на его месте уже другой файл)"); continue }
-                try fm.createDirectory(at: URL(fileURLWithPath: to).deletingLastPathComponent(), withIntermediateDirectories: true)
-                try fm.moveItem(atPath: from, toPath: to)
-                back.append(URL(fileURLWithPath: to).lastPathComponent)
+                do {
+                    try fm.createDirectory(at: URL(fileURLWithPath: to).deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.moveItem(atPath: from, toPath: to)
+                    back.append(URL(fileURLWithPath: to).lastPathComponent)
+                } catch {
+                    missing.append(URL(fileURLWithPath: to).lastPathComponent + " (не удалось переместить)")
+                }
             }
             if back.isEmpty { throw HandError.actionFailed("Не удалось вернуть: \(missing.joined(separator: ", "))") }
             let note = missing.isEmpty ? "" : "; не вернул: \(missing.joined(separator: ", "))"
@@ -180,13 +187,23 @@ struct FileOps: OperationHandler {
             // Each item is moved by itself, so the place it went to in the Trash is known and «отмени» can bring it back.
             ctx.markFirst()
             var moves: [(from: String, to: String)] = []
+            var failed: [String] = []
+            var moved = 0
             for path in before {
                 var result: NSURL?
-                try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &result)
-                if let t = (result as URL?)?.path { moves.append((t, URL(fileURLWithPath: path).path)) }
+                do {
+                    try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &result)
+                    moved += 1
+                    if let t = (result as URL?)?.path { moves.append((t, URL(fileURLWithPath: path).path)) }
+                } catch {
+                    failed.append(URL(fileURLWithPath: path).lastPathComponent)
+                }
             }
-            return HandActionResult(tier: .appScript, summary: "В Корзине: \(before.count)")
-                .withUndo(moves.isEmpty ? nil : Self.restoreRecord(title: "В Корзине: \(before.count)", moves: moves))
+            // Nothing moved: a plain failure. Some moved: the answer says which did not, and what did can still be taken back.
+            if moved == 0 { throw HandError.actionFailed("Не удалось переместить в Корзину: \(failed.joined(separator: ", "))") }
+            let summary = failed.isEmpty ? "В Корзине: \(moved)" : "В Корзине: \(moved) из \(before.count). Не удалось: \(failed.joined(separator: ", "))"
+            return HandActionResult(tier: .appScript, summary: summary, reply: failed.isEmpty ? nil : summary)
+                .withUndo(moves.isEmpty ? nil : Self.restoreRecord(title: "В Корзине: \(moved)", moves: moves))
         case "fs.rename_selected":
             let name = try OpArgs.string(op, "name")
             let old = try? await selection(ctx).first

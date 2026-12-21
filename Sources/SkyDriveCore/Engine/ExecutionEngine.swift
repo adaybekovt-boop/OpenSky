@@ -1158,6 +1158,12 @@ public actor ExecutionEngine {
         let plan = ExecutionPlan(inputText: "отмени", routeName: Self.undoRoute, confidence: 1, steps: steps,
                                  say: "Вернул как было: \(entry.title)", source: .reflex)
         let outcome = await execute(plan: plan)
+        // A refusal, a failure or a stop in the middle: the steps already done stay done, the rest is offered again.
+        if outcome.trace.status != .succeeded {
+            let done = min(outcome.stepResults.count, entry.inverse.count)
+            let rest = Array(entry.inverse.dropFirst(done))
+            if !rest.isEmpty { undo.restore(UndoEntry(id: entry.id, title: entry.title, inverse: rest, createdAt: entry.createdAt)) }
+        }
         events?.emit(.undoAvailable(undo.latest?.title))
         return outcome
     }
