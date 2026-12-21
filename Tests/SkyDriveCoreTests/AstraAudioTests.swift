@@ -215,7 +215,7 @@ struct AstraAudioTests {
 
     @Test func missingOrInvalidCueFilesCannotDisableSpeech() throws {
         let noCues = SpeechEvidence.Cues([AstraPCM.sounds.appendingPathComponent("absent.wav"),
-                                          AstraPCM.sounds.appendingPathComponent("earshot-spec.json")])
+                                          URL(fileURLWithPath: #filePath)])
         #expect(noCues.count == 0)
         var evidence = SpeechEvidence(cues: noCues)
         let noise = evidence.accepts(AstraPCM.noise(4096, gain: 0.05), weak: false)
