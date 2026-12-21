@@ -54,19 +54,20 @@ public enum RiskTable {
         func many(_ forms: [String], _ what: String) -> [([String], String)] {
             forms.map { ($0.split(separator: " ").map(String.init), what) }
         }
-        return many(["отправить", "отправь", "отправьте", "send", "submit"], "Отправить")
-            + many(["опубликовать", "опубликуй", "опубликуйте", "запостить", "запости", "post", "publish", "repost", "tweet"], "Опубликовать")
-            + many(["поделиться", "поделись", "поделитесь", "share"], "Поделиться")
-            + many(["оплатить", "оплати", "оплатите", "pay"], "Оплатить")
-            + many(["купить", "купи", "купите", "buy", "purchase"], "Купить")
-            + many(["оформить", "оформи", "заказать", "закажи", "закажите", "checkout", "check out", "place order", "order now"], "Оформить заказ")
-            + many(["transfer"], "Перевести деньги")
-            + many(["подтвердить", "подтверди", "подтвердите", "confirm"], "Подтвердить")
-            + many(["удалить", "удали", "удалите", "delete", "erase", "стереть", "сотри", "сотрите"], "Удалить")
-            + many(["empty trash", "очистить корзину"], "Очистить корзину")
-            + many(["не сохранять", "не сохраняй", "don't save", "dont save", "discard", "discard changes"], "Не сохранять")
-            + many(["quit", "log out", "logout", "sign out", "выйти из"], "Выйти")
-            + many(["форматировать", "отформатировать", "отформатируй"], "Форматировать")
+        var entries = many(["отправить", "отправь", "отправьте", "send", "submit"], "Отправить")
+        entries += many(["опубликовать", "опубликуй", "опубликуйте", "запостить", "запости", "post", "publish", "repost", "tweet"], "Опубликовать")
+        entries += many(["поделиться", "поделись", "поделитесь", "share"], "Поделиться")
+        entries += many(["оплатить", "оплати", "оплатите", "pay"], "Оплатить")
+        entries += many(["купить", "купи", "купите", "buy", "purchase"], "Купить")
+        entries += many(["оформить", "оформи", "заказать", "закажи", "закажите", "checkout", "check out", "place order", "order now"], "Оформить заказ")
+        entries += many(["transfer"], "Перевести деньги")
+        entries += many(["подтвердить", "подтверди", "подтвердите", "confirm"], "Подтвердить")
+        entries += many(["удалить", "удали", "удалите", "delete", "erase", "стереть", "сотри", "сотрите"], "Удалить")
+        entries += many(["empty trash", "очистить корзину"], "Очистить корзину")
+        entries += many(["не сохранять", "не сохраняй", "don't save", "dont save", "discard", "discard changes"], "Не сохранять")
+        entries += many(["quit", "log out", "logout", "sign out", "выйти из"], "Выйти")
+        entries += many(["форматировать", "отформатировать", "отформатируй"], "Форматировать")
+        return entries
     }()
 
     /// Words that are dangerous only without a harmless object: «Remove» deletes, «Remove filter» only clears a filter.
