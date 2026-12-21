@@ -32,6 +32,21 @@ public final class ProviderSlotModel: ObservableObject {
         loading = false
     }
 
+    /// Replaces the whole choice at once (a swap, a ready-made pair). Nothing is saved here: the caller saves once.
+    public func apply(_ other: ModelSlot) {
+        probeTask?.cancel()
+        probing = false
+        probe = nil
+        models = []
+        loading = true
+        providerID = other.providerID
+        modelName = other.model
+        baseURL = other.baseURL
+        loading = false
+        keyDraft = ""
+        refreshKey()
+    }
+
     public var slot: ModelSlot { ModelSlot(providerID: providerID, model: modelName, baseURL: baseURL) }
     public var preset: ProviderPreset { ProviderCatalog.preset(providerID) }
     public var addressEditable: Bool { providerID == .custom || providerID == .local }
@@ -205,5 +220,28 @@ private struct Badge: View {
             .padding(.vertical, 2)
             .background(Capsule().fill(Color.accentColor.opacity(0.14)))
             .foregroundStyle(Color.accentColor)
+    }
+}
+
+
+/// «Groq → Claude Haiku»: which service answers first and which takes over, always in step with the two forms above.
+struct ModelOrder: View {
+    @ObservedObject var primary: ProviderSlotModel
+    @ObservedObject var secondary: ProviderSlotModel
+    let secondaryEnabled: Bool
+
+    private func name(_ slot: ProviderSlotModel) -> String {
+        let title = slot.preset.title
+        return slot.modelName.isEmpty ? title : "\(title), \(slot.modelName)"
+    }
+
+    var body: some View {
+        if secondaryEnabled {
+            Text("Отвечает: \(name(primary)). Берёт запрос, если основная не отвечает, упёрлась в лимит или не приняла ключ; со снимком экрана идёт к той, что видит картинки: \(name(secondary)).")
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            Text("Отвечает только: \(name(primary)).")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 }

@@ -4,9 +4,10 @@ import Combine
 import SkyDriveCore
 import SwiftUI
 
-/// Everything SkyDrive needs, on one screen, before the first command: permissions, the voice model, the key.
+/// What SkyDrive can use before the first command: permissions and the voice model. The cloud model is not a step here:
+/// it is connected, if at all, in Settings → Model.
 public enum SetupItem: String, CaseIterable, Identifiable, Sendable {
-    case microphone, accessibility, voice, inputMonitoring, automation, screenRecording, key
+    case microphone, accessibility, voice, inputMonitoring, automation, screenRecording
     public var id: String { rawValue }
 
     /// Worth doing first. None of them blocks the start: typing works without any, and each permission is asked
@@ -21,7 +22,6 @@ public enum SetupItem: String, CaseIterable, Identifiable, Sendable {
         case .inputMonitoring: return "Мониторинг ввода"
         case .automation: return "Автоматизация"
         case .screenRecording: return "Запись экрана"
-        case .key: return "Облачная модель"
         }
     }
 
@@ -33,7 +33,6 @@ public enum SetupItem: String, CaseIterable, Identifiable, Sendable {
         case .inputMonitoring: return "Остановка двойным Esc"
         case .automation: return "Finder и системные настройки без кликов"
         case .screenRecording: return "Смотреть на экран, когда кнопку не найти"
-        case .key: return "Незнакомые команды и тексты"
         }
     }
 
@@ -45,7 +44,6 @@ public enum SetupItem: String, CaseIterable, Identifiable, Sendable {
         case .inputMonitoring: return "keyboard.fill"
         case .automation: return "gearshape.2.fill"
         case .screenRecording: return "rectangle.dashed.badge.record"
-        case .key: return "key.fill"
         }
     }
 }
@@ -60,11 +58,6 @@ public final class SetupModel: ObservableObject {
     public var onFinish: (@MainActor () -> Void)?
 
     @Published public private(set) var states: [SetupItem: SetupState] = [:]
-    /// The service the pasted key belongs to, once it is recognised.
-    @Published public private(set) var keyProvider: ProviderID?
-    @Published public var keyDraft = "" {
-        didSet { keyProvider = ProviderCatalog.detect(key: keyDraft) }
-    }
     /// A first command typed right here, before anything is set up: it runs like any other.
     @Published public var tryText = ""
     /// The entrance animation ran (kept here: this toolchain has no SwiftUI @State macro).
@@ -79,9 +72,6 @@ public final class SetupModel: ObservableObject {
     public init(viewModel: SkyDriveViewModel) {
         self.viewModel = viewModel
         refresh()
-        // Read once: a keychain read can show a macOS prompt, so it is never part of the 1 s polling.
-        let s = ModelSettings.load()
-        states[.key] = s.providerEnabled && KeychainStore.load(account: s.keyAccount) != nil ? .done : .missing
         // The download belongs to the app, not to this window: the row only mirrors it.
         voiceWatch = VoiceInstaller.shared.$state.sink { [weak self] st in
             MainActor.assumeIsolated { if st != .missing || self?.states[.voice] == nil { self?.states[.voice] = st } }
@@ -145,8 +135,6 @@ public final class SetupModel: ObservableObject {
             askAutomation()
         case .voice:
             VoiceInstaller.shared.start()
-        case .key:
-            saveKey()
         }
     }
 
@@ -166,50 +154,6 @@ public final class SetupModel: ObservableObject {
                 self.states[.automation] = nil
                 self.refresh()
             }
-        }
-    }
-
-    /// The key finds its own service by its prefix; an unknown shape goes to the service chosen in Settings.
-    private func saveKey() {
-        let k = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !k.isEmpty else { return }
-        var s = ModelSettings.load()
-        if let found = ProviderCatalog.detect(key: k), found != s.providerID {
-            let p = ProviderCatalog.preset(found)
-            s.primary = ModelSlot(providerID: found, model: ModelSettings.rememberedModel(for: found) ?? p.fastModel, baseURL: p.baseURL)
-        }
-        guard KeychainStore.save(k, account: s.keyAccount) else {
-            states[.key] = .failed("Не удалось сохранить ключ")
-            return
-        }
-        s.providerEnabled = true
-        s.save()
-        keyDraft = ""
-        viewModel.runtime?.configureModel(settings: s)
-        states[.key] = .done
-        verifyKey(k, settings: s)
-    }
-
-    /// One light request right after saving: a wrong key is said at once (and not kept), and when the preset's default model
-    /// is not among the ones the service lists, the best listed one is taken, so «вставил ключ» simply works.
-    private func verifyKey(_ key: String, settings: ModelSettings) {
-        let slot = settings.primary
-        Task {
-            let r = await ProviderProbe.check(provider: slot.providerID, baseURL: slot.baseURL, apiKey: key)
-            if r.verdict == .badKey {
-                KeychainStore.delete(account: slot.keyAccount)
-                states[.key] = .failed("Ключ не подходит: " + ProviderCatalog.preset(slot.providerID).title)
-                viewModel.runtime?.configureModel(settings: ModelSettings.load())
-                return
-            }
-            guard r.isConnected, !r.models.isEmpty, !Set(r.models).contains(slot.model) else { return }
-            let pick = ProviderCatalog.pickModels(for: slot.providerID, available: r.models)
-            guard Set(r.models).contains(pick.fast) else { return }
-            var s = ModelSettings.load()
-            guard s.primary.providerID == slot.providerID else { return }
-            s.model = pick.fast
-            s.save()
-            viewModel.runtime?.configureModel(settings: s)
         }
     }
 
@@ -330,7 +274,7 @@ public struct SetupView: View {
         VStack(spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element) { i, item in
                 if i > 0 { Divider().padding(.leading, 56) }
-                SetupRow(item: item, state: model.state(item), keyDraft: $model.keyDraft, keyProvider: model.keyProvider) { model.act(item) }
+                SetupRow(item: item, state: model.state(item)) { model.act(item) }
                     .opacity(appeared ? 1 : 0)
                     .offset(y: appeared ? 0 : 10)
                     .animation(reducedMotion ? .easeOut(duration: 0.15) : .spring(response: 0.46, dampingFraction: 0.84).delay(Double(offset + i) * 0.045), value: appeared)
@@ -351,8 +295,6 @@ public struct SetupView: View {
 struct SetupRow: View {
     let item: SetupItem
     let state: SetupState
-    @Binding var keyDraft: String
-    var keyProvider: ProviderID?
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
@@ -406,26 +348,7 @@ struct SetupRow: View {
                 ProgressView().controlSize(.small)
             }
         case .missing, .failed:
-            if item == .key {
-                HStack(spacing: 8) {
-                    if let keyProvider {
-                        Text(ProviderCatalog.preset(keyProvider).title)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(Color.accentColor)
-                            .lineLimit(1)
-                    }
-                    SecureField("", text: $keyDraft, prompt: Text("Ключ API"))
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                        .padding(.horizontal, 10)
-                        .frame(width: 130, height: 28)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: .textBackgroundColor).opacity(0.7)))
-                        .onSubmit(action)
-                    CardPillButton(title: "Сохранить", prominent: false, disabled: keyDraft.isEmpty, height: 28, action: action)
-                }
-            } else {
-                CardPillButton(title: item == .voice ? "Скачать" : "Разрешить", prominent: item.isRecommended, height: 28, action: action)
-            }
+            CardPillButton(title: item == .voice ? "Скачать" : "Разрешить", prominent: item.isRecommended, height: 28, action: action)
         }
     }
 }

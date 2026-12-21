@@ -36,16 +36,42 @@ public enum NotchLayout {
     static var occupiedHeight: CGFloat = 0
     static var pillExpanded = false
     static var pillVisible: Bool { occupiedHeight > 0 }
-    static var activeScreenOverride: NSScreen?
+    /// The display the capsule and the cards are held on from the call to the end of the scenario. Kept as a display number,
+    /// not a screen object: screens are rebuilt when a monitor is plugged or unplugged, the number names the same display.
+    static var activeDisplayID: CGDirectDisplayID?
 
+    static var activeScreenOverride: NSScreen? {
+        get { activeDisplayID.flatMap { id in NSScreen.screens.first { $0.displayID == id } } }
+        set { activeDisplayID = newValue?.displayID }
+    }
+
+    /// The held display while it is connected; else the one with the keyboard focus (a monitor taken away mid-scenario).
     static var screen: NSScreen? {
-        if let s = activeScreenOverride, NSScreen.screens.contains(s) { return s }
-        return NSScreen.main ?? NSScreen.screens.first
+        activeScreenOverride ?? NSScreen.main ?? NSScreen.screens.first
     }
 
     static var pointerScreen: NSScreen? {
         let mouse = NSEvent.mouseLocation
         return NSScreen.screens.first { $0.frame.contains(mouse) } ?? screen
+    }
+
+    /// Where the call happens: the screen of the window the person is working in (the front app's top window), else the one under the pointer.
+    static var invocationScreen: NSScreen? { focusScreen ?? pointerScreen }
+
+    static var focusScreen: NSScreen? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != ProcessInfo.processInfo.processIdentifier,
+              let main = NSScreen.screens.first,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return nil }
+        for info in windows {      // front to back
+            guard (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                  (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  let raw = info[kCGWindowBounds as String] as? [String: Any],
+                  let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary), bounds.width >= 100, bounds.height >= 60 else { continue }
+            let frames = NSScreen.screens.map(\.frame)
+            if let i = DisplayChoice.screenIndex(forWindowBounds: bounds, frames: frames, mainHeight: main.frame.height) { return NSScreen.screens[i] }
+        }
+        return nil
     }
 
     /// The first free line under the menu bar / notch.
@@ -193,7 +219,7 @@ public final class NotchPill {
         hideWork?.cancel(); hideWork = nil
         hadWork = false
         state.completed = false
-        NotchLayout.activeScreenOverride = NotchLayout.pointerScreen
+        NotchLayout.activeScreenOverride = NotchLayout.invocationScreen
 
         let p = ensurePanel()
         let wasAlreadyOnScreen = p.isVisible
@@ -606,7 +632,7 @@ struct PillView: View {
                     .font(.system(size: 15.5, weight: viewModel.isListening ? .regular : .medium))
                     .foregroundStyle(viewModel.isListening && !viewModel.interimTranscript.isEmpty ? Color.primary : Color.secondary)
                     .contentTransition(.opacity)
-                    .animation(.easeOut(duration: 0.18), value: phaseLabel)
+                    .animation(reducedMotion ? nil : .easeOut(duration: 0.18), value: phaseLabel)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -631,7 +657,7 @@ struct PillView: View {
                         .frame(width: 40, height: 40)
                 }
                 .buttonStyle(.plain).accessibilityLabel("Выполнить команду")
-                .transition(.scale(scale: 0.6).combined(with: .opacity))
+                .transition(reducedMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
             } else {
                 Button(action: onMic) {
                     Image(systemName: inCall ? "mic.fill" : "mic")
@@ -697,7 +723,7 @@ struct AgentOrb: View {
                 SpinningRing(color: NSColor(colors.first ?? .clear)).frame(width: 30, height: 30)
             }
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: mood)
+        .animation(reducedMotion ? nil : .spring(response: 0.35, dampingFraction: 0.8), value: mood)
     }
 }
 
@@ -742,5 +768,13 @@ private struct SpinningRing: NSViewRepresentable {
                 arc.add(r, forKey: "spin")
             }
         }
+    }
+}
+
+
+extension NSScreen {
+    /// The number the system gives the display (stable while it stays connected).
+    var displayID: CGDirectDisplayID? {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
 }

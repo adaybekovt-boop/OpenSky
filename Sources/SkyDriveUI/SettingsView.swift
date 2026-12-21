@@ -253,6 +253,23 @@ public final class SettingsModel: ObservableObject {
         return s
     }
 
+    /// Main and spare change places: each keeps its service, model and key.
+    public func swapServices() {
+        let first = primary.slot, second = secondary.slot
+        primary.apply(second)
+        secondary.apply(first)
+        saveModel()
+    }
+
+    /// The pair that was asked for: Groq answers, Claude Haiku takes over. Keys are still pasted into each (the form says which is missing).
+    public func useGroqWithHaiku() {
+        let groq = ProviderCatalog.preset(.groq), claude = ProviderCatalog.preset(.anthropic)
+        primary.apply(ModelSlot(providerID: .groq, model: ModelSettings.rememberedModel(for: .groq) ?? groq.fastModel, baseURL: groq.baseURL))
+        secondary.apply(ModelSlot(providerID: .anthropic, model: claude.fastModel, baseURL: claude.baseURL))
+        providerEnabled = true       // each of these saves (a set always runs didSet)
+        secondaryEnabled = true
+    }
+
     private func saveModel() {
         guard !loading else { return }
         let s = current()
@@ -464,21 +481,23 @@ public struct SettingsView: View {
                 if !model.providerEnabled { Text("Только локальные команды. Внешние запросы модели выключены.").font(.caption).foregroundStyle(.secondary) }
             }
             if model.providerEnabled {
-                Section("Основной сервис") {
+                Section {
+                    ModelOrder(primary: model.primary, secondary: model.secondary, secondaryEnabled: model.secondaryEnabled)
+                    HStack(spacing: 10) {
+                        Button("Groq основная, Claude Haiku запасная") { model.useGroqWithHaiku() }.controlSize(.small)
+                        if model.secondaryEnabled { Button("Поменять местами") { model.swapServices() }.controlSize(.small) }
+                    }
+                }
+                Section("Основная модель") {
                     ProviderForm(slot: model.primary)
                     Picker("Режим", selection: $model.modelSpeed) {
                         Text("Быстро").tag(ModelSpeed.fast)
                         Text("Точно").tag(ModelSpeed.accurate)
                     }
                 }
-                Section("Резервный сервис") {
-                    Toggle("Подключить второй сервис", isOn: $model.secondaryEnabled)
-                    if model.secondaryEnabled {
-                        ProviderForm(slot: model.secondary)
-                    } else {
-                        Text("Возьмёт запрос, если основной упёрся в лимит или не отвечает, и все запросы со снимком экрана.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+                Section("Запасная модель") {
+                    Toggle("Включить запасную", isOn: $model.secondaryEnabled)
+                    if model.secondaryEnabled { ProviderForm(slot: model.secondary) }
                 }
             }
         }
