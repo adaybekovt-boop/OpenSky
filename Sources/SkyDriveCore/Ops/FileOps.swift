@@ -31,6 +31,7 @@ struct FileOps: OperationHandler {
             let name = try OpArgs.string(op, "name")
             let hits = try await Self.find(name: name, kind: .any, limit: 5, roots: ctx.options.searchRoots)
             guard let best = hits.first else { return .refuse("Не нашёл «\(name)»") }
+            await TrashCandidates.shared.remember(name: name, url: best.url)      // the step after the answer trashes this very file
             let exact = hits.filter { $0.rank >= 3 }
             if exact.count == 1, best.rank >= 3 { return .proceed }
             return .confirm(ConfirmationRequest(
@@ -98,14 +99,21 @@ struct FileOps: OperationHandler {
 
         case "fs.trash_named":
             let name = try OpArgs.string(op, "name")
-            let hits = try await Self.find(name: name, kind: .any, limit: 3, roots: ctx.options.searchRoots)
-            guard let best = hits.first else { throw HandError.actionFailed("Не нашёл «\(name)»") }
+            // The file the question was about, when it is still the same file at the same place; otherwise a fresh search.
+            let pinned = await TrashCandidates.shared.recall(name: name)
+            let target: URL
+            if let pinned { target = pinned } else {
+                let hits = try await Self.find(name: name, kind: .any, limit: 3, roots: ctx.options.searchRoots)
+                guard let best = hits.first else { throw HandError.actionFailed("Не нашёл «\(name)»") }
+                target = best.url
+            }
             ctx.markFirst()
             var result: NSURL?
-            try FileManager.default.trashItem(at: best.url, resultingItemURL: &result)
+            try FileManager.default.trashItem(at: target, resultingItemURL: &result)
+            await TrashCandidates.shared.forget(name: name)
             let trashed = (result as URL?)?.path
-            return HandActionResult(tier: .urlAndWorkspace, summary: "В Корзине: \(best.url.lastPathComponent)", detail: trashed)
-                .withUndo(trashed.map { Self.restoreRecord(title: "В Корзине: \(best.url.lastPathComponent)", moves: [($0, best.url.path)]) })
+            return HandActionResult(tier: .urlAndWorkspace, summary: "В Корзине: \(target.lastPathComponent)", detail: trashed)
+                .withUndo(trashed.map { Self.restoreRecord(title: "В Корзине: \(target.lastPathComponent)", moves: [($0, target.path)]) })
 
         case "fs.restore":
             // Undo of a trash or a rename: each item goes back to where it was, never over something that is there now.
