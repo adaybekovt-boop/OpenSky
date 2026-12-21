@@ -466,10 +466,19 @@ public actor ExecutionEngine {
         return outcome
     }
 
+    private func nativeMessage(_ action: StepAction) -> Bool {
+        guard case .op(let c) = action, c.name == "msg.send" else { return false }
+        return registry.handler(for: c.name) is any MessageAddressResolving
+    }
+
+    private func requiresLocalReview(_ action: StepAction) -> Bool {
+        nativeMessage(action) || InputPolicy.needsFocusedReview(action)
+    }
+
     private func run(plan: ExecutionPlan, session traceSession: TraceSession, options: RunOptions) async -> ExecutionOutcome {
         // Pre-flight risk check on all steps (non-overridable): the table decides, data may only raise.
         let declared = plan.declaredRisk == .requiresConfirmation &&
-            !plan.steps.allSatisfy { InputPolicy.needsFocusedReview($0.action) }
+            !plan.steps.allSatisfy { requiresLocalReview($0.action) }
         var needsConfirmation = declared
         if plan.declaredRisk == .forbidden {
             return await finish(traceSession, plan: plan, status: .failed, error: EngineError.forbidden(plan.routeName).localizedDescription)
@@ -482,7 +491,7 @@ public actor ExecutionEngine {
                 return await finish(traceSession, plan: plan, status: .failed, error: EngineError.forbidden(msg).localizedDescription)
             case .requiresConfirmation:
                 // A chat approval can only be scoped once its audience and field are known.
-                if step.message != nil || InputPolicy.needsFocusedReview(step.action) { continue }
+                if step.message != nil || requiresLocalReview(step.action) { continue }
                 if case .confirmableAction(let summary) = step.action {
                     // The router recognised a risky intent it has no way to carry out: report, never run.
                     return await finish(traceSession, plan: plan, status: .requiresConfirmation, summary: summary)
@@ -770,14 +779,15 @@ public actor ExecutionEngine {
         }
         // The trace keeps what the «да» is bound to as fingerprints only, never the arguments.
         let bound = scope.map { " consent=\($0.digests.joined(separator: ","))" } ?? ""
-        session.mark(.confirmationAsked, detail: request.oneLine + bound)
+        let logLine = request.detail == nil ? request.oneLine : request.action
+        session.mark(.confirmationAsked, detail: Secrets.redact(logLine) + bound)
         events?.emit(.phase(.awaitingConfirmation))
         events?.emit(.confirmation(request))
         let decision = await provider.decide(request)
         guard !Task.isCancelled, !stopRequested else { return ConfirmationDecision(approved: false) }
         let ok = decision.approved
         session.mark(.confirmationResult, detail: ok ? (decision.excluded.isEmpty ? "yes" : "yes, \(decision.excluded.count) unticked") : "no")
-        let safeConfirm = StepRecord.safeText(request.oneLine, op: session.routeName)
+        let safeConfirm = StepRecord.safeText(logLine, op: session.routeName)
         await stepLog?.record(StepRecord(session: session.id.uuidString, phrase: StepRecord.safeText(session.inputText, op: session.routeName), route: session.routeName, tier: 0,
                                          step: safeConfirm, op: "confirm", args: [:], risk: "requires_confirmation",
                                          result: ok ? "yes" : "no", summary: safeConfirm, ms: 0))
@@ -871,7 +881,7 @@ public actor ExecutionEngine {
            let reason = InputPolicy.refusal(op, bundle: front()?.bundleID, target: input) { throw EngineError.refused(reason) }
         // Untrusted Context Firewall: after reading third-party text, anything that carries data out asks first,
         // with the exact place and text on the card. The «да» covers this one step.
-        if runTaint.isTainted, let egress = UntrustedContextFirewall.egress(step.action, composed: runTaint.composedText) {
+        if runTaint.isTainted, !nativeMessage(step.action), let egress = UntrustedContextFirewall.egress(step.action, composed: runTaint.composedText) {
             let card = egress.card(reason: runTaint.reasonLine)
             let request = ConfirmationRequest(action: card.action, recipient: card.recipient, detail: card.detail)
             let scope = consentScope(for: [step])
@@ -886,8 +896,9 @@ public actor ExecutionEngine {
             try checkStop()
             runConsent.formUnion(scope)
         }
-        session.mark(.stepStarted, detail: "\(index + 1)/\(total) \(step.description)")
-        events?.emit(.stepStarted(index: index, total: total, caption: step.description, target: targetPoint(of: step)))
+        let caption = nativeMessage(step.action) ? "Проверяю получателя в Сообщениях" : step.description
+        session.mark(.stepStarted, detail: "\(index + 1)/\(total) \(caption)")
+        events?.emit(.stepStarted(index: index, total: total, caption: caption, target: targetPoint(of: step)))
         if let show = visibleActions, !Self.selfPresenting(step),
            let (rect, click) = VisibleOpener.target(for: step, axFrame: { [axHand] in axHand.elementFrame(ref: $0) }) {
             await show(rect, step.description, click)
@@ -1036,7 +1047,7 @@ public actor ExecutionEngine {
                 throw EngineError.refused("Не удалось проверить состав команды.")
             }
             let request = ConfirmationRequest(action: step.description, items: steps.map(\.description))
-            let scope = consentScope(for: steps.filter { !InputPolicy.needsFocusedReview($0.action) })
+            let scope = consentScope(for: steps.filter { !requiresLocalReview($0.action) })
             guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
             guard await askConfirmation(request, session: session, scope: scope) else { throw EngineError.declined(request.oneLine) }
             try checkStop()
@@ -1063,7 +1074,7 @@ public actor ExecutionEngine {
             ctx.markFirst()
             guard let prev = repeatablePlan else { throw HandError.actionFailed("Повторять нечего") }
             // A prior approval belongs only to that run. A declared risk may exceed the individual steps.
-            let group = prev.steps.filter { !InputPolicy.needsFocusedReview($0.action) }
+            let group = prev.steps.filter { !requiresLocalReview($0.action) }
             if prev.declaredRisk == .requiresConfirmation, !group.isEmpty {
                 let request = ConfirmationRequest(action: group.map(\.description).joined(separator: ", "))
                 let scope = consentScope(for: group)
@@ -1124,7 +1135,18 @@ public actor ExecutionEngine {
         if let reason = InputPolicy.refusal(call, bundle: before?.bundleID, target: ctx.inputTarget) {
             throw EngineError.refused(reason)
         }
-        let focused = InputPolicy.review(call, app: before, target: ctx.inputTarget)
+        var focused = InputPolicy.review(call, app: before, target: ctx.inputTarget)
+        if call.name == "msg.send", let sender = handler as? any MessageAddressResolving {
+            guard MessageAddress.requested(session.inputText), let to = call["to"], !to.isEmpty,
+                  let text = call["text"], !text.isEmpty, text.count <= 1_000,
+                  let address = try await sender.address(for: to, context: ctx) else {
+                throw EngineError.refused(MessageAddress.manual)
+            }
+            try checkStop()
+            ctx.reviewedAddress = address
+            let reason = runTaint.reasonLine.map { $0 + "\n" } ?? ""
+            focused = ConfirmationRequest(action: reason + "Отправить в Сообщениях", recipient: to + " · " + address, detail: text)
+        }
         var request: ConfirmationRequest?
         switch try await handler.preflight(call, context: ctx) {
         case .proceed: break
@@ -1139,7 +1161,7 @@ public actor ExecutionEngine {
         }
         // Already on the card the user said «да» to: exactly this step, these arguments, the same app in front.
         // A reviewed list (tabs, windows) is always shown again: the «да» is bound to the exact items on it.
-        let covered = request?.reviewedTargets == nil && runConsent.consume(
+        let covered = ctx.reviewedAddress == nil && request?.reviewedTargets == nil && runConsent.consume(
             stepID: step.id, action: call.name, args: call.args, front: front())
         if let asked = request, !covered {
             guard confirmation != nil else { throw EngineError.requiresConfirmation(asked.oneLine) }
@@ -1158,6 +1180,12 @@ public actor ExecutionEngine {
         if InputPolicy.bindsFocus(call) {
             guard before == front(), shieldRefusal(for: step.action) == nil else { throw EngineError.refused(ObservedWindow.changed) }
             try ctx.inputTarget?.validate()
+        }
+        if let address = ctx.reviewedAddress, let sender = handler as? any MessageAddressResolving {
+            guard let to = call["to"], try await sender.address(for: to, context: ctx) == address else {
+                throw EngineError.refused("Адрес получателя изменился. Ничего не отправлено.")
+            }
+            try checkStop()
         }
         ctx.confirmed = covered || request != nil
         ctx.reviewedTargets = request?.reviewedTargets
@@ -1567,7 +1595,7 @@ public actor ExecutionEngine {
         var scope = ConsentScope()
         for (i, st) in plan.steps.enumerated() {
             var risky = false
-            if st.message != nil || InputPolicy.needsFocusedReview(st.action) { continue }
+            if st.message != nil || requiresLocalReview(st.action) { continue }
             if riskPolicy.classify(st.action) == .requiresConfirmation {
                 risky = true
                 items.append(ConsentItem(stepID: st.id, description: st.description, target: humanTarget(st, index: i, in: plan.steps)))

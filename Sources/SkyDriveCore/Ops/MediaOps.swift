@@ -99,7 +99,7 @@ struct MediaOps: OperationHandler {
 }
 
 /// Notes, Reminders, Calendar, Mail, Messages.
-struct PIMOps: OperationHandler {
+struct PIMOps: MessageAddressResolving {
     let ops = ["notes.new", "reminders.add", "calendar.new_event", "mail.compose", "msg.compose", "msg.send"]
 
     func tier(of op: OpCall) -> HandTier {
@@ -109,12 +109,8 @@ struct PIMOps: OperationHandler {
         }
     }
 
-    func preflight(_ op: OpCall, context ctx: ExecContext) async throws -> OpPreflight {
-        if op.name == "msg.send" {
-            let to = op.args["to"] ?? "—"
-            return .confirm(ConfirmationRequest(action: "Отправить сообщение: «\((op.args["text"] ?? "").prefix(80))»", recipient: to))
-        }
-        return .proceed
+    func address(for recipient: String, context ctx: ExecContext) async throws -> String? {
+        try await Self.knownHandle(for: recipient, ctx: ctx)
     }
 
     func perform(_ op: OpCall, context ctx: ExecContext) async throws -> HandActionResult {
@@ -209,20 +205,19 @@ struct PIMOps: OperationHandler {
             let r = try await ctx.hands.url.openURL(url, inApp: nil, activates: true, onFirstAction: ctx.onFirstAction)
             return HandActionResult(tier: .urlAndWorkspace, summary: "Новое сообщение", visibleConfirmed: r.visibleConfirmed, visualEvidence: r.visualEvidence)
         case "msg.send":
-            let to = try OpArgs.string(op, "to"), text = try OpArgs.string(op, "text")
-            if !ctx.confirmed { throw HandError.actionFailed("Отправка требует подтверждения") }
-            // Only to someone Messages already knows (or a real phone number / e-mail): never to a new «contact» made of
-            // a misheard word («чату», «еще»), which iMessage would create and try to reach.
-            guard let handle = try await Self.knownHandle(for: to, ctx: ctx) else {
-                throw HandError.actionFailed("В Сообщениях нет контакта «\(to)». Ничего не отправлено.")
-            }
+            let text = try OpArgs.string(op, "text")
+            guard ctx.confirmed, let handle = ctx.reviewedAddress,
+                  TypedTextGuard.payloadRefusal(for: text) == nil else { throw HandError.actionFailed(MessageAddress.manual) }
+            try Task.checkCancellation()
             _ = try await ctx.hands.script.runSource("""
             tell application "Messages"
-              set svc to 1st account whose service type = iMessage
+              set matchedAccounts to every account whose service type = iMessage
+              if (count of matchedAccounts) is not 1 then error "Неоднозначный аккаунт iMessage"
+              set svc to item 1 of matchedAccounts
               send \(quoteAS(text)) to participant \(quoteAS(handle)) of svc
             end tell
             """, onFirstAction: ctx.onFirstAction)
-            return HandActionResult(tier: .appScript, summary: "Отправлено: \(to)")
+            throw HandError.actionFailed("Запрос передан в Сообщения. Отправку подтвердить не удалось. Проверь чат.")
         default:
             throw HandError.unsupported("Неизвестная операция \(op.name)")
         }
@@ -230,31 +225,19 @@ struct PIMOps: OperationHandler {
 
     /// A phone number or e-mail as given, or the handle of a Messages participant whose name matches `to`.
     static func knownHandle(for to: String, ctx: ExecContext) async throws -> String? {
-        let t = to.trimmingCharacters(in: .whitespacesAndNewlines)
-        if t.contains("@"), t.contains(".") { return t }
-        let digits = t.filter(\.isNumber)
-        if digits.count >= 7, t.allSatisfy({ $0.isNumber || " +-()".contains($0) }) { return t }
+        if let handle = MessageAddress.explicit(to) { return handle }
         let out = try await ctx.hands.script.runSource("""
         tell application "Messages"
-          set out to ""
+          if (count of participants) > 500 then return ""
+          set resultLines to ""
           repeat with p in participants
-            try
-              set out to out & (name of p) & tab & (handle of p) & linefeed
-            end try
+            set resultLines to resultLines & (name of p) & tab & (handle of p) & linefeed
           end repeat
-          return out
+          return resultLines
         end tell
         """, onFirstAction: nil)
-        let want = t.lowercased().replacingOccurrences(of: "ё", with: "е")
-        for line in out.split(separator: "\n") {
-            let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
-            guard parts.count == 2 else { continue }
-            let name = parts[0].lowercased().replacingOccurrences(of: "ё", with: "е")
-            // «Маше» finds «Маша Иванова»: the first word's stem, at least 3 letters.
-            let stem = String(want.prefix(max(3, want.count - 1)))
-            if name == want || name.split(separator: " ").contains(where: { $0.hasPrefix(stem) }) { return parts[1] }
-        }
-        return nil
+        try Task.checkCancellation()
+        return MessageAddress.unique(to, among: out)
     }
 
     static func html(_ s: String) -> String {

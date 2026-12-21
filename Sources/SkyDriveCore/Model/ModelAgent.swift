@@ -37,7 +37,11 @@ struct ToolMapper {
                 // The command's own declared risk travels with it: a forbidden one never runs, a risky one waits for
                 // one «да» (the gate step) before any of its steps starts, exactly as when the user says it.
                 if plan.declaredRisk == .forbidden { return fail("команда «\(plan.routeName)» запрещена политикой безопасности") }
-                if plan.declaredRisk == .requiresConfirmation, !steps.isEmpty {
+                let scoped = steps.allSatisfy { st in
+                    if case .op(let c) = st.action, c.name == "msg.send" { return true }
+                    return InputPolicy.needsFocusedReview(st.action)
+                }
+                if plan.declaredRisk == .requiresConfirmation, !steps.isEmpty, !scoped {
                     let gateID = prefix + "consent"
                     let title = library.commands.first(where: { $0.id == id })?.title ?? plan.routeName
                     var gate = PlanStep(id: gateID, action: .op(OpCall("agent.consent")), description: title)
@@ -662,6 +666,7 @@ public final class ModelAgent: Sendable {
                             if let first = mapped.steps.first, !after.isEmpty {
                                 var next = PlanStep(id: first.id, action: first.action, dependsOn: first.dependsOn + after, description: first.description)
                                 next.playbackTarget = first.playbackTarget
+                                next.consentSteps = first.consentSteps
                                 mapped.steps[0] = next
                             }
                             for var st in mapped.steps {

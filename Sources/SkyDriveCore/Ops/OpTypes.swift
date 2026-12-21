@@ -193,6 +193,7 @@ public struct ExecContext: Sendable {
     /// True when the user already said «да» to this very step.
     var reviewedTargets: ReviewedTargets?
     var inputTarget: InputTarget?
+    var reviewedAddress: String?
     public var confirmed: Bool = false
 
     public init(catalog: AppCatalog, hands: HandSet, options: RunOptions = RunOptions(), events: (any AgentEventSink)? = nil, onFirstAction: (@Sendable () -> Void)? = nil, tables: LibraryTables = .empty) {
