@@ -51,6 +51,7 @@ public final class SkyDriveViewModel: ObservableObject {
     public private(set) var voiceController: VoiceSessionController?
     private var currentRunTask: Task<Void, Never>?
     private var startup: Task<Void, Never>?
+    private var appsWatcher: DirectoryWatcher?
     private var preparing: Task<Void, Never>?
     private var starting: Task<Void, Never>?
     private var stopping: Task<Void, Never>?
@@ -159,6 +160,7 @@ public final class SkyDriveViewModel: ObservableObject {
                 Task { @MainActor in self?.timerEnd = end }
             }
             refreshAppsInBackground(rt)
+            watchApplicationFolders()
             // Exchange rates are refreshed once in half a day, when the person allows the outside network at all.
             if ModelSettings.load().providerEnabled { Task.detached(priority: .background) { await CurrencyRatesFetch.refreshIfStale() } }
         }
@@ -210,6 +212,18 @@ public final class SkyDriveViewModel: ObservableObject {
         Task { [weak self] in
             guard await rt.rescanApplicationsIfChanged() else { return }
             self?.applyChangedApps()
+        }
+    }
+
+    /// An app installed or removed while the agent runs shows up in a few seconds: the same background read as at the start.
+    private func watchApplicationFolders() {
+        appsWatcher?.stop()
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        appsWatcher = DirectoryWatcher(paths: ["/Applications", home + "/Applications"]) { [weak self] in
+            Task { @MainActor in
+                guard let self, let rt = self.runtime else { return }
+                self.refreshAppsInBackground(rt)
+            }
         }
     }
 

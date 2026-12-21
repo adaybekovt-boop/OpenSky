@@ -1,3 +1,4 @@
+import ApplicationServices
 import AppKit
 import Foundation
 
@@ -1050,9 +1051,25 @@ public actor ExecutionEngine {
                                         snapshot: snap)
             case .none:
                 if ContinuousClock.now >= deadline { throw HandError.elementNotFound(query) }
-                try await Task.sleep(for: .milliseconds(150))
+                try await waitForWindowChange()
             }
         }
+    }
+
+    /// Between two reads of a window that is still being drawn: goes on as soon as the front app says its window or
+    /// focus changed, and after 150 ms at the latest. An app that cannot be observed gets the plain 150 ms pause.
+    private func waitForWindowChange() async throws {
+        let limit = Duration.milliseconds(150)
+        if let pid = front()?.pid,
+           let wait = await AXNotificationWait.armed(
+            [kAXFocusedWindowChangedNotification as String, kAXWindowCreatedNotification as String,
+             kAXFocusedUIElementChangedNotification as String, kAXLayoutChangedNotification as String],
+            element: AXUIElementCreateApplication(pid), pid: pid) {
+            _ = await wait.wait(timeout: limit)
+            try checkStop()
+            return
+        }
+        try await Task.sleep(for: limit)
     }
 
     /// Sending, paying, deleting: the label of the button decides, not the model or the library.
