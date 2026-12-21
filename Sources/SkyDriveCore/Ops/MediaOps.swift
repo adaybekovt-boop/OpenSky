@@ -129,27 +129,53 @@ struct PIMOps: MessageAddressResolving {
             return HandActionResult(tier: .appScript, summary: text.isEmpty ? "Новая заметка" : "Заметка: \(title.prefix(40))")
         case "reminders.add":
             let text = try OpArgs.string(op, "text")
-            var due = ""
             var stamp = ""
+            var requested = ""
             if op["hour"] != nil {
                 guard let date = SpokenReminder.due(op) else {
                     throw HandError.actionFailed("Это время уже прошло или недоступно. Назови другое время.")
                 }
-                let seconds = max(1, Int(date.timeIntervalSinceNow.rounded()))
-                due = ", due date:((current date) + \(seconds))"
+                // Resolve absolute wall time before the OS prompt. A slow permission decision must not
+                // shift “tomorrow at nine”. Set the day to 1 before changing the month or year.
+                let cal = Calendar(identifier: .gregorian)
+                let seconds = cal.component(.hour, from: date) * 3600 + cal.component(.minute, from: date) * 60
+                requested = """
+                set requestedDate to current date
+                set day of requestedDate to 1
+                set year of requestedDate to \(cal.component(.year, from: date))
+                set month of requestedDate to \(cal.component(.month, from: date))
+                set day of requestedDate to \(cal.component(.day, from: date))
+                set time of requestedDate to \(seconds)
+                if requestedDate ≤ (current date) then return ""
+                """
                 let formatter = DateFormatter()
                 formatter.locale = Locale(identifier: "ru_RU")
                 formatter.dateFormat = "d MMM, HH:mm"
                 stamp = formatter.string(from: date) + " · "
-            } else if let secs = op.args["in_seconds"].flatMap(Int.init) {
-                due = ", due date:((current date) + \(secs))"
+            } else if op["in_seconds"] != nil {
+                let secs = try OpArgs.int(op, "in_seconds")
+                guard (1...31_622_400).contains(secs) else { throw HandError.actionFailed("Уточни время напоминания.") }
+                requested = "set requestedDate to (current date) + \(secs)"
                 stamp = "Через \(SlotResolver.formatDuration(secs)) · "
             }
-            _ = try await ctx.hands.script.runSource("""
+            let due = requested.isEmpty ? "" : ", due date:requestedDate"
+            let check = requested.isEmpty ? "" : """
+              set observedDate to due date of createdReminder
+              if observedDate is missing value then return ""
+              if observedDate is not equal to requestedDate then return ""
+            """
+            let observed = try await ctx.hands.script.runSource("""
+            \(requested)
             tell application "Reminders"
-              make new reminder with properties {name:\(quoteAS(text))\(due)}
+              set createdReminder to make new reminder with properties {name:\(quoteAS(text))\(due)}
+              if (id of createdReminder) is missing value then return ""
+              \(check)
+              return name of createdReminder
             end tell
             """, onFirstAction: ctx.onFirstAction)
+            guard observed.utf8.elementsEqual(text.utf8) else {
+                throw HandError.actionFailed("Не удалось подтвердить текст и время. Проверь Напоминания.")
+            }
             let message = "Напоминание: \(stamp)\(text.prefix(90))"
             var result = HandActionResult(tier: .appScript, summary: message, reply: message)
             result.keepNote = true

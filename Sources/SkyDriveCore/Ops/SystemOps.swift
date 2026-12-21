@@ -64,35 +64,42 @@ struct SystemOps: OperationHandler {
         case "vol.get":
             let v = try await currentVolume(ctx)
             return HandActionResult(tier: .appScript, summary: "Громкость \(v)%", reply: "Громкость \(v)%")
-        case "vol.set":
-            let n = min(100, max(0, try OpArgs.int(op, "value")))
-            let before = try? await currentVolume(ctx)
-            _ = try await ctx.hands.script.runSource("set volume output volume \(n)", onFirstAction: ctx.onFirstAction)
-            return HandActionResult(tier: .appScript, summary: "Громкость \(n)%", reply: "Громкость \(n)%")
-                .withUndo(Self.volumeUndo(before: before, now: n))
-        case "vol.change":
-            let delta = try OpArgs.int(op, "delta")
-            let cur = try await currentVolume(ctx)
-            let n = min(100, max(0, cur + delta))
-            _ = try await ctx.hands.script.runSource("set volume output volume \(n)", onFirstAction: ctx.onFirstAction)
-            return HandActionResult(tier: .appScript, summary: "Громкость \(n)%", reply: "Громкость \(n)%")
-                .withUndo(Self.volumeUndo(before: cur, now: n))
-        case "vol.mute":
-            let state = op.args["state"] ?? "toggle"
-            let src: String
-            switch state {
-            case "on": src = "set volume output muted true"
-            case "off": src = "set volume output muted false"
-            default: src = "set volume output muted (not (output muted of (get volume settings)))"
+        case "vol.set", "vol.change":
+            let before = try await currentVolume(ctx)
+            let requested: Int
+            if op.name == "vol.set" {
+                requested = try OpArgs.int(op, "value")
+            } else {
+                requested = before + min(100, max(-100, try OpArgs.int(op, "delta")))
             }
-            let wasMuted = (try? await ctx.hands.script.runSource("output muted of (get volume settings)")).map { $0.lowercased() == "true" }
-            _ = try await ctx.hands.script.runSource(src, onFirstAction: ctx.onFirstAction)
-            let muted = try await ctx.hands.script.runSource("output muted of (get volume settings)")
-            let isMuted = muted.lowercased() == "true"
-            let back = wasMuted.flatMap { $0 == isMuted ? nil : UndoRecord(title: isMuted ? "Звук выключен" : "Звук включён",
-                                                                             inverse: [OpCall("vol.mute", ["state": $0 ? "on" : "off"])]) }
-            return HandActionResult(tier: .appScript, summary: isMuted ? "Звук выключен" : "Звук включён", reply: isMuted ? "Звук выключен" : "Звук включён")
-                .withUndo(back)
+            let n = min(100, max(0, requested))
+            if before != n {
+                _ = try await ctx.hands.script.runSource("set volume output volume \(n)", onFirstAction: ctx.onFirstAction)
+                guard try await currentVolume(ctx) == n else {
+                    throw HandError.actionFailed("Не удалось подтвердить громкость \(n)%.")
+                }
+            }
+            let summary = before == n ? "Громкость уже \(n)%" : "Громкость \(n)%"
+            return HandActionResult(tier: .appScript, summary: summary, reply: summary)
+                .withUndo(Self.volumeUndo(before: before, now: n))
+        case "vol.mute":
+            let wasMuted = try await currentMute(ctx)
+            let mute: Bool
+            switch op.args["state"] ?? "toggle" {
+            case "on": mute = true
+            case "off": mute = false
+            case "toggle": mute = !wasMuted
+            default: throw HandError.actionFailed("Уточни, включить звук или выключить.")
+            }
+            if mute != wasMuted {
+                _ = try await ctx.hands.script.runSource("set volume output muted \(mute)", onFirstAction: ctx.onFirstAction)
+                guard try await currentMute(ctx) == mute else {
+                    throw HandError.actionFailed("Не удалось подтвердить состояние звука.")
+                }
+            }
+            let summary = mute ? "Звук выключен" : "Звук включён"
+            let back = mute == wasMuted ? nil : UndoRecord(title: summary, inverse: [OpCall("vol.mute", ["state": wasMuted ? "on" : "off"])])
+            return HandActionResult(tier: .appScript, summary: summary, reply: summary).withUndo(back)
 
         case "bright.get", "bright.set", "bright.change":
             return try brightness(op, ctx)
@@ -190,8 +197,17 @@ struct SystemOps: OperationHandler {
 
     private func currentVolume(_ ctx: ExecContext) async throws -> Int {
         let raw = try await ctx.hands.script.runSource("output volume of (get volume settings)")
-        guard let v = Int(raw) else { throw HandError.unsupported("У этого устройства нет регулировки громкости") }
+        guard let v = Int(raw), (0...100).contains(v) else { throw HandError.unsupported("У этого устройства нет регулировки громкости") }
         return v
+    }
+
+    private func currentMute(_ ctx: ExecContext) async throws -> Bool {
+        let raw = try await ctx.hands.script.readSource("output muted of (get volume settings)")
+        switch raw.lowercased() {
+        case "true", "1": return true
+        case "false", "0": return false
+        default: throw HandError.actionFailed("Не удалось проверить состояние звука.")
+        }
     }
 
     static func isDark() -> Bool {
