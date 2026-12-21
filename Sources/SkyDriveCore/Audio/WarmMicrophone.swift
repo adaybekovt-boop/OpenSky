@@ -71,10 +71,6 @@ public final class WarmMicrophone: @unchecked Sendable {
         }
     }
 
-    deinit {
-        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
-    }
-
     /// The hardware changed under a running engine. What was being heard goes on with the new device: the engine is built again
     /// for its format (a Bluetooth device needs a moment, so a few tries), and a phrase in progress keeps its callback.
     private func audioDeviceChanged() {
@@ -104,6 +100,7 @@ public final class WarmMicrophone: @unchecked Sendable {
     }
 
     deinit {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
         stopEngine()
     }
 
