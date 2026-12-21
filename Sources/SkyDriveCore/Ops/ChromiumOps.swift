@@ -123,15 +123,7 @@ struct ChromiumOps: OperationHandler {
             let tabs = try await backend(ctx, app).listTabs(bundleID: app.bundleID)
             let targets = try selectTargets(op, ctx, all: tabs)
             if targets.isEmpty { return .refuse("Нет подходящих вкладок") }
-            if targets.count > 1 {
-                let what = describe(op)
-                var review = ConfirmationRequest(
-                    action: "Закрыть вкладки: \(targets.count) (\(what))", recipient: app.displayName,
-                    items: targets.map(\.title)
-                )
-                review.reviewedTargets = .tabs(app.bundleID, targets)
-                return .confirm(review)
-            }
+            // Closed tabs come back with «Отменить» on the card, so closing them asks nothing first.
             return .proceed
         case "br.window.close":
             let app = try resolveBrowser(op, ctx)
@@ -160,18 +152,6 @@ struct ChromiumOps: OperationHandler {
         let urls = tabs.map(\.url).filter { !$0.isEmpty && $0 != "about:blank" }
         guard !urls.isEmpty else { return nil }
         return UndoRecord(title: title, inverse: [OpCall("br.tabs.reopen", ["browser": app.bundleID, "urls": urls.joined(separator: "\n")])])
-    }
-
-    private func describe(_ op: OpCall) -> String {
-        switch op.args["scope"] ?? "all" {
-        case "all": return "все в окне"
-        case "others": return "кроме текущей"
-        case "duplicates": return "дубликаты"
-        default:
-            if let t = op.args["title"], !t.isEmpty { return "по слову «\(t)»" }
-            if let s = op.args["site"], !s.isEmpty { return "сайт \(s)" }
-            return "по условию"
-        }
     }
 
     // MARK: perform
@@ -220,9 +200,9 @@ struct ChromiumOps: OperationHandler {
             let tabs = try await be.listTabs(bundleID: app.bundleID)
             let targets = try selectTargets(op, ctx, all: tabs)
             if targets.isEmpty { throw HandError.actionFailed("Нет подходящих вкладок") }
-            // With a list on the card, exactly the ticked tabs are closed (all of them still there), never one more.
+            // With a list on the card (a plan-wide «да»), exactly the ticked tabs are closed, never one more.
             var closing = targets
-            if targets.count > 1 || ctx.reviewedTargets != nil {
+            if ctx.reviewedTargets != nil {
                 guard let confirmed = ctx.confirmedTabs(bundleID: app.bundleID, fresh: targets) else {
                     throw HandError.actionFailed("Список вкладок изменился. Ничего не закрыто; повторите команду.")
                 }

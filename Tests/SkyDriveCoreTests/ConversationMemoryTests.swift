@@ -26,6 +26,7 @@ struct ConversationMemoryTests {
         ])
         let paste = CountingHandler(ops: ["text.paste"])
         let (agent, engine) = makeAgent(stub, paste)
+        await engine.useFixtureFront("com.google.Gemini", name: "Gemini")
 
         let first = await agent.run(text: "напиши промпт для спокойной песни")
         #expect(first.trace.status == .succeeded)
@@ -56,11 +57,12 @@ struct ConversationMemoryTests {
         let paste = CountingHandler(ops: ["text.paste"])
         let confirm = ScriptedConfirmation(answer: true)
         let (agent, engine) = makeAgent(stub, paste, confirm: confirm)
+        await engine.useFixtureFront("com.google.Gemini", name: "Gemini")
         _ = engine.conversation.register("OLD prompt")
         _ = await agent.run(text: "напиши новый промпт, вставь и отправь")
         let done = paste.performed
         #expect(done.count == 1 && done.first?.args["text"] == "NEW prompt")
-        #expect(confirm.asked.count == 1)          // sending waits for «да»
+        #expect(confirm.asked.isEmpty)             // a prompt to an AI chat goes without a question
     }
 
     @Test("an artifact that is not there is an error for the model, and nothing is pasted")

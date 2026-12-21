@@ -90,11 +90,38 @@ public actor VoiceSessionController {
     private var lastInterimSampleCount = 0
     /// Push-to-talk: the end of the phrase is the key being let go (`finishNow`), never a pause.
     private var pushToTalk = false
+
+    private var listeningSettings: SileroVADSettings {
+        var value = config.vadSettings
+        // Raise the speech-onset bar only for ambient listening. Keep the
+        // calibrated end-of-phrase delay and sensitivity for short confirmations.
+        if !pushToTalk && runtime.broker.pending == nil && value.speechProbabilityThreshold == 0.45 {
+            value.speechProbabilityThreshold = 0.62
+        }
+        return value
+    }
+
+    private func ignoreVoice(_ text: String) -> Bool {
+        if runtime.broker.pending != nil { return YesNo.ignoreVoice(text, awaitingAnswer: true) }
+        if pushToTalk || runtime.awaitingRoutineSteps {
+            return YesNo.ignoreVoice(text, awaitingAnswer: true) || YesNo.isNoiseHearing(text)
+        }
+        return YesNo.ignoreVoice(text, awaitingAnswer: false)
+    }
     /// The end-of-phrase pause chosen from the latest interim text (EndpointPolicy).
     private var endpointKind: EndpointPolicy.Kind = .normal
     /// Barge-in: while a spoken command runs, the same warm microphone listens for «стоп».
     private var bargeActive = false
     private var bargeID = 0
+    private struct Redirect {
+        let capture: Int
+        let expectedEpoch: Int
+        let heard: ASRTranscription
+        let pauseMs: Double
+        let plan: ExecutionPlan
+        let stopped: Task<Void, Never>
+    }
+    private var redirect: Redirect?
     private var bargeBuffer = BargeBuffer()
     private var bargeChunks: AsyncStream<AudioChunk>.Continuation?
 
@@ -118,7 +145,8 @@ public actor VoiceSessionController {
 
     public func updateConfig(_ newConfig: VoiceSessionConfig) async {
         self.config = newConfig
-        await vad.updateSettings(newConfig.vadSettings)
+        endpointKind = .normal
+        await vad.updateSettings(listeningSettings)
     }
 
     public func setCallbacks(
@@ -137,7 +165,7 @@ public actor VoiceSessionController {
 
     /// Pre-loads Silero VAD + Parakeet v3 Core ML and warms up the microphone engine ahead of hotkey press.
     public func prepareAll(warmMic: Bool = true) async throws -> (vadLoadMs: Double, asrLoadMs: Double, asrWarmupMs: Double, micWarmMs: Double) {
-        onStatusCallback?("Загрузка Silero VAD и Parakeet v3 (Core ML)…")
+        onStatusCallback?("Загрузка распознавания речи…")
         await vad.updateSettings(config.vadSettings)
         let vadLoadMs = try await vad.initialize()
         let (asrLoadMs, asrWarmupMs) = try await asr.initialize(catalog: runtime.catalog)
@@ -145,7 +173,7 @@ public actor VoiceSessionController {
         if warmMic {
             micWarmMs = try microphone.warmUp()
         }
-        onStatusCallback?("Голос готов (Silero VAD + Parakeet v3)")
+        onStatusCallback?("Голос готов (Silero VAD + \(await asr.engineName))")
         return (vadLoadMs, asrLoadMs, asrWarmupMs, micWarmMs)
     }
 
@@ -163,6 +191,7 @@ public actor VoiceSessionController {
     func startListening(pushToTalk: Bool = false, using start: CaptureStart) async throws -> Double {
         if isListening { return 0 }
         self.pushToTalk = pushToTalk
+        redirect = nil
         endBargeIn()        // a question's answer or the next phrase takes the microphone over
         captureID += 1
         let id = captureID
@@ -176,7 +205,7 @@ public actor VoiceSessionController {
         speculationEpoch = epoch
         reuseContext = BatchWindowReuseContext()
         endpointKind = .normal
-        await vad.updateSettings(config.vadSettings)
+        await vad.updateSettings(listeningSettings)
         guard id == captureID else { throw CancellationError() }
         recordingStartInstant = ContinuousClock().now
         lastSpeechInstant = nil
@@ -199,6 +228,7 @@ public actor VoiceSessionController {
 
     /// Stops active capture while keeping the microphone warm. Speculation of the dropped phrase is cancelled and undone.
     public func stopListening() {
+        redirect = nil
         captureID += 1
         endBargeIn()
         endCapture()
@@ -297,9 +327,9 @@ public actor VoiceSessionController {
         interimTask = Task { [weak self] in
             while !Task.isCancelled {
                 // The pace follows heat, battery and Low Power Mode; «минимум» ⇒ no live text, only the final read.
-                let governed = LoadGovernor.now().interimIntervalMs
-                let base = await self?.interimBaseMs() ?? 300
-                let intervalMs = Int(max(base, governed ?? 1000))
+                let governor = LoadGovernor.now()
+                let governed = governor.interimIntervalMs
+                let intervalMs = await self?.nextInterimDelay(governor) ?? 1000
                 try? await Task.sleep(for: .milliseconds(intervalMs))
                 guard !Task.isCancelled, let self else { break }
                 if governed != nil { await self.runInterimPass() }
@@ -307,9 +337,18 @@ public actor VoiceSessionController {
         }
     }
 
-    /// Configured interval, slowed down as the phrase grows (see EndpointPolicy).
-    private func interimBaseMs() -> Double {
-        EndpointPolicy.interimIntervalMs(bufferSeconds: Double(activeRecordingBuffer.count) / 16_000, base: config.interimIntervalMs)
+    /// Schedule the first pass at the actual audio threshold (e.g. 700 ms), instead of
+    /// missing it at 600 ms and waking up after a short address has already ended.
+    private func nextInterimDelay(_ governor: LoadGovernor) -> Int {
+        guard let cadence = governor.interimIntervalMs else { return 1000 }
+        let bufferedMs = Double(activeRecordingBuffer.count) / 16
+        let interval = max(cadence, EndpointPolicy.interimIntervalMs(
+            bufferSeconds: bufferedMs / 1000, base: config.interimIntervalMs))
+        let remaining = max(config.minInterimAudioMs, governor.minInterimAudioMs) - bufferedMs
+        if lastInterimSampleCount == 0, remaining.isFinite, remaining > 0 {
+            return Int(min(max(remaining, 32), 1000))
+        }
+        return Int(interval)
     }
 
     /// The pause that ends the phrase follows what was heard so far.
@@ -317,7 +356,7 @@ public actor VoiceSessionController {
         let kind = EndpointPolicy.kind(text: text, plan: plan)
         guard kind != endpointKind else { return }
         endpointKind = kind
-        var settings = config.vadSettings
+        var settings = listeningSettings
         settings.silenceThresholdMs = EndpointPolicy.silenceMs(kind, base: config.vadSettings.silenceThresholdMs)
         await vad.updateSettings(settings)
     }
@@ -336,7 +375,7 @@ public actor VoiceSessionController {
         let snapshotSamples = activeRecordingBuffer
 
         guard let transcription = try? await asr.transcribe(snapshotSamples, reuse: reuseContext) else { return }
-        guard id == captureID, isListening, !Task.isCancelled, !transcription.normalizedText.isEmpty else { return }
+        guard id == captureID, isListening, !Task.isCancelled, !ignoreVoice(transcription.normalizedText) else { return }
 
         // The preview is memoized per text. Speculation only ever runs its allowed part early, and the final
         // transcript is always routed afresh, so the memo never decides what the command does.
@@ -356,7 +395,7 @@ public actor VoiceSessionController {
     private func previewPlan(_ text: String) async -> ExecutionPlan? {
         if let hit = previewMemo.cached(text) { return hit }
         let rt = runtime
-        let plan = await Task.detached(priority: .userInitiated) { rt.routeOnce(text) }.value
+        let plan = await Task.detached(priority: .userInitiated) { rt.previewSpeech(text) }.value
         previewMemo.store(text, plan)
         return plan
     }
@@ -396,7 +435,9 @@ public actor VoiceSessionController {
         guard id == captureID, isListening || inline else { return }
         // Window reads cost CPU: only when the governor allows full speed (no heat, no battery saving).
         let windowReads = LoadGovernor.now().level == .full && runtime.axHand.isTrusted()
-        let intent = SpeculativePlanner.intent(text: text, plan: plan, router: runtime.router, risk: engine.riskPolicy,
+        let intent: SpeculativeIntent = runtime.awaitingRoutineSteps || runtime.broker.pending != nil
+            ? .invalidate("confirming")
+            : SpeculativePlanner.intent(text: text, plan: plan, router: runtime.router, risk: engine.riskPolicy,
                                                axTrusted: windowReads)
         let (start, invalidated) = speculation.observe(intent, text: text, incomplete: incomplete, stableCount: config.earlyStartStableCount)
         speculationGate.set(revision: speculation.revision)
@@ -498,7 +539,13 @@ public actor VoiceSessionController {
             }
             // A cough or a door: nothing was said. Not a command (an empty text would reach the model), but the
             // hands-free session still has to hear the next phrase, so the UI gets an outcome without a run.
-            if transcription.normalizedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Noise the Russian recogniser writes as English («Yeah, yeah.», «No key.») is dropped the same way.
+            let heard = transcription.normalizedText
+            let corrected = SpeechTextProcessor.resolveSelfCorrection(heard)
+            let noiseCandidate: String
+            if case .corrected(_, let final, _) = corrected { noiseCandidate = final }
+            else { noiseCandidate = heard }
+            if runtime.broker.pending == nil && ignoreVoice(noiseCandidate) {
                 discardSpeculation()
                 onFinalCallback?(VoiceCommandOutcome(
                     rawTranscript: transcription.rawText, finalTranscript: "", selfCorrection: .unchanged(""),
@@ -507,7 +554,7 @@ public actor VoiceSessionController {
                 return
             }
             // A question is waiting for «да» / «нет»: this phrase is the answer and is not a command.
-            if runtime.broker.pending != nil, runtime.broker.handleSpoken(transcription.normalizedText) {
+            if runtime.broker.pending != nil, runtime.broker.handleSpoken(transcription.normalizedText, spoken: true) {
                 discardSpeculation()
                 if YesNo.isStopAll(transcription.normalizedText) { await runtime.stop() }
                 onStatusCallback?("Ответ: «\(transcription.normalizedText)»")
@@ -522,12 +569,13 @@ public actor VoiceSessionController {
             }
             // «отмени» on its own is a withdrawn phrase, unless there is a command to take back: then it is an undo.
             let wantsUndo = runtime.wantsUndo(transcription.normalizedText)
-            let correction: SelfCorrectionResult = wantsUndo ? .unchanged(transcription.normalizedText) : SpeechTextProcessor.resolveSelfCorrection(transcription.normalizedText)
+            let correction: SelfCorrectionResult = wantsUndo ? .unchanged(transcription.normalizedText) : corrected
             let resolvedText: String
             switch correction {
             case .unchanged(let t): resolvedText = t
             case .corrected(_, let t, _): resolvedText = t
             case .aborted:
+                runtime.engine.conversation.resetFollowUp()
                 let abortedOutcome = VoiceCommandOutcome(
                     rawTranscript: transcription.rawText,
                     finalTranscript: transcription.normalizedText,
@@ -557,7 +605,7 @@ public actor VoiceSessionController {
                                                   interimCount: interimHistory.count)
             timing.capture = LiveVoiceMarks(speechEnd: speechEndInstant, vadDetected: vadDetected,
                                             asrStarted: asrStarted, textReady: textReady)
-            await beginBargeIn()
+            await beginBargeIn(epoch: epochAtStart)
             // Starting the barge-in listener waits on the VAD: a stop or a newer capture in that gap still wins.
             let epochNow = await runtime.engine.stopEpoch
             guard id == captureID, epochNow == epochAtStart else {
@@ -565,8 +613,25 @@ public actor VoiceSessionController {
                 if !report.launches.isEmpty { await runtime.discardSpeculation(report) }
                 return
             }
+            let listener = bargeID
             let execOutcome = await runtime.run(command: resolvedText, voice: timing, speculation: report)
-            endBargeIn()
+            if listener == bargeID { endBargeIn() }
+            // Finish cancelling the previous command before activating the corrected target.
+            // A newer capture, a confirmation or another Stop always takes precedence.
+            if let next = redirect, next.capture == id {
+                redirect = nil
+                await next.stopped.value
+                if captureID == id, runtime.broker.pending == nil,
+                   let result = await runtime.engine.executeRedirect(next.plan, afterStop: next.expectedEpoch,
+                                                                   vadMs: next.pauseMs, asrMs: next.heard.durationMs) {
+                    onFinalCallback?(VoiceCommandOutcome(
+                        rawTranscript: next.heard.rawText, finalTranscript: next.plan.inputText,
+                        selfCorrection: .corrected(original: resolvedText, resolvedText: next.plan.inputText, marker: "лучше"),
+                        interimUpdates: [], vadPauseMs: next.pauseMs, vadComputeMs: 0,
+                        asrDurationMs: next.heard.durationMs, triggeredEarly: false, execution: result))
+                    return
+                }
+            }
             let voiceOutcome = VoiceCommandOutcome(
                 rawTranscript: transcription.rawText,
                 finalTranscript: resolvedText,
@@ -582,7 +647,7 @@ public actor VoiceSessionController {
         } catch {
             guard id == captureID else { return }
             discardSpeculation()
-            fail("Ошибка Parakeet v3: \(error.localizedDescription)")
+            fail("Ошибка распознавания: \(error.localizedDescription)")
         }
     }
 
@@ -598,13 +663,34 @@ public actor VoiceSessionController {
     static let bargeFillers: Set<String> = ["всё", "все", "это", "уже", "пожалуйста", "нет", "агент", "скайдрайв", "skydrive", "ну", "так", "ой"]
 
     public static func isBargeStop(_ text: String) -> Bool {
-        let tokens = FuzzyMatcher.normalize(text).split(separator: " ").map(String.init)
+        let command = SpeechTextProcessor.withoutAddress(text)
+        let tokens = FuzzyMatcher.normalize(command).split(whereSeparator: { $0 == " " || $0 == "." }).map(String.init)
         guard !tokens.isEmpty, tokens.count <= 4, tokens.contains(where: bargeStops.contains) else { return false }
         return tokens.allSatisfy { bargeStops.contains($0) || bargeFillers.contains($0) }
     }
 
+    /// During a task, accept only an explicit correction to an exact, locally known target.
+    /// Dictation, short fragments, fuzzy matches, URLs and multi-step requests cannot steer a live task.
+    nonisolated static func redirectPlan(_ raw: String, runtime: SkyDriveRuntime) -> ExecutionPlan? {
+        let words = EverydaySpeech.clean(SpeechTextProcessor.withoutAddress(raw))
+        guard let m = words.wholeMatch(of: /(?:нет лучше|ой лучше|стой лучше|стоп лучше|нет давай) ((?:открой|запусти) (.+)|(?:сделай )?(?:потише|тише|погромче|громче))/),
+              let plan = runtime.routeOnce(String(m.1)), plan.steps.count == 1,
+              let action = plan.steps.first?.action else { return nil }
+        switch action {
+        case .openApp(let app):
+            guard let target = m.2, plan.routeName == "app.open", plan.confidence >= 0.9,
+                  (app.aliases + [app.englishName, app.localizedName]).contains(where: {
+                      FuzzyMatcher.normalize($0) == FuzzyMatcher.normalize(String(target))
+                  }) else { return nil }
+        case .op(let call):
+            guard m.2 == nil, call.name == "vol.change" else { return nil }
+        default: return nil
+        }
+        return plan
+    }
+
     /// While the command runs: VAD on the same warm microphone, one short local read at the end of speech, no model.
-    private func beginBargeIn() async {
+    private func beginBargeIn(epoch: Int) async {
         guard Self.bargeInEnabled, !bargeActive, !isListening else { return }
         bargeID += 1
         let id = bargeID
@@ -618,22 +704,23 @@ public actor VoiceSessionController {
         bargeActive = true
         Task { [weak self] in
             for await chunk in stream {
-                guard let self, await self.consumeBarge(chunk, id: id) else { break }
+                guard let self, await self.consumeBarge(chunk, id: id, epoch: epoch) else { break }
             }
         }
     }
 
     private func endBargeIn() {
+        // Also invalidate a listener still waiting on vad.reset().
+        bargeID += 1
         guard bargeActive else { return }
         bargeActive = false
-        bargeID += 1
         bargeChunks?.finish()
         bargeChunks = nil
         bargeBuffer = BargeBuffer()
         if !isListening { microphone.stopRecording() }
     }
 
-    private func consumeBarge(_ chunk: AudioChunk, id: Int) async -> Bool {
+    private func consumeBarge(_ chunk: AudioChunk, id: Int, epoch: Int) async -> Bool {
         guard bargeActive, id == bargeID else { return false }
         guard let events = try? await vad.process(samples: chunk.samples), bargeActive, id == bargeID else { return bargeActive && id == bargeID }
         for speech in bargeBuffer.feed(chunk.samples, events: events) {
@@ -641,10 +728,23 @@ public actor VoiceSessionController {
             guard bargeActive, id == bargeID else { return false }
             if Self.isBargeStop(t.normalizedText) {
                 onStatusCallback?("Остановлено голосом: «\(t.normalizedText)»")
-                await runtime.stop()
                 endBargeIn()
+                await runtime.stop()
                 return false
             }
+            guard !pushToTalk, runtime.broker.pending == nil,
+                  let plan = Self.redirectPlan(t.normalizedText, runtime: runtime),
+                  await runtime.engine.stopEpoch == epoch,
+                  bargeActive, id == bargeID, runtime.broker.pending == nil else { continue }
+            let pause = events.compactMap { event -> Double? in
+                if case .speechEnded(let last, let end, _) = event { return Double(end - last) / 16 }
+                return nil
+            }.last ?? config.vadSettings.silenceThresholdMs
+            let rt = runtime
+            redirect = Redirect(capture: captureID, expectedEpoch: epoch + 1, heard: t,
+                                pauseMs: pause, plan: plan, stopped: Task { await rt.stop() })
+            endBargeIn()
+            return false
         }
         return true
     }
@@ -652,15 +752,17 @@ public actor VoiceSessionController {
     // MARK: - Deterministic audio stream replay (for 20-command Russian benchmark & VAD sweep)
 
     /// Replays a 16 kHz Float32 audio buffer frame-by-frame through the EXACT real Silero VAD +
-    /// real Parakeet v3 Core ML + real CommandRouter + optional real ExecutionEngine pipeline.
+    /// the installed recognizer and the same dialogue pipeline as a live utterance. Fixed pauses remain available for calibration.
     public func replayAudioStream(
         samples16k: [Float],
         executeAction: Bool = true,
-        runInterimPasses: Bool = true
+        runInterimPasses: Bool = true,
+        adaptiveEndpoint: Bool = false
     ) async throws -> [VoiceCommandOutcome] {
         await vad.reset()
-        await vad.updateSettings(config.vadSettings)
+        await vad.updateSettings(listeningSettings)
 
+        endpointKind = .normal
         let step = config.vadSettings.subFrameSamples // 512 samples = 32 ms
         let interimStepSamples = Int(config.interimIntervalMs * 16.0)
         let minInterimSamples = Int(config.minInterimAudioMs * 16.0)
@@ -700,17 +802,12 @@ public actor VoiceSessionController {
                     let finalText: String
                     switch correction {
                     case .unchanged(let t), .corrected(_, let t, _):
-                        finalText = t
-                        if !executeAction {
+                        finalText = ignoreVoice(t) ? "" : t
+                        if finalText.isEmpty {
+                            if !report.launches.isEmpty { await runtime.discardSpeculation(report) }
                             execOutcome = nil
-                        } else if report.isEmpty {
-                            execOutcome = await runtime.engine.executeVoice(
-                                text: finalText,
-                                vadPauseMs: vadPauseMs,
-                                asrMs: transcription.durationMs,
-                                interimCount: localInterims.count,
-                                using: runtime.router
-                            )
+                        } else if !executeAction {
+                            execOutcome = nil
                         } else {
                             execOutcome = await runtime.run(
                                 command: finalText,
@@ -718,6 +815,7 @@ public actor VoiceSessionController {
                                 speculation: report)
                         }
                     case .aborted:
+                        if executeAction { runtime.engine.conversation.resetFollowUp() }
                         finalText = transcription.normalizedText
                         execOutcome = nil
                         if !report.launches.isEmpty { await runtime.discardSpeculation(report) }
@@ -740,6 +838,10 @@ public actor VoiceSessionController {
                     localReuse = BatchWindowReuseContext()
                     lastInterimSampleCount = 0
                     speechActive = false
+                    if adaptiveEndpoint {
+                        endpointKind = .normal
+                        await vad.updateSettings(listeningSettings)
+                    }
                     resetSpeculation()
                     speculationEpoch = await runtime.engine.stopEpoch
                 }
@@ -752,11 +854,14 @@ public actor VoiceSessionController {
                 lastInterimSampleCount = utteranceBuffer.count
                 if let interimASR = try? await asr.transcribe(utteranceBuffer, reuse: localReuse),
                    !interimASR.normalizedText.isEmpty {
-                    let plan = runtime.router.route(interimASR.normalizedText)
+                    let plan = runtime.previewSpeech(interimASR.normalizedText)
+                    if adaptiveEndpoint { await adaptEndpoint(text: interimASR.normalizedText, plan: plan) }
                     let upd = interimUpdate(interimASR, plan: plan)
                     localInterims.append(upd)
                     if speculating {
-                        await speculate(on: interimASR.normalizedText, plan: plan, incomplete: upd.isIncomplete, id: captureID, inline: true)
+                        if !ignoreVoice(interimASR.normalizedText) {
+                            await speculate(on: interimASR.normalizedText, plan: plan, incomplete: upd.isIncomplete, id: captureID, inline: true)
+                        }
                     }
                 }
             }

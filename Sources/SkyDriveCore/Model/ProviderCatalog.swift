@@ -50,10 +50,12 @@ public enum ProviderCatalog {
             fastPatterns: ["^gpt-[\\d.]+-mini$", "^gpt-4o-mini$"], smartPatterns: ["^gpt-[\\d.]+$", "^gpt-4o$"]),
         ProviderPreset(
             id: .groq, title: "Groq", baseURL: "https://api.groq.com/openai/v1",
-            fastModel: "meta-llama/llama-4-scout-17b-16e-instruct", smartModel: "openai/gpt-oss-120b",
+            // Fast: a model that writes several tool calls in one answer (the prompt asks for that). Groq's own table says
+            // gpt-oss does not do parallel tool calls and does not list Llama 4 Scout for tool use; Llama 3.3 70B does both.
+            fastModel: "llama-3.3-70b-versatile", smartModel: "openai/gpt-oss-120b",
             keyHint: "gsk_…", keyURL: "https://console.groq.com/keys",
             badges: ["Максимальная скорость", "Бесплатный тариф"], needsKey: true, envVars: ["GROQ_API_KEY"],
-            fastPatterns: ["llama-4-scout", "gpt-oss-20b", "llama-3\\.3-70b"], smartPatterns: ["gpt-oss-120b", "llama-3\\.3-70b", "llama-4-maverick"]),
+            fastPatterns: ["llama-3\\.3-70b", "llama-4-scout", "gpt-oss-20b"], smartPatterns: ["gpt-oss-120b", "llama-3\\.3-70b", "llama-4-maverick"]),
         ProviderPreset(
             id: .xai, title: "xAI Grok (SpaceXSI)", baseURL: "https://api.x.ai/v1",
             fastModel: "grok-4.7", smartModel: "grok-4.7",

@@ -13,6 +13,11 @@ public final class AccessibilityHand: Sendable {
         snapshotEngine.latestSnapshot()?.elements.first { $0.ref == ref }?.title
     }
 
+    /// Element `ref` of the latest snapshot: its title and its role, read together.
+    public func element(ref: Int) -> SnapshotElement? {
+        snapshotEngine.latestSnapshot()?.elements.first { $0.ref == ref }
+    }
+
     /// On-screen frame of element `ref` in the latest snapshot (global coordinates, origin top-left).
     public func elementFrame(ref: Int) -> CGRect? {
         snapshotEngine.latestSnapshot()?.elements.first { $0.ref == ref }?.frame

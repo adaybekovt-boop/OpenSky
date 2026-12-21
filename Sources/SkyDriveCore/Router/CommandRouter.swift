@@ -27,9 +27,62 @@ public struct CommandRouter: Sendable {
     }
 
     public func route(_ rawInput: String) -> ExecutionPlan? {
+        if library != nil {
+            if !policy.simpleOnly, let scene = SceneRequest.parse(rawInput) { return scene.plan(rawInput, hasModel: false) }
+            let clean = EverydaySpeech.clean(rawInput)
+            if EverydaySpeech.explanationOnly(rawInput) && !SpokenReminder.isRecall(clean) {
+                return policy.simpleOnly ? nil : EverydaySpeech.say(rawInput, "Для объяснения подключи модель в настройках. Ничего не меняю.")
+            }
+            if SpokenReminder.isRecall(clean) {
+                return policy.simpleOnly ? nil : EverydaySpeech.say(rawInput, "Не нашёл ответа в текущем разговоре.")
+            }
+            if let direct = EverydaySpeech.direct(rawInput, tables: library?.tables ?? .empty) { return direct }
+        }
         if let plan = localDialoguePlan(rawInput) { return plan }
+        if library != nil {
+            let canonical: String?
+            switch EverydaySpeech.clean(rawInput) {
+            case "новую вкладку","еще вкладку","новый таб": canonical = "открой новую вкладку"
+            case let phrase where phrase.wholeMatch(of: /открой последн[еиюяуй]{2,4} (?:файл )?из загрузок/) != nil:
+                canonical = "открой последнюю загрузку"
+            default: canonical = nil
+            }
+            if let canonical, let p = originalRoute(canonical), p.steps.count == 1 {
+                return ExecutionPlan(inputText: rawInput, routeName: p.routeName, confidence: p.confidence, steps: p.steps,
+                                     commandID: p.commandID, say: p.say, declaredRisk: p.declaredRisk)
+            }
+        }
         guard let plan = originalRoute(rawInput) else { return nil }
+        // A fuzzy calendar or focus-mode template must never turn a question into a write.
+        if plan.steps.contains(where: { step in
+            if case .op(let op) = step.action { return ["calendar.new_event","dnd.set","reminders.add"].contains(op.name) }
+            return false
+        }), EverydaySpeech.clean(rawInput).firstMatch(of: /^(?:а |ну |скажи |подскажи )*(?:какие|что|какая|когда|где|зачем|почему|сколько|есть ли|будет ли|кто)\s/) != nil {
+            return nil
+        }
         if policy.simpleOnly, !SimpleCommand.accepts(plan, raw: rawInput) { return nil }
+        if plan.steps.count == 1, case .op(var op) = plan.steps[0].action, op.name == "fs.recent",
+           EverydaySpeech.clean(rawInput).contains("вчера") {
+            op.args["recent_days"] = "1"
+            op.args["period"] = "yesterday"
+            return EverydaySpeech.plan(rawInput, plan.routeName, op, "Вчерашние документы")
+        }
+        if plan.steps.count == 1, case .op(var op) = plan.steps[0].action,
+           ["weather.get","schedule.read"].contains(op.name) {
+            let original = op
+            let words = EverydaySpeech.clean(rawInput).components(separatedBy: " ")
+            let days = Set(words.compactMap { EverydaySpeech.days[$0] })
+            let parts = Set(words.compactMap { EverydaySpeech.parts[$0] })
+            if days.count > 1 || parts.count > 1 { return nil }
+            if let day = days.first { op.args["day"] = day }
+            if op.name == "weather.get" {
+                if let part = parts.first { op.args["part"] = part }
+                else if let day = days.first, day != "today", op["part"] == "now" { op.args["part"] = "all" }
+            }
+            if op != original {
+                return EverydaySpeech.plan(rawInput, plan.routeName, op, plan.steps[0].description)
+            }
+        }
         return plan
     }
 
@@ -178,6 +231,17 @@ public struct CommandRouter: Sendable {
     // MARK: - When a confident match is still not safe to run
 
     private static let messengers = ["телеграм", "telegram", "слак", "slack", "вотсап", "whatsapp", "вацап", "дискорд", "discord", "вайбер", "viber", "сигнал", "signal", "инстаграм", "instagram", "фейсбук", "facebook"]
+    private static let chatApps = [
+        "gpt", "гпт", "джипити", "жпт", "жпти", "джпт", "чатгпт", "chatgpt", "codex", "кодекс", "gemini", "джемини", "джемина", "джемены",
+        "claude", "клод", "perplexity", "перплексити", "copilot", "копилот", "deepseek", "дипсик", "grok", "грок", "алиса", "гигачат",
+    ]
+    private static let notAPerson: Set<String> = [
+        "чат", "чату", "чата", "чате", "ещё", "еще", "ему", "ей", "им", "тут", "там", "туда", "сюда", "это", "этот", "привет", "новый", "новое",
+        // «отправь ещё раз», «отправь это снова»
+        "снова", "опять", "повторно", "заново", "раз", "эту", "его", "ее", "её", "их",
+        "сейчас", "потом", "все", "всё", "запрос", "промпт", "промт", "текст", "сообщение", "ответ", "трек", "again", "it", "this",
+    ]
+    private static let messagesWords = ["сообщени", "смс", "sms", "imessage", "имесседж", "айметсадж", "аймесседж", "месседж", "message", "эсэмэс"]
     private static let hedges: Set<String> = [
         "если", "только", "пока", "когда", "чтобы", "кроме", "сначала", "вместо", "лучше", "возможно", "или", "не", "нет", "ни", "без",
         "никогда", "оставь", "боюсь", "вдруг", "наверное", "может",
@@ -204,6 +268,12 @@ public struct CommandRouter: Sendable {
         let isSend = id == "msg.send" || id == "mail.to"
         // «напиши диме в телеграм…»: the command sends iMessage / mail, not Slack or Telegram.
         if isSend, Self.messengers.contains(where: { normalized.contains($0) }) { return true }
+        // «отправь в чат gpt привет», «открой новый чат в ChatGPT»: an AI chat app, not iMessage. The model does it on screen.
+        if id.hasPrefix("msg."), Self.chatApps.contains(where: { normalized.contains($0) }) { return true }
+        // «отправь чату …», «напиши еще …»: the person slot caught a word, not a name.
+        if isSend, let to = m.bindings["to"]?.raw, RuMorph.tokenize(to).contains(where: { Self.notAPerson.contains($0.norm) }) { return true }
+        // «новый чат» alone is a new chat in whatever app is open; Messages only when it is named.
+        if id == "msg.new", !Self.messagesWords.contains(where: { normalized.contains($0) }) { return true }
         // «отправь письмо клиенту только завтра утром»: the text slot holds a schedule or a condition, not the message.
         if isSend, let text = m.bindings["text"]?.raw, let first = RuMorph.tokenize(text).first, Self.notAMessage.contains(first.norm) { return true }
         // Conditions and doubts around a command that cannot be undone («если…», «только…», «я боюсь что… нет»).
@@ -225,6 +295,15 @@ public struct CommandRouter: Sendable {
         // Tab commands drive the Chromium browsers and Safari (it has its own backend); Firefox has none.
         if m.command.steps.contains(where: { $0.op.hasPrefix("br.") }),
            ["firefox", "файрфокс", "фаерфокс"].contains(where: { normalized.contains($0) }) { return true }
+        // Descriptive/temporal file requests («найди тот документ, который я вчера делал», «а где мой файл?»)
+        // must not look for a file literally named «который я вчера делал».
+        if (id == "fs.open_named_file" || id == "fs.reveal_named" || id == "fs.open_named_folder"),
+           IntentClassifier.isDescriptiveFileQuery(normalized) { return true }
+        // «Мне это больше не нужно» refers to an object on screen/in context, not aborting the voice agent.
+        if id == "agent.stop",
+           ["больше не нужн", "уже не нужн", "больше не надо", "мне это не нужн", "это больше не нужн"].contains(where: { normalized.contains($0) }) {
+            return true
+        }
         return false
     }
 

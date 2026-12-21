@@ -1,20 +1,24 @@
 import AppKit
 import SwiftUI
 
-/// The agent's sticky notes: small tilted cards next to what they are about. A click removes one;
-/// they also go away after 10 minutes, on «убери стикеры», and never pile up past six.
+/// The agent's sticky notes: small tilted cards next to what they are about. They stay until the person closes one
+/// with the × that shows on hover, or says «убери стикеры». Past twelve the oldest makes room.
 @MainActor
 final class StickerBoard {
     private var panels: [NSPanel] = []
-    static let lifetime: TimeInterval = 600
-    static let maxCount = 6
-    static let width: CGFloat = 220
+    static let maxCount = 12
+    static let width: CGFloat = 190
+    /// The × sits in this corner (top right of the panel, in points).
+    static let closeZone: CGFloat = 46
+    /// When the last one was put up: the error line of a run whose answer is already pinned is not shown on top of it.
+    private(set) var lastPlaced: Date = .distantPast
 
     /// `near` is a global AX rect (origin top-left of the primary screen); nil puts it under the island.
     func place(_ text: String, near: CGRect?) {
         if panels.count >= Self.maxCount { remove(panels[0], animated: false) }
         let tilt = [-3.0, 2.2, -1.6, 2.8][panels.count % 4]
-        let host = NSHostingView(rootView: StickerView(text: text, tilt: tilt))
+        let hover = StickerHover()
+        let host = NSHostingView(rootView: StickerView(text: text, tilt: tilt, hover: hover))
         let size = host.fittingSize
         let frame = Self.frame(for: size, near: near.flatMap(Self.cocoaRect), index: panels.count)
 
@@ -29,7 +33,8 @@ final class StickerBoard {
         host.frame = NSRect(origin: .zero, size: frame.size)
         let click = ClickCatcher(frame: host.frame)
         click.addSubview(host)
-        click.onClick = { [weak self, weak p] in if let p { self?.remove(p, animated: true) } }
+        click.onHover = { hover.on = $0 }
+        click.onClose = { [weak self, weak p] in if let p { self?.remove(p, animated: true) } }
         p.contentView = click
         RecordingVisibility.register(p)
 
@@ -44,11 +49,11 @@ final class StickerBoard {
             p.animator().setFrame(frame, display: true)
         }
         panels.append(p)
+        lastPlaced = Date()
         Sounds.play(.sticker)
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.lifetime) { [weak self, weak p] in
-            if let p { self?.remove(p, animated: true) }
-        }
     }
+
+    var count: Int { panels.count }
 
     func clear() { for p in panels { remove(p, animated: true) } }
 
@@ -93,19 +98,42 @@ final class StickerBoard {
     }
 }
 
+/// Whether the pointer is over the sticker: the × shows only then.
+@MainActor
+final class StickerHover: ObservableObject {
+    @Published var on = false
+}
+
+/// Hover shows the ×; only a click on the × closes the note, so a stray click on it loses nothing.
 private final class ClickCatcher: NSView {
-    var onClick: (() -> Void)?
-    override func mouseUp(with event: NSEvent) { onClick?() }
+    var onHover: ((Bool) -> Void)?
+    var onClose: (() -> Void)?
+    private var area: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area { removeTrackingArea(area) }
+        let a = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(a)
+        area = a
+    }
+    override func mouseEntered(with event: NSEvent) { onHover?(true) }
+    override func mouseExited(with event: NSEvent) { onHover?(false) }
+    override func mouseUp(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if p.x >= bounds.width - StickerBoard.closeZone, p.y >= bounds.height - StickerBoard.closeZone { onClose?() }
+    }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 struct StickerView: View {
     let text: String
     let tilt: Double
+    @ObservedObject var hover: StickerHover
 
     var body: some View {
         Text(text)
-            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
             .foregroundStyle(Color(red: 0.23, green: 0.18, blue: 0.05))
             .multilineTextAlignment(.leading)
             .lineSpacing(1.5)
@@ -127,6 +155,17 @@ struct StickerView: View {
                     .frame(width: 46, height: 12)
                     .rotationEffect(.degrees(-tilt * 1.5))
                     .offset(y: -5)
+            }
+            .overlay(alignment: .topTrailing) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 20, height: 20)
+                    .background(Circle().fill(Color.black.opacity(0.62)))
+                    .offset(x: 7, y: -7)
+                    .opacity(hover.on ? 1 : 0)
+                    .animation(.easeOut(duration: 0.12), value: hover.on)
+                    .accessibilityLabel("Убрать стикер")
             }
             .rotationEffect(.degrees(tilt))
             .padding(18)

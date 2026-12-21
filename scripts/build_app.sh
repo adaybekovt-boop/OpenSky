@@ -8,8 +8,20 @@ echo "Building SkyDriveApp (release)..."
 swift build -c release -j "${JOBS:-2}" --product SkyDriveApp
 
 BIN_PATH="$ROOT_DIR/.build/release/SkyDriveApp"
-APP_DIR="$ROOT_DIR/build/SkyDrive.app"
-rm -rf "$APP_DIR"
+OUTPUT_DIR="${SKYDRIVE_OUTPUT_DIR:-$ROOT_DIR/build}"
+mkdir -p "$OUTPUT_DIR"
+DESTINATION="$OUTPUT_DIR/SkyDrive.app"
+STAGING="$(mktemp -d "$OUTPUT_DIR/.staging.XXXXXX")"
+APP_DIR="$STAGING/SkyDrive.app"
+cleanup_stage() {
+    if [[ -d "$STAGING/previous.app" && ! -e "$DESTINATION" ]]; then
+        mv "$STAGING/previous.app" "$DESTINATION" || return
+    fi
+    if [[ -d "$STAGING" && ! -e "$STAGING/previous.app" ]]; then
+        rm -rf "$STAGING"
+    fi
+}
+trap cleanup_stage EXIT
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/SkyDrive"
@@ -18,6 +30,11 @@ cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/SkyDrive"
 mkdir -p "$APP_DIR/Contents/Resources/commands"
 cp "$ROOT_DIR"/Commands/*.json "$APP_DIR/Contents/Resources/commands/"
 cp "$ROOT_DIR/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+cp "$ROOT_DIR/Resources/LogoMark.png" "$APP_DIR/Contents/Resources/LogoMark.png"
+# ONNX Runtime for GigaAM speech recognition (scripts/fetch_onnxruntime.sh puts it in Vendor/).
+[ -f "$ROOT_DIR/Vendor/onnxruntime/libonnxruntime.dylib" ] || "$ROOT_DIR/scripts/fetch_onnxruntime.sh"
+mkdir -p "$APP_DIR/Contents/Frameworks"
+cp "$ROOT_DIR/Vendor/onnxruntime/libonnxruntime.dylib" "$APP_DIR/Contents/Frameworks/libonnxruntime.dylib"
 mkdir -p "$APP_DIR/Contents/Resources/Sounds"
 cp "$ROOT_DIR"/Resources/Sounds/*.wav "$APP_DIR/Contents/Resources/Sounds/"
 
@@ -90,6 +107,14 @@ else
     echo "No SkyDrive Local Signing identity in $SIGN_KC. Restore it, or build ad-hoc on purpose with SKYDRIVE_ADHOC=1." >&2
     exit 1
 fi
+# A failed build, signature or self-test leaves the working copy untouched.
+if [[ "${SKYDRIVE_VERIFY_AGENT:-0}" == "1" ]]; then
+    (cd / && "$APP_DIR/Contents/MacOS/SkyDrive" --selftest "фокус")
+fi
+if [[ -e "$DESTINATION" ]]; then mv "$DESTINATION" "$STAGING/previous.app"; fi
+mv "$APP_DIR" "$DESTINATION"
+APP_DIR="$DESTINATION"
+if [[ -d "$STAGING/previous.app" ]]; then rm -rf "$STAGING/previous.app"; fi
 echo "Built app bundle: $APP_DIR ($VERSION, build $BUILD_NUMBER)"
 
 # A release archive for GitHub: SkyDrive-<version>.zip, the name the updater looks for.

@@ -28,7 +28,17 @@ public final class OpenAICompatibleProvider: ModelProvider, Sendable {
         self.apiKey = apiKey
         self.modelID = model
         self.name = name ?? ProviderCatalog.preset(id).title
-        self.capabilities = ProviderCatalog.capabilities(for: id, model: model)
+        var caps = ProviderCatalog.capabilities(for: id, model: model)
+        if id == .custom, ["gpt-oss-120b", "openai/gpt-oss-120b"].contains(model.lowercased()) {
+            caps.supportsVision = false
+            caps.slicesPrompt = true
+            caps.stripsReasoningTags = true
+            if URL(string: baseURL)?.host?.lowercased() == "api.cerebras.ai" {
+                caps.supportsReasoningEffort = true
+                caps.supportsCompletionBudget = true
+            }
+        }
+        self.capabilities = caps
         switch ProviderCatalog.validate(baseURL: baseURL) {
         case .ok(let url):
             self.baseURL = url

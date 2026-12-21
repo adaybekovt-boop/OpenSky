@@ -11,7 +11,9 @@ struct ChaosTests {
     }
 
     private func pasteAndSend(_ text: String = "привет") -> ExecutionPlan {
-        vmPlan([(id: "p", op: OpCall("text.paste", ["text": text, "submit": "1"]), text: "Вставить и отправить")])
+        // A risky key aimed at the front window (a prompt pasted into an AI chat no longer asks, so it stands in for one
+        // that does): the «да» is bound to the window in front.
+        vmPlan([(id: "p", op: OpCall("keys.press", ["combo": "cmd+delete", "text": text]), text: "Вставить и отправить")])
     }
 
     private func names(_ mac: VirtualMac) -> [String] { mac.records.compactMap { $0.args["name"] } }

@@ -69,7 +69,9 @@ struct ProviderCatalogTests {
         let none = ProviderCatalog.pickModels(for: .groq, available: ["something-else"])
         #expect(none.fast == ProviderCatalog.preset(.groq).fastModel)
         let groq = ProviderCatalog.pickModels(for: .groq, available: ["llama-3.3-70b-versatile", "meta-llama/llama-4-scout-17b-16e-instruct", "openai/gpt-oss-120b", "whisper-large-v3"])
-        #expect(groq.fast.contains("llama-4-scout") && groq.smart == "openai/gpt-oss-120b")
+        #expect(groq.fast == "llama-3.3-70b-versatile" && groq.smart == "openai/gpt-oss-120b")
+        // Without Llama 3.3 the next pick is Scout, and gpt-oss-20b (no parallel tool calls) only as the last resort.
+        #expect(ProviderCatalog.pickModels(for: .groq, available: ["meta-llama/llama-4-scout-17b-16e-instruct", "openai/gpt-oss-20b"]).fast.contains("llama-4-scout"))
     }
 
     @Test("capabilities follow the service and the model")
@@ -156,6 +158,20 @@ private func field(_ v: JSONValue, _ k: String) -> JSONValue? { v.object?[k] }
 
 @Suite("OpenAI wire format")
 struct OpenAIWireTests {
+    @Test func scopedReasoningBudget() {
+        let name = "gpt-oss-120b"
+        let provider = OpenAICompatibleProvider(apiKey: nil, model: name, baseURL: "https://api.cerebras.ai/v1", providerID: .custom)
+        let caps = provider.capabilities
+        #expect(!caps.supportsVision && caps.slicesPrompt && caps.stripsReasoningTags)
+        let req = request()
+        let body = OpenAIWire.body(req, model: name, capabilities: caps)
+        #expect(field(body, "reasoning_effort") == .string("low"))
+        #expect(field(body, "max_completion_tokens") == .number(Double(req.maxTokens)))
+        let custom = OpenAICompatibleProvider(apiKey: nil, model: name, baseURL: "https://example.org/v1", providerID: .custom)
+        #expect(!custom.capabilities.supportsCompletionBudget)
+        #expect(field(OpenAIWire.body(req, model: name, capabilities: custom.capabilities), "max_completion_tokens") == nil)
+    }
+
     @Test("tool_choice follows the host: required only where it is accepted, and never after a refusal")
     func toolChoice() {
         #expect(field(OpenAIWire.body(request(), model: "m"), "tool_choice") == .string("required"))

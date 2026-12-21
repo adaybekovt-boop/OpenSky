@@ -134,19 +134,44 @@ struct PIMOps: OperationHandler {
         case "reminders.add":
             let text = try OpArgs.string(op, "text")
             var due = ""
-            if let secs = op.args["in_seconds"].flatMap(Int.init) {
+            var stamp = ""
+            if op["hour"] != nil {
+                guard let date = SpokenReminder.due(op) else {
+                    throw HandError.actionFailed("Это время уже прошло или недоступно. Назови другое время.")
+                }
+                let seconds = max(1, Int(date.timeIntervalSinceNow.rounded()))
+                due = ", due date:((current date) + \(seconds))"
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "ru_RU")
+                formatter.dateFormat = "d MMM, HH:mm"
+                stamp = formatter.string(from: date) + " · "
+            } else if let secs = op.args["in_seconds"].flatMap(Int.init) {
                 due = ", due date:((current date) + \(secs))"
+                stamp = "Через \(SlotResolver.formatDuration(secs)) · "
             }
             _ = try await ctx.hands.script.runSource("""
             tell application "Reminders"
               make new reminder with properties {name:\(quoteAS(text))\(due)}
             end tell
             """, onFirstAction: ctx.onFirstAction)
-            return HandActionResult(tier: .appScript, summary: "Напоминание: \(text.prefix(50))")
+            let message = "Напоминание: \(stamp)\(text.prefix(90))"
+            var result = HandActionResult(tier: .appScript, summary: message, reply: message)
+            result.keepNote = true
+            return result
         case "calendar.new_event":
             let title = try OpArgs.string(op, "title")
-            let startIn = op.args["in_seconds"].flatMap(Int.init) ?? 3600
+            let startIn: Int
+            if op["hour"] != nil {
+                guard let date = SpokenReminder.due(op) else {
+                    throw HandError.actionFailed("Это время уже прошло или недоступно. Назови другое время.")
+                }
+                startIn = max(1, Int(date.timeIntervalSinceNow.rounded()))
+            } else if let seconds = op["in_seconds"].flatMap(Int.init), (1...31_622_400).contains(seconds) {
+                startIn = seconds
+            } else { throw HandError.actionFailed("Уточни дату и время встречи.") }
             let dur = op.args["duration"].flatMap(Int.init) ?? 3600
+            guard (1...86400).contains(dur) else { throw HandError.actionFailed("Уточни длительность встречи.") }
+            let start = Date().addingTimeInterval(Double(startIn))
             _ = try await ctx.hands.script.runSource("""
             tell application "Calendar"
               tell (first calendar whose writable is true)
@@ -156,7 +181,13 @@ struct PIMOps: OperationHandler {
               activate
             end tell
             """, onFirstAction: ctx.onFirstAction)
-            return HandActionResult(tier: .appScript, summary: "Событие: \(title.prefix(40))")
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "ru_RU")
+            formatter.dateFormat = "d MMM, HH:mm"
+            let message = "\(formatter.string(from: start)) · \(title.prefix(72)) · \(SlotResolver.formatDuration(dur))"
+            var result = HandActionResult(tier: .appScript, summary: message, reply: message)
+            result.keepNote = true
+            return result
         case "mail.compose":
             var comps = URLComponents()
             comps.scheme = "mailto"
@@ -180,16 +211,50 @@ struct PIMOps: OperationHandler {
         case "msg.send":
             let to = try OpArgs.string(op, "to"), text = try OpArgs.string(op, "text")
             if !ctx.confirmed { throw HandError.actionFailed("Отправка требует подтверждения") }
+            // Only to someone Messages already knows (or a real phone number / e-mail): never to a new «contact» made of
+            // a misheard word («чату», «еще»), which iMessage would create and try to reach.
+            guard let handle = try await Self.knownHandle(for: to, ctx: ctx) else {
+                throw HandError.actionFailed("В Сообщениях нет контакта «\(to)». Ничего не отправлено.")
+            }
             _ = try await ctx.hands.script.runSource("""
             tell application "Messages"
-              set svc to 1st service whose service type = iMessage
-              send \(quoteAS(text)) to buddy \(quoteAS(to)) of svc
+              set svc to 1st account whose service type = iMessage
+              send \(quoteAS(text)) to participant \(quoteAS(handle)) of svc
             end tell
             """, onFirstAction: ctx.onFirstAction)
             return HandActionResult(tier: .appScript, summary: "Отправлено: \(to)")
         default:
             throw HandError.unsupported("Неизвестная операция \(op.name)")
         }
+    }
+
+    /// A phone number or e-mail as given, or the handle of a Messages participant whose name matches `to`.
+    static func knownHandle(for to: String, ctx: ExecContext) async throws -> String? {
+        let t = to.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.contains("@"), t.contains(".") { return t }
+        let digits = t.filter(\.isNumber)
+        if digits.count >= 7, t.allSatisfy({ $0.isNumber || " +-()".contains($0) }) { return t }
+        let out = try await ctx.hands.script.runSource("""
+        tell application "Messages"
+          set out to ""
+          repeat with p in participants
+            try
+              set out to out & (name of p) & tab & (handle of p) & linefeed
+            end try
+          end repeat
+          return out
+        end tell
+        """, onFirstAction: nil)
+        let want = t.lowercased().replacingOccurrences(of: "ё", with: "е")
+        for line in out.split(separator: "\n") {
+            let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { continue }
+            let name = parts[0].lowercased().replacingOccurrences(of: "ё", with: "е")
+            // «Маше» finds «Маша Иванова»: the first word's stem, at least 3 letters.
+            let stem = String(want.prefix(max(3, want.count - 1)))
+            if name == want || name.split(separator: " ").contains(where: { $0.hasPrefix(stem) }) { return parts[1] }
+        }
+        return nil
     }
 
     static func html(_ s: String) -> String {

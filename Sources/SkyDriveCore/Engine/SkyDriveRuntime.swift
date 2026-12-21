@@ -11,6 +11,7 @@ public final class SkyDriveRuntime: Sendable {
     public let axHand: AccessibilityHand
     public let scriptHand: ScriptHand
     public let library: CommandLibrary?
+    let voiceRoutines: VoiceRoutines?
     /// Where «да» comes from: voice, Enter, the card's button.
     public let broker = ConfirmationBroker()
     public let memory: PlanMemory?
@@ -42,6 +43,16 @@ public final class SkyDriveRuntime: Sendable {
         routeMemo.value(text, policy: router.policy.simpleOnly ? "simple" : "all") { router.route($0) }
     }
 
+    /// Only used to preview speech. The final pass still checks context and permissions.
+    func previewSpeech(_ raw: String) -> ExecutionPlan? {
+        guard !SpeechTextProcessor.isAddressOnly(raw) else { return nil }
+        let command = SpeechTextProcessor.withoutAddress(raw)
+        if let request = SceneRequest.parse(command) {
+            return request.plan(command, hasModel: modelAgent != nil)
+        }
+        return voiceRoutines?.previewInvocation(command) ?? routeOnce(command)
+    }
+
     public init(
         catalog: AppCatalog,
         store: SQLiteStore?,
@@ -49,7 +60,8 @@ public final class SkyDriveRuntime: Sendable {
         snapshotEngine: any WindowSnapshotEngine = SwiftAXSnapshotEngine(),
         library: CommandLibrary? = CommandLibrary.load(knownOps: OpRegistry.allKnownOps),
         stepLogURL: URL? = nil,
-        registry: OpRegistry = .standard
+        registry: OpRegistry = .standard,
+        routineStore: RoutineStore? = nil
     ) {
         self.memory = store.map { PlanMemory(store: $0) }
         self.stepLog = stepLogURL.map { StepLog(url: $0) }
@@ -57,6 +69,7 @@ public final class SkyDriveRuntime: Sendable {
         self.store = store
         self.traceRecorder = traceRecorder
         self.library = library
+        self.voiceRoutines = routineStore.map { VoiceRoutines(store: $0, catalog: catalog) }
         self.router = CommandRouter(catalog: catalog, library: library)
         self.axHand = AccessibilityHand(snapshotEngine: snapshotEngine)
         self.scriptHand = ScriptHand()
@@ -88,7 +101,8 @@ public final class SkyDriveRuntime: Sendable {
         let catalog: AppCatalog
 
         if !rescanApps, let store, let cached = try? await store.loadApps(), !cached.isEmpty {
-            catalog = AppCatalog(entries: cached)
+            // A new build may add spoken aliases. Reuse the scan without freezing yesterday's vocabulary.
+            catalog = AppCatalog(entries: cached.map(AppScanner.withCurrentAliases))
         } else {
             catalog = scanner.scan(progress: scanProgress)
             if let store {
@@ -99,7 +113,7 @@ public final class SkyDriveRuntime: Sendable {
         let recorder = TraceRecorder(logFileURL: traceLogURL)
         let runtime = SkyDriveRuntime(catalog: catalog, store: store, traceRecorder: recorder,
                                       library: .load(includeUser: includeUserCommands, knownOps: OpRegistry.allKnownOps),
-                                      stepLogURL: stepLogURL)
+                                      stepLogURL: stepLogURL, routineStore: includeUserCommands ? RoutineStore() : nil)
         if UserDefaults.standard.bool(forKey: "skydrive.dryRun") { await runtime.setDryRun(true, persist: false) }
 
         // Pre-compile common Finder/system scripts so Tier 2 execution stays in single-digit milliseconds.
@@ -145,14 +159,16 @@ public final class SkyDriveRuntime: Sendable {
         case (nil, let b?): provider = b      // only the second has a key: it works alone
         case (nil, nil): modelAgent = nil; router.policy.simpleOnly = false; return false
         }
-        useModel(provider: provider, speed: settings.speed)
+        useModel(provider: provider, speed: settings.speed, observesAfterActions: true)
         return true
     }
 
-    /// Plugs any provider in (tests use the stub).
-    public func useModel(provider: any ModelProvider, speed: ModelSpeed = .stored) {
+    /// Plugs any provider in (tests use the stub). `observesAfterActions`: the agent reads the window after acting
+    /// (the app's own model always does; a test turns it on only with a fake window).
+    public func useModel(provider: any ModelProvider, speed: ModelSpeed = .stored, observesAfterActions: Bool = false) {
         guard let library else { return }
         let agent = ModelAgent(provider: provider, engine: engine, catalog: catalog, library: library, speed: speed)
+        agent.observesAfterActions = observesAfterActions
         modelAgent = agent
         router.policy.simpleOnly = true     // a model is there for anything that is not a plain command
         Task { [weak agent] in
@@ -166,12 +182,15 @@ public final class SkyDriveRuntime: Sendable {
     }
 
     public var hasModel: Bool { modelAgent != nil }
+    public var availableRoutines: [UserRoutine] { voiceRoutines?.available ?? [] }
 
     /// On the hotkey: connection and prompt cache get ready while the user is still speaking.
     public func warmUp() { if let a = modelAgent { Task.detached { await a.warmUp() } } }
 
     /// Instant stop: the engine stops starting steps and the model request is dropped.
     public func stop() async {
+        engine.conversation.resetFollowUp()
+        voiceRoutines?.clearRecent()
         broker.cancel()                 // a question that is open is answered «нет»
         modelAgent?.cancel()
         await engine.stop()
@@ -206,6 +225,12 @@ public final class SkyDriveRuntime: Sendable {
     /// Router first: a confident library or reflex match runs as a script, with no model call. Anything else goes to the model.
     /// `speculation`: what the voice loop already did while the phrase was being spoken; it is reconciled here.
     public func run(command: String, voice: VoiceTiming? = nil, speculation: SpeculationReport? = nil) async -> ExecutionOutcome {
+        let outcome = await runCommand(SpeechTextProcessor.withoutAddress(command), voice: voice, speculation: speculation)
+        voiceRoutines?.observe(outcome)
+        return outcome
+    }
+
+    private func runCommand(_ command: String, voice: VoiceTiming?, speculation: SpeculationReport?) async -> ExecutionOutcome {
         let session: TraceSession
         if let v = voice, let capture = v.capture {
             session = TraceSession(voiceInputText: command, capture: capture, interimCount: v.interimCount)
@@ -215,6 +240,13 @@ public final class SkyDriveRuntime: Sendable {
         spec.mark(on: session)
 
         lastRunWasVoice = voice != nil
+        if SpeechTextProcessor.isAddressOnly(command) {
+            await undoLaunches(spec, keeping: { _ in false }, session: session)
+            let plan = EverydaySpeech.say(command, "Слушаю")
+            session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
+            session.mark(.planSelected, detail: plan.routeName)
+            return await engine.execute(plan: plan, session: session)
+        }
         // «отмени», «верни как было» on their own: the last reversible command comes back the way it was.
         // Only when there is one: otherwise the phrase keeps its old meaning (a withdrawn phrase, ⌘Z in the front app).
         if wantsUndo(command) {
@@ -224,15 +256,81 @@ public final class SkyDriveRuntime: Sendable {
         // «…нет, отмена»: the speaker took the command back. It stays local: no memory, no model, nothing runs.
         if case .aborted = SpeechTextProcessor.resolveSelfCorrection(command.trimmingCharacters(in: .whitespacesAndNewlines)) {
             await undoLaunches(spec, keeping: { _ in false }, session: session)
+            engine.conversation.resetFollowUp()
             return await engine.finishAborted(session: session)
         }
+        if let request = SceneRequest.parse(command) {
+            await undoLaunches(spec, keeping: { _ in false }, session: session)
+            let agent = modelAgent
+            let epoch = await engine.stopEpoch
+            let plan = request.plan(command, hasModel: agent != nil)
+            session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
+            session.mark(.planSelected, detail: plan.routeName)
+            let read = await engine.execute(plan: plan, session: session)
+            // Reading and comparing are local even after a failure. Only an explicit
+            // request to explain/translate the current view can start a model call.
+            guard request.explain, request.target == .current || request.target == .pointer,
+                  let agent, agent === modelAgent, read.trace.status == .succeeded,
+                  let text = read.stepResults.last?.detail, !text.isEmpty, !Task.isCancelled,
+                  await engine.stopEpoch == epoch, !(await engine.runOptions.dryRun) else { return read }
+            let excerpt = SceneRequest.modelExcerpt(text, question: command)
+            guard !excerpt.isEmpty else { return read }
+            return await agent.run(text: command, snapshot: excerpt, events: eventSink, screenQuestion: true)
+        }
+        // Short elliptical follow-ups («А завтра?», «А в Алматы?», «А свободное время?», «Не, я про другое»):
+        // resolve deterministically against the active conversation topic, or hand off cleanly to the model.
+        let last = engine.conversation.latestTurn()
+        if EverydaySpeech.explanationOnly(command), let agent = modelAgent {
+            await undoLaunches(spec, keeping: { _ in false }, session: session)
+            return await agent.run(text: command, session: session, events: eventSink)
+        }
+        if let decision = voiceRoutines?.resolve(command, last: last) {
+            switch decision {
+            case .teach(let proposal):
+                await undoLaunches(spec, keeping: { _ in false }, session: session)
+                return await engine.teach(proposal, session: session)
+            case .run(let plan):
+                session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
+                session.mark(.planSelected, detail: plan.routeName)
+                // A compound command can grow out of a correctly predicted app launch.
+                // Retain only targets that are actually part of the complete command.
+                await reconcile(spec, with: plan, session: session)
+                return await engine.execute(plan: plan, session: session, reusing: reusableReads(spec, for: plan))
+            }
+        }
+        let followUp = FollowUpResolver.resolve(
+            command,
+            topic: last?.topic,
+            tables: library?.tables ?? .empty,
+            hasModel: modelAgent != nil, last: last
+        )
+        if case .plan(let plan) = followUp {
+            session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
+            session.mark(.planSelected, detail: "\(plan.routeName) (conf=1.00, steps=\(plan.steps.count))")
+            await reconcile(spec, with: plan, session: session)
+            return await engine.execute(plan: plan, session: session, reusing: reusableReads(spec, for: plan))
+        }
+        let deferFollowUp: Bool
+        if case .deferToModel = followUp { deferFollowUp = true } else { deferFollowUp = false }
         // «найди мне какой-нибудь видос»: the choice is left to the agent, so a template must not paste the words into a search box.
-        let judgement = modelAgent != nil && JudgementGate.needsJudgement(command)
-        if let plan = (judgement ? router.localDialoguePlan(command) : routeOnce(command)) {
+        let judgement = modelAgent != nil && (deferFollowUp || JudgementGate.needsJudgement(command))
+        if let plan = (judgement ? router.localDialoguePlan(command) : routeOnce(command)),
+           !(modelAgent != nil && Self.modelShouldTake(command, plan: plan)) {
             session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
             session.mark(.planSelected, detail: "\(plan.routeName) (conf=\(String(format: "%.2f", plan.confidence)), steps=\(plan.steps.count))")
             await reconcile(spec, with: plan, session: session)
-            return await engine.execute(plan: plan, session: session, reusing: reusableReads(spec, for: plan))
+            let outcome = await engine.execute(plan: plan, session: session, reusing: reusableReads(spec, for: plan))
+            // The library guessed wrong («нажми отменить» looked for a menu item, there was a button): the model looks at the
+            // screen and does it. Not after «нет» or «стоп».
+            guard outcome.trace.status == .failed, let agent = modelAgent, !(await engine.runOptions.dryRun) else { return outcome }
+            // Never repeat a write when Calendar/Reminders may already have accepted it.
+            if plan.steps.contains(where: { if case .op(let op) = $0.action { return ["reminders.add", "calendar.new_event", "notes.new", "msg.send"].contains(op.name) }; return false }) { return outcome }
+            let why = outcome.trace.errorMessage ?? "не получилось"
+            let retry = TraceSession(inputText: command)
+            retry.mark(.planSelected, detail: "model after library failed: \(plan.routeName)")
+            return await agent.run(text: command, snapshot: agent.screenSnapshotIfRelevant(for: command, axHand: axHand),
+                                   alreadyDone: "Команда «\(plan.routeName)» уже пробовалась и не сработала: \(why). Сделай по-другому, глядя на экран.",
+                                   untrusted: [], session: retry, events: eventSink)
         }
         // A plan the model made earlier for this very phrase and that worked: no model call.
         // Not for a request left to judgement: «что-нибудь посмотреть» should not replay yesterday's pick.
@@ -247,6 +345,7 @@ public final class SkyDriveRuntime: Sendable {
         guard let agent = modelAgent else {
             // Already routed above. Keep the original trace (including the cost of the miss).
             await undoLaunches(spec, keeping: { _ in false }, session: session)
+            engine.conversation.resetFollowUp()
             return await engine.finishUnmatched(text: command, session: session)
         }
         // The final phrase decides which early steps still stand: the planner reads it the same way it read the interims.
@@ -280,6 +379,15 @@ public final class SkyDriveRuntime: Sendable {
         return outcome
     }
 
+    /// A long or loosely matched phrase goes to the model even when a library command fits: «в чат gpt открой новый чат»
+    /// is not «новое сообщение». Short exact commands («громче», «закрой вкладку») stay instant.
+    static func modelShouldTake(_ command: String, plan: ExecutionPlan) -> Bool {
+        if plan.routeName.hasPrefix("dialogue.") { return false }
+        let words = RuMorph.tokenize(command).count
+        if plan.confidence < 0.9 { return true }
+        return words >= 7 && plan.confidence < 0.97
+    }
+
     // MARK: privacy
 
     /// «Очистить всю историю и логи»: the command history and remembered plans, traces.jsonl, steps.jsonl,
@@ -289,6 +397,7 @@ public final class SkyDriveRuntime: Sendable {
         try? await store?.clearHistory()
         await stepLog?.clear()
         engine.conversation.clear()
+        voiceRoutines?.clearRecent()
         engine.undo.clear()
         ClosedTabStack.shared.clear()
     }
@@ -299,8 +408,14 @@ public final class SkyDriveRuntime: Sendable {
     public var undoTitle: String? { engine.undo.latest?.title }
 
     /// The phrase asks to take back the last command, and there is one to take back.
+    var awaitingRoutineSteps: Bool {
+        engine.conversation.latestTurn(maxAge: 90)?.operation?["pendingRoutine"] != nil
+    }
+
     public func wantsUndo(_ command: String) -> Bool {
-        UndoIntent.matches(command) && engine.undo.canUndo
+        guard UndoIntent.matches(command), engine.undo.canUndo else { return false }
+        let pending = engine.conversation.latestTurn(maxAge: 90)?.operation
+        return pending?["pendingTitle"] == nil && pending?["pendingSubject"] == nil && pending?["pendingRoutine"] == nil
     }
 
     /// «↩ Отменить», ⌘Z in the island, «отмени», «верни как было»: the last reversible command comes back.

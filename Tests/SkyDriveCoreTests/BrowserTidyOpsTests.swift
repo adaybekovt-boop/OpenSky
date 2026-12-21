@@ -36,37 +36,32 @@ struct BrowserTidyOpsTests {
 
     private let op = OpCall("br.tabs.close", ["scope": "duplicates", "browser": "example.browser"])
 
-    @Test("the later copies are listed for confirmation, the first of each page is not, blank tabs are left out")
-    func listed() async throws {
-        let backend = FixtureBrowser(tabs: tabs)
-        let pre = try await ChromiumOps().preflight(op, context: context(backend))
-        guard case .confirm(let review) = pre else { Issue.record("no confirmation"); return }
-        #expect(review.items == ["Страница t3", "Страница t5", "Страница t6"])
-        #expect(review.action.contains("дубликаты"))
-        let closed = await backend.closed
-        #expect(closed.isEmpty)
+    /// The card a plan-wide «да» shows for these tabs (a single close no longer asks).
+    private func card(_ ids: [String]) -> ConfirmationRequest {
+        let picked = tabs.filter { ids.contains($0.tabID) }
+        var review = ConfirmationRequest(action: "Закрыть вкладки: \(picked.count)", recipient: "Example", items: picked.map(\.title))
+        review.reviewedTargets = .tabs(bundle, picked)
+        return review
     }
 
-    @Test("after «да» exactly those tabs close, and «отмени» can open them again")
-    func closedAfterYes() async throws {
+    @Test("the later copies close at once, with no question; the first of each page and blank tabs stay; «отмени» opens them again")
+    func closedAtOnce() async throws {
         let backend = FixtureBrowser(tabs: tabs)
-        var ctx = context(backend)
-        guard case .confirm(let review) = try await ChromiumOps().preflight(op, context: ctx) else { Issue.record("no confirmation"); return }
-        ctx.confirmed = true
-        ctx.reviewedTargets = review.reviewedTargets
+        let ctx = context(backend)
+        #expect(try await ChromiumOps().preflight(op, context: ctx) == .proceed)
         let result = try await ChromiumOps().perform(op, context: ctx)
         let closed = await backend.closed
         #expect(closed == ["t3", "t5", "t6"])
         #expect(result.undo?.inverse.first?.name == "br.tabs.reopen")
+        #expect(result.undo?.inverse.first?.args["urls"]?.split(separator: "\n").count == 3)
         #expect(result.summary == "Закрыто вкладок: 3")
     }
 
-    @Test("a tab unticked on the card stays open")
+    @Test("a tab unticked on a plan card stays open")
     func unticked() async throws {
         let backend = FixtureBrowser(tabs: tabs)
         var ctx = context(backend)
-        guard case .confirm(let review) = try await ChromiumOps().preflight(op, context: ctx) else { Issue.record("no confirmation"); return }
-        guard let left = review.removing([1]) else { Issue.record("nothing left"); return }
+        guard let left = card(["t3", "t5", "t6"]).removing([1]) else { Issue.record("nothing left"); return }
         ctx.confirmed = true
         ctx.reviewedTargets = left.reviewedTargets
         _ = try await ChromiumOps().perform(op, context: ctx)
@@ -74,13 +69,12 @@ struct BrowserTidyOpsTests {
         #expect(closed == ["t3", "t6"])
     }
 
-    @Test("if the tabs changed after the question, nothing is closed")
+    @Test("if the tabs changed after a plan card, nothing is closed")
     func changed() async throws {
         let backend = FixtureBrowser(tabs: tabs)
         var ctx = context(backend)
-        guard case .confirm(let review) = try await ChromiumOps().preflight(op, context: ctx) else { Issue.record("no confirmation"); return }
         ctx.confirmed = true
-        ctx.reviewedTargets = review.reviewedTargets
+        ctx.reviewedTargets = card(["t3", "t5", "t6"]).reviewedTargets
         var other = tabs
         other[2] = tab("t3x", window: 1, 3, "https://a.example/x#comments")      // a different tab took the place
         await backend.replace(other)
@@ -94,7 +88,7 @@ struct BrowserTidyOpsTests {
         #expect(closed.isEmpty)
     }
 
-    @Test("one duplicate needs no card; none at all is a plain answer")
+    @Test("one duplicate closes too; none at all is a plain answer")
     func fewAndNone() async throws {
         let one = FixtureBrowser(tabs: [tab("a", window: 1, 1, "https://x.example/p", active: true), tab("b", window: 1, 2, "https://x.example/p#top")])
         let pre = try await ChromiumOps().preflight(op, context: context(one))

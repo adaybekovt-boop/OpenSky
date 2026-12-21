@@ -49,29 +49,43 @@ public enum PromptSlicer {
     /// Top `k` command ids for the phrase: title and phrase words that share a stem with the user's words.
     /// Ties keep the higher priority, then the id order, so the same phrase always gets the same slice.
     public static func topCommands(for text: String, in commands: [Command], k: Int = 15) -> [String] {
-        let q = queryStems(text)
-        var scored: [(id: String, score: Double, priority: Int)] = []
-        for c in commands {
-            var s = 0.0
-            let titleStems = Set(words(c.title).map(stem))
-            let phraseStems = Set(c.phrases.flatMap(words).map(stem))
-            let idStems = Set(c.id.split(separator: ".").map { stem(String($0)) })
-            for w in q {
-                if titleStems.contains(w) { s += 2 }
-                if phraseStems.contains(w) { s += 1.5 }
-                if idStems.contains(w) { s += 1 }
+        CommandIndex(commands).top(for: text, k: k)
+    }
+
+    /// Index once per library, so each turn only touches the stems in the new request.
+    struct CommandIndex: Sendable {
+        private let priorities: [String:Int]
+        private let postings: [String:[String:Int]]
+
+        init(_ commands: [Command]) {
+            var weights: [String:[String:Int]] = [:]
+            var priorities: [String:Int] = [:]
+            for c in commands {
+                priorities[c.id] = c.priority
+                for w in Set(words(c.title).map(stem)) { weights[w, default: [:]][c.id, default: 0] += 4 }
+                for w in Set(c.phrases.flatMap(words).map(stem)) { weights[w, default: [:]][c.id, default: 0] += 3 }
+                for w in Set(c.id.split(separator: ".").map({ stem(String($0)) })) { weights[w, default: [:]][c.id, default: 0] += 2 }
             }
-            if s > 0 { scored.append((c.id, s, c.priority)) }
+            self.postings = weights
+            self.priorities = priorities
         }
-        scored.sort { a, b in
-            if a.score != b.score { return a.score > b.score }
-            if a.priority != b.priority { return a.priority > b.priority }
-            return a.id < b.id
+
+        func top(for text: String, k: Int) -> [String] {
+            guard k > 0 else { return [] }
+            var scores: [String:Int] = [:]
+            for word in queryStems(text) {
+                guard let hits = postings[word] else { continue }
+                for (id, weight) in hits { scores[id, default: 0] += weight }
+            }
+            let sorted = scores.keys.sorted { a, b in
+                if scores[a] != scores[b] { return scores[a, default: 0] > scores[b, default: 0] }
+                if priorities[a] != priorities[b] { return priorities[a, default: 0] > priorities[b, default: 0] }
+                return a < b
+            }
+            var out = Array(sorted.prefix(k))
+            for id in staples where out.count < k && priorities[id] != nil && !out.contains(id) { out.append(id) }
+            return out
         }
-        var out = scored.prefix(k).map(\.id)
-        let known = Set(commands.map(\.id))
-        for id in staples where out.count < k && known.contains(id) && !out.contains(id) { out.append(id) }
-        return out
     }
 
     /// Top `k` apps for the phrase; the front app always comes first.

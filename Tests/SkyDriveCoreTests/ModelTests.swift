@@ -107,7 +107,7 @@ struct ModelTests {
         guard case .array(let sys)? = f["system"], let block = sys.first?.object else { Issue.record("no system"); return }
         #expect(block["cache_control"]?.object?["type"]?.string == "ephemeral")
         guard case .array(let ts)? = f["tools"] else { Issue.record("no tools"); return }
-        #expect(ts.count == tools.count && ts.count == 22 && ts.allSatisfy { $0.object?["eager_input_streaming"] == .bool(true) })
+        #expect(ts.count == tools.count && ts.count == 28 && ts.allSatisfy { $0.object?["eager_input_streaming"] == .bool(true) })
         for banned in ["temperature", "top_p", "top_k"] { #expect(f[banned] == nil && a[banned] == nil) }
         // Same prefix bytes on every turn: tools and system do not depend on the user's words.
         let other = AnthropicWire.body(ModelRequest(system: "S", tools: tools, messages: [.user("совсем другое")], speed: .fast), model: "claude-haiku-5-5", stream: true)
@@ -178,7 +178,8 @@ struct ModelTests {
         let stub = StubProvider(turns: [.init(events: [
             call("a", "run_command", #"{"id":"t.a"}"#), call("b", "run_command", #"{"id":"t.b"}"#),
             call("k", "press_keys", #"{"combo":"cmd+t"}"#), call("x", "type_text", #"{"text":"привет"}"#), done])])
-        let (agent, _) = makeAgent(provider: stub, handler: handler)
+        let (agent, engine) = makeAgent(provider: stub, handler: handler)
+        await engine.useFixtureFront("test.ordering", name: "Fixture")
         let outcome = await agent.run(text: "тест")
         #expect(outcome.trace.status == .succeeded)
         let order = handler.performed.map(\.name)
@@ -205,6 +206,35 @@ struct ModelTests {
         #expect(id == "s")
         if !AXIsProcessTrusted() { #expect(isErr && content.hasPrefix("error:")) }
         #expect(outcome.reply == "Не вижу окна")
+    }
+
+    @Test("a task of several steps does not stop after the first action: the model gets the result and goes on")
+    func multiStepContinues() async throws {
+        let handler = CountingHandler(ops: ["test.slow"], delayMs: 0)
+        let stub = StubProvider(turns: [
+            .init(events: [call("a", "run_command", #"{"id":"t.a"}"#), done]),
+            .init(events: [call("b", "run_command", #"{"id":"t.b"}"#), done]),
+            .init(events: [call("r", "reply", #"{"text":"Трек генерируется"}"#), .finished(.endTurn, ModelUsage())]),
+        ])
+        let (agent, _) = makeAgent(provider: stub, handler: handler)
+        let outcome = await agent.run(text: "открой gemini и сгенерируй мне трек")
+        #expect(stub.requests.count == 3)
+        #expect(handler.count == 2)
+        let nudge = try #require(stub.requests[1].messages.last)
+        #expect(nudge.blocks.contains { if case .text(let t) = $0 { return t == ModelPrompt.continueNote } else { return false } })
+        #expect(outcome.reply == "Трек генерируется")
+    }
+
+    @Test("a one-step command still takes one model call")
+    func singleStepStops() async throws {
+        let handler = CountingHandler(ops: ["test.slow"], delayMs: 0)
+        let stub = StubProvider(turns: [.init(events: [call("a", "run_command", #"{"id":"t.a"}"#), done])])
+        let (agent, _) = makeAgent(provider: stub, handler: handler)
+        _ = await agent.run(text: "открой gemini")
+        #expect(stub.requests.count == 1)
+        #expect(ModelPrompt.isMultiStep("Теперь выбери модель gemini helium и запусти генерацию трека"))
+        #expect(!ModelPrompt.isMultiStep("сделай а и б"))
+        #expect(!ModelPrompt.isMultiStep("открой заметки"))
     }
 
     @Test("an unknown tool or bad arguments never reach the engine")

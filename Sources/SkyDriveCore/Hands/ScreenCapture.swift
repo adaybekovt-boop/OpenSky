@@ -38,37 +38,25 @@ public enum ScreenCapture {
         return ScreenImage(jpegBase64: b64, pixelWidth: image.width, pixelHeight: image.height, displayFrame: frame)
     }
 
-    /// The front app's own windows and nothing else of the screen: a password manager, a bank or a chat on the same display never
-    /// gets into the picture. SkyDrive's own panels are never in it either. With no window of the front app to look at there is no
-    /// picture (a refusal, not a whole-screen fallback). At most `maxSide` pixels on the long side.
+    /// Even a one-off model tool is constrained to the single checked window.
+    /// Never combine a second window (e.g. a private browser tab) into a screenshot.
     static func captureImage(maxSide: Int) async throws -> (CGImage, CGRect) {
-        guard CGPreflightScreenCaptureAccess() else { throw HandError.permissionRequired("Запись экрана") }
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-        let me = Bundle.main.bundleIdentifier
-        guard let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier != me else {
-            throw HandError.actionFailed("Не понял, на какое окно смотреть")
+        let scope = try SceneFocus.current().requireWindow()
+        let image = try await captureWindow(scope, maxSide: maxSide)
+        return (image, scope.frame)
+    }
+
+    /// The regular app that owns the topmost ordinary window on screen (front to back order), SkyDrive itself excluded.
+    static func topRegularApp(excluding me: String?) -> NSRunningApplication? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        for info in list {
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+                  let app = NSRunningApplication(processIdentifier: pid),
+                  app.activationPolicy == .regular, app.bundleIdentifier != me else { continue }
+            return app
         }
-        let windows = content.windows.filter { w in
-            w.owningApplication?.processID == front.processIdentifier && w.isOnScreen && w.windowLayer == 0 && w.frame.width > 80 && w.frame.height > 60
-        }
-        guard let first = windows.first else { throw HandError.actionFailed("У «\(front.localizedName ?? "приложения")» нет окна, на которое можно посмотреть") }
-        let region = windows.dropFirst().reduce(first.frame) { $0.union($1.frame) }
-        let centre = CGPoint(x: region.midX, y: region.midY)
-        guard let display = content.displays.first(where: { $0.frame.contains(centre) })
-            ?? content.displays.max(by: { $0.frame.intersection(region).area < $1.frame.intersection(region).area }) else {
-            throw HandError.actionFailed("Экран не найден")
-        }
-        let visible = region.intersection(display.frame)
-        guard !visible.isNull, visible.width > 1, visible.height > 1 else { throw HandError.actionFailed("Окно за пределами экрана") }
-        let filter = SCContentFilter(display: display, including: windows)
-        let scale = min(1.0, Double(maxSide) / Double(max(visible.width, visible.height)))
-        let cfg = SCStreamConfiguration()
-        cfg.sourceRect = CGRect(x: visible.minX - display.frame.minX, y: visible.minY - display.frame.minY, width: visible.width, height: visible.height)
-        cfg.width = max(1, Int((visible.width * scale).rounded()))
-        cfg.height = max(1, Int((visible.height * scale).rounded()))
-        cfg.showsCursor = false
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
-        return (image, visible)
+        return nil
     }
 
     static func jpegBase64(_ image: CGImage, quality: Double) -> String? {

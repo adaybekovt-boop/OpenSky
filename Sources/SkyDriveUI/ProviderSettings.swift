@@ -142,23 +142,27 @@ struct ProviderForm: View {
     @ObservedObject var slot: ProviderSlotModel
 
     var body: some View {
-        Picker("Сервис", selection: $slot.providerID) {
-            ForEach(ProviderID.allCases) { Text(ProviderCatalog.preset($0).title).tag($0) }
+        SettingsLine("Сервис") {
+            Picker("Сервис", selection: $slot.providerID) {
+                ForEach(ProviderID.allCases) { Text(ProviderCatalog.preset($0).title).tag($0) }
+            }
+            .labelsHidden().frame(width: 240)
         }
         if !slot.preset.badges.isEmpty {
             HStack(spacing: 6) {
                 ForEach(slot.preset.badges, id: \.self) { Badge(text: $0) }
-            }
+            }.padding(.bottom, 12)
         }
+        Divider()
         if slot.addressEditable {
-            LabeledContent("Адрес") {
+            SettingsLine("Адрес") {
                 TextField("", text: $slot.baseURL)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 240)
             }
         }
         if slot.asksForKey {
-            LabeledContent("Ключ") {
+            SettingsLine("Ключ API") {
                 if slot.keySaved {
                     HStack(spacing: 10) {
                         Text("Сохранён").foregroundStyle(.secondary)
@@ -180,7 +184,7 @@ struct ProviderForm: View {
                 Link("Получить ключ", destination: url).font(.caption)
             }
         }
-        LabeledContent("Модель") {
+        SettingsLine("Модель") {
             if slot.models.count > 1 {
                 Picker("", selection: $slot.modelName) {
                     if !slot.models.contains(slot.modelName) { Text(slot.modelName).tag(slot.modelName) }
@@ -194,6 +198,7 @@ struct ProviderForm: View {
                     .frame(width: 240)
             }
         }
+        Divider()
         HStack(spacing: 10) {
             Button(slot.probing ? "Проверяю…" : "Проверить") { slot.check() }
                 .controlSize(.small)
@@ -207,7 +212,7 @@ struct ProviderForm: View {
                     .lineLimit(2)
             }
             Spacer(minLength: 0)
-        }
+        }.padding(.vertical, 14)
     }
 }
 
@@ -237,10 +242,10 @@ struct ModelOrder: View {
 
     var body: some View {
         if secondaryEnabled {
-            Text("Отвечает: \(name(primary)). Берёт запрос, если основная не отвечает, упёрлась в лимит или не приняла ключ; со снимком экрана идёт к той, что видит картинки: \(name(secondary)).")
+            Text("\(name(primary)) → \(name(secondary)). Запросы со снимками получает модель с поддержкой изображений.")
                 .font(.caption).foregroundStyle(.secondary)
         } else {
-            Text("Отвечает только: \(name(primary)).")
+            Text("Запросы получает \(name(primary)).")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

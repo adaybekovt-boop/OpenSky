@@ -121,6 +121,12 @@ public enum SpeculativePlanner {
     /// text, already computed by the voice loop; the router is only called again for a correction or a leading clause.
     public static func intent(text: String, plan: ExecutionPlan?, router: CommandRouter, risk: RiskPolicy,
                               axTrusted: Bool) -> SpeculativeIntent {
+        let text = SpeechTextProcessor.withoutAddress(text)
+        // While someone is describing a shortcut, no part of the example is a request to act.
+        if VoiceRoutines.isTeaching(text) || EverydaySpeech.explanationOnly(text) || plan?.routeName.hasPrefix(RoutineCompiler.idPrefix) == true {
+            return .invalidate("routine")
+        }
+        if EverydaySpeech.nonAction(EverydaySpeech.clean(text)) { return .invalidate("non-action") }
         let effective: String
         var plan = plan
         switch SpeechTextProcessor.resolveSelfCorrection(text) {

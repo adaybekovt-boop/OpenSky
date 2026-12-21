@@ -10,3 +10,4 @@ xcuserdata/
 *.sqlite-wal
 *.sqlite-shm
 bench_results/tts_cache/
+Vendor/

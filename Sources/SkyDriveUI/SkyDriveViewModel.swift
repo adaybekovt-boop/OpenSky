@@ -98,7 +98,13 @@ public final class SkyDriveViewModel: ObservableObject {
         let before = uiState
         guard machine.send(event) else { return }
         session = machine.state
-        if voiceSessionActive != machine.callActive { voiceSessionActive = machine.callActive }
+        if voiceSessionActive != machine.callActive {
+            voiceSessionActive = machine.callActive
+            // The mic button started or ended a voice session: the agent's memory follows it.
+            if let conversation = runtime?.engine.conversation {
+                if voiceSessionActive { conversation.beginSession() } else { conversation.endSession() }
+            }
+        }
         if uiState != before { onStateChanged?(uiState) }
     }
 
@@ -327,7 +333,9 @@ public final class SkyDriveViewModel: ObservableObject {
     }
 
     public func stopListeningIfActive() {
-        let micWasOn = machine.state.isMicOn || starting != nil
+        // During execution the stop listener can own the microphone even though
+        // the session state is .acting rather than .listening.
+        let micWasOn = machine.state.isMicOn || starting != nil || voiceSessionActive
         send(.micClosed)                    // ends the call as well
         releasePending = false
         guard micWasOn else { return }

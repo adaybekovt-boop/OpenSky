@@ -166,28 +166,88 @@ struct SystemContextOps: OperationHandler {
     }
 }
 
-/// spotlight_search: files from the system index in milliseconds, instead of walking folders.
+/// spotlight_search & fs.recent: files from the system index in milliseconds, sorted by recent edits when relevant.
 struct SpotlightOps: OperationHandler {
-    let ops = ["fs.spotlight"]
+    let ops = ["fs.spotlight", "fs.recent"]
 
     func tier(of op: OpCall) -> HandTier { .urlAndWorkspace }
 
     func perform(_ op: OpCall, context ctx: ExecContext) async throws -> HandActionResult {
         try Task.checkCancellation()
         let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let isRecent = op.name == "fs.recent"
+        let recentDays = Int(op.args["recent_days"] ?? "") ?? (isRecent ? 3 : nil)
         let folder = op.args["folder"].flatMap { $0.isEmpty ? nil : $0 } ?? ctx.options.searchRoots?.first?.path
-        guard let args = SpotlightQuery.arguments(query: op.args["query"] ?? "", kind: op.args["kind"], folder: folder,
-                                                  recentDays: Int(op.args["recent_days"] ?? ""), home: home) else {
+        let query = op.args["query"] ?? ""
+        let kind = op.args["kind"]
+        guard var args = SpotlightQuery.arguments(query: query, kind: kind, folder: folder,
+                                                  recentDays: recentDays, home: home) else {
             throw HandError.actionFailed("Что искать? Нужно слово из названия, тип файла или срок")
         }
         ctx.markFirst()
+        if op["period"] == "yesterday", !args.isEmpty {
+            args[args.count - 1] += " && kMDItemFSContentChangeDate < $time.today(0)"
+        }
         let out = try await SystemOps.runProcess("/usr/bin/mdfind", args, timeout: 8)
         guard out.status == 0 else { throw HandError.actionFailed("Spotlight не ответил (код \(out.status))") }
-        let found = SpotlightQuery.results(out.stdout, home: home)
-        if found.isEmpty {
-            return HandActionResult(tier: .urlAndWorkspace, summary: "Ничего не нашёл", detail: "(ничего не найдено)")
+        let rawPaths = SpotlightQuery.results(out.stdout, home: home, limit: (recentDays ?? 0) > 0 ? 60 : 15)
+        if rawPaths.isEmpty {
+            let emptyMsg = isRecent ? "Недавних подходящих файлов не нашёл." : "(ничего не найдено)"
+            var res = HandActionResult(tier: .urlAndWorkspace, summary: "Ничего не нашёл", detail: emptyMsg, reply: isRecent ? emptyMsg : nil)
+            if isRecent { res.keepNote = true }
+            return res
         }
-        return HandActionResult(tier: .urlAndWorkspace, summary: "Найдено файлов: \(found.count)", detail: found.joined(separator: "\n"))
+        let sorted: [(display: String, full: String, modified: Date?)]
+        if (recentDays ?? 0) > 0 {
+            sorted = rawPaths.map { disp -> (String, String, Date?) in
+                let full = disp.hasPrefix("~/") ? home + String(disp.dropFirst(1)) : disp
+                let mod = (try? URL(fileURLWithPath: full).resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                return (disp, full, mod)
+            }
+            .sorted { ($0.2 ?? .distantPast) > ($1.2 ?? .distantPast) }
+            .prefix(15)
+            .map { $0 }
+        } else {
+            sorted = rawPaths.prefix(15).map { disp in
+                let full = disp.hasPrefix("~/") ? home + String(disp.dropFirst(1)) : disp
+                return (disp, full, nil)
+            }
+        }
+        let detailLines = sorted.map { item -> String in
+            if let mod = item.modified {
+                return "\(item.display) (\(Self.relativeDate(mod)))"
+            }
+            return item.display
+        }
+        if isRecent {
+            let top = sorted.prefix(4).enumerated().map { index, item -> String in
+                let name = URL(fileURLWithPath: item.full).lastPathComponent
+                let when = item.modified.map { " — \(Self.relativeDate($0))" } ?? ""
+                return "\(index + 1). \(name)\(when)"
+            }
+            let reply = "Недавние файлы: " + top.joined(separator: "; ") + "."
+            var res = HandActionResult(tier: .urlAndWorkspace, summary: reply, detail: detailLines.joined(separator: "\n"), reply: reply)
+            res.keepNote = true
+            res.recentFiles = sorted.prefix(4).map { URL(fileURLWithPath: $0.full) }
+            return res
+        }
+        return HandActionResult(tier: .urlAndWorkspace, summary: "Найдено файлов: \(sorted.count)", detail: detailLines.joined(separator: "\n"))
+    }
+
+    static func relativeDate(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let tf = DateFormatter()
+        tf.locale = Locale(identifier: "ru_RU")
+        tf.timeZone = calendar.timeZone
+        tf.dateFormat = "HH:mm"
+        let time = tf.string(from: date)
+        if calendar.isDate(date, inSameDayAs: now) { return "сегодня, \(time)" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) { return "вчера, \(time)" }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "ru_RU")
+        df.timeZone = calendar.timeZone
+        df.dateFormat = "d MMM, HH:mm"
+        return df.string(from: date)
     }
 }
 

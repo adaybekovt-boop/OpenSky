@@ -119,6 +119,26 @@ public final class OverlayController {
         syncStopPanelVisibility()
     }
     public var isAskingQuestion: Bool { card.isShowingQuestion }
+    /// A sticker went up in the last two seconds (its run's error line would only cover it).
+    public var justPinned: Bool { Date().timeIntervalSince(stickers.lastPlaced) < 2 }
+
+    /// The cursor flies to what a sticker is about and rings it for a moment.
+    private var pointingUntil = Date.distantPast
+    private func pointAt(_ near: CGRect?) {
+        guard let r = near, cursorEnabled, !suspended else { return }
+        show()
+        current?.cursor.setThinking(false)
+        let center = CGPoint(x: r.midX, y: r.midY)
+        let ring = r.width > 420 || r.height > 120 ? CGRect(x: center.x - 24, y: center.y - 18, width: 48, height: 36) : r.insetBy(dx: -6, dy: -6)
+        pointingUntil = Date().addingTimeInterval(2.2)
+        let token = flightToken + 1
+        fly(to: center, ringRect: ring) { [weak self] in
+            self?.current?.cursor.ripple(strong: false)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+                MainActor.assumeIsolated { if let self, self.flightToken == token { self.current?.hideTarget() } }
+            }
+        }
+    }
 
     private var windows: [CGDirectDisplayID: OverlayWindow] = [:]
     private var current: OverlayWindow?
@@ -205,7 +225,7 @@ public final class OverlayController {
                 show(); current?.cursor.setThinking(false); syncStopPanelVisibility()
             case .idle:
                 stopPanel.hide()
-                scheduleHide(after: 1.3)
+                scheduleHide(after: max(1.3, pointingUntil.timeIntervalSinceNow))
             }
         case .connection(let slow):
             onConnection?(slow)
@@ -239,7 +259,7 @@ public final class OverlayController {
         case .replyStreaming(let text):
             card.showStreaming(text)
         case .reply(let text):
-            card.showNote([text], seconds: max(3.5, min(9, Double(text.count) / 18)))
+            card.showNote([text], seconds: max(6, min(15, Double(text.count) / 12)))
         case .permissionNeeded(let title, let reason):
             card.showPermission(title: title, reason: reason)
         case .stopped:
@@ -253,7 +273,10 @@ public final class OverlayController {
         case .overlaySuspended(let on):
             setSuspended(on)
         case .sticker(let text, let near):
+            // The answer being written was on the card: the whole answer is the sticker now.
+            card.dismissNote()
             stickers.place(text, near: near)
+            pointAt(near)
         case .stickersCleared:
             stickers.clear()
         case .undoAvailable(let title):

@@ -52,12 +52,12 @@ struct KeyOps: OperationHandler {
 
     func preflight(_ op: OpCall, context ctx: ExecContext) async throws -> OpPreflight {
         if op.name == "keys.click_at" { return .refuse(Self.manualClick) }
-        if op.name == "keys.scroll", op.args["unit"] != "page" { return .refuse(Self.manualScroll) }
         if op.name == "keys.type", let text = op.args["text"] {
             if let why = TypedTextGuard.refusal(for: text) { return .refuse(why) }
         }
         // paste_text without submit, then a bare Return: that is a send as well, and waits for «да» like one.
-        if op.name == "keys.press", ["return", "enter"].contains(RiskTable.normalizeCombo(op.args["combo"] ?? "")), PasteOps.recentPaste.within(20) {
+        if op.name == "keys.press", ["return", "enter"].contains(RiskTable.normalizeCombo(op.args["combo"] ?? "")), PasteOps.recentPaste.within(20),
+           let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, PasteOps.messengers.contains(id) {
             return .confirm(ConfirmationRequest(action: "Отправить вставленный текст"))
         }
         return .proceed
@@ -131,61 +131,85 @@ struct KeyOps: OperationHandler {
     static let manualClick = "У элемента нет доступного действия. Нажмите его вручную: SKYNT не перемещает вашу мышь."
     static let manualScroll = "Эту прокрутку нельзя выполнить без вашей мыши. Прокрутите вручную."
 
-    /// Only an advertised page-scroll on the focused accessibility hierarchy.
-    /// No pointer hit-test, no synthetic wheel, no application activation.
+    /// Scrolls the front window's content without touching the user's pointer: the scroll area's own page action,
+    /// else its scroll bar, else a wheel event sent to that app at the area's centre (the pointer does not move).
     private static func scrollFocusedArea(_ op: OpCall, context ctx: ExecContext) throws -> HandActionResult {
-        let names = ["up": "AXScrollUpByPage", "down": "AXScrollDownByPage",
-                     "left": "AXScrollLeftByPage", "right": "AXScrollRightByPage"]
-        guard op.args["unit"] == "page", let name = names[op.args["dir"] ?? "down"],
-              let app = NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier,
-              app.processIdentifier != getpid(), op.args["app"].map({ $0 == "front" || $0 == id }) ?? true else {
+        let dir = op.args["dir"] ?? "down"
+        let page = op.args["unit"] == "page" || op.args["unit"] == nil
+        let amount = Double(op.args["amount"] ?? "") ?? (page ? 1 : 0.4)
+        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid() else {
             throw HandError.actionFailed(manualScroll)
         }
         let pid = app.processIdentifier
         try AXMenuTools.requireTrust(for: pid)
         let axApp = AXUIElementCreateApplication(pid)
-        func attribute(_ element: AXUIElement, _ key: CFString) -> CFTypeRef? {
-            var out: CFTypeRef?
-            return AXUIElementCopyAttributeValue(element, key, &out) == .success ? out : nil
-        }
-        func element(_ value: CFTypeRef?) -> AXUIElement? {
-            guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-            return unsafeBitCast(value, to: AXUIElement.self)
-        }
-        guard let window = element(attribute(axApp, kAXFocusedWindowAttribute as CFString)),
-              attribute(window, kAXSubroleAttribute as CFString) as? String == "AXStandardWindow",
-              var node = element(attribute(axApp, kAXFocusedUIElementAttribute as CFString)) else {
+        guard let window = AXQuick.element(AXQuick.attr(axApp, kAXFocusedWindowAttribute as String)) else {
             throw HandError.actionFailed(manualScroll)
         }
-        var candidate: AXUIElement?
-        var reachedWindow = false
+        // The area under the focus first; else the largest scroll area of the window (the page, the feed, the list).
+        var area: AXUIElement?
+        var node = AXQuick.element(AXQuick.attr(axApp, kAXFocusedUIElementAttribute as String))
         for _ in 0..<24 {
-            var owner: pid_t = 0
-            guard AXUIElementGetPid(node, &owner) == .success, owner == pid,
-                  let role = attribute(node, kAXRoleAttribute as CFString) as? String else { break }
-            let subrole = attribute(node, kAXSubroleAttribute as CFString) as? String
-            if subrole == "AXSecureTextField" || ["AXSheet","AXDialog"].contains(role) { break }
-            if CFEqual(node, window) { reachedWindow = true; break }
-            if candidate == nil, ["AXScrollArea", "AXWebArea"].contains(role) {
-                var actions: CFArray?
-                if AXUIElementCopyActionNames(node, &actions) == .success,
-                   (actions as? [String])?.contains(name) == true { candidate = node }
+            guard let n = node, !CFEqual(n, window) else { break }
+            if ["AXScrollArea", "AXWebArea"].contains(AXQuick.string(n, kAXRoleAttribute as String) ?? "") { area = n; break }
+            node = AXQuick.element(AXQuick.attr(n, kAXParentAttribute as String))
+        }
+        if area == nil {
+            var best: (AXUIElement, CGFloat)?
+            var queue: [AXUIElement] = [window]
+            var seen = 0
+            while !queue.isEmpty, seen < 3000 {
+                let el = queue.removeFirst(); seen += 1
+                let role = AXQuick.string(el, kAXRoleAttribute as String) ?? ""
+                if role == "AXScrollArea" || role == "AXWebArea", let f = Self.frame(el), f.width * f.height > (best?.1 ?? 0) {
+                    best = (el, f.width * f.height)
+                }
+                if let kids = AXQuick.attr(el, kAXChildrenAttribute as String) as? [AXUIElement] { queue.append(contentsOf: kids) }
             }
-            guard let next = element(attribute(node, kAXParentAttribute as CFString)) else { break }
-            node = next
+            area = best?.0
         }
         try Task.checkCancellation()
-        guard reachedWindow, let candidate,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-              let stillFocused = element(attribute(axApp, kAXFocusedWindowAttribute as CFString)), CFEqual(window, stillFocused)
-        else { throw HandError.actionFailed(manualScroll) }
         ctx.markFirst()
-        guard AXUIElementPerformAction(candidate, name as CFString) == .success else {
+        let vertical = dir == "up" || dir == "down"
+        let sign: Double = (dir == "down" || dir == "right") ? 1 : -1
+        if let area {
+            let names = ["up": "AXScrollUpByPage", "down": "AXScrollDownByPage", "left": "AXScrollLeftByPage", "right": "AXScrollRightByPage"]
+            var actions: CFArray?
+            if page, let name = names[dir], AXUIElementCopyActionNames(area, &actions) == .success,
+               (actions as? [String])?.contains(name) == true,
+               AXUIElementPerformAction(area, name as CFString) == .success {
+                return HandActionResult(tier: .accessibility, summary: "Прокрутка")
+            }
+            let barKey = vertical ? kAXVerticalScrollBarAttribute : kAXHorizontalScrollBarAttribute
+            if let bar = AXQuick.element(AXQuick.attr(area, barKey as String)), let v = AXQuick.attr(bar, kAXValueAttribute as String) as? Double {
+                let next = max(0, min(1, v + sign * 0.18 * amount))
+                if AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, next as CFNumber) == .success {
+                    return HandActionResult(tier: .accessibility, summary: "Прокрутка")
+                }
+            }
+        }
+        // A wheel event to the app itself, aimed at the area: the user's pointer stays where it is.
+        let target = area.flatMap(Self.frame) ?? Self.frame(window) ?? .zero
+        guard target.width > 0 else { throw HandError.actionFailed(manualScroll) }
+        let lines = Int32((page ? 12 : 5) * amount) * Int32(-sign)
+        guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: vertical ? 1 : 2,
+                              wheel1: vertical ? lines : 0, wheel2: vertical ? 0 : lines, wheel3: 0) else {
             throw HandError.actionFailed(manualScroll)
         }
-        return HandActionResult(tier: .accessibility, summary: "Прокрутка на страницу")
+        e.location = CGPoint(x: target.midX, y: target.midY)
+        SyntheticEvent.tag(e)
+        e.postToPid(pid)
+        return HandActionResult(tier: .accessibility, summary: "Прокрутка")
     }
 
+    static func frame(_ el: AXUIElement) -> CGRect? {
+        var p = CGPoint.zero, sz = CGSize.zero
+        guard let pv = AXQuick.attr(el, kAXPositionAttribute as String), let sv = AXQuick.attr(el, kAXSizeAttribute as String),
+              CFGetTypeID(pv) == AXValueGetTypeID(), CFGetTypeID(sv) == AXValueGetTypeID() else { return nil }
+        AXValueGetValue(pv as! AXValue, .cgPoint, &p)
+        AXValueGetValue(sv as! AXValue, .cgSize, &sz)
+        return CGRect(origin: p, size: sz)
+    }
 }
 
 /// The agent never types card numbers or into password fields.

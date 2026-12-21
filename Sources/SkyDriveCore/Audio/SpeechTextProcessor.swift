@@ -58,6 +58,20 @@ public enum SpeechTextProcessor {
         return SafeRegex.make(pattern: pattern, options: [.caseInsensitive])
     }()
 
+    /// The assistant's name on its own is a request to listen, never to open an app.
+    static func isAddressOnly(_ raw: String) -> Bool {
+        guard raw.utf8.count < 80 else { return false }
+        return raw.wholeMatch(of: /(?i)\s*(?:(?:эй|hey)[,\s]+)?(?:скай ?дайв|скай ?драйв|скай|skynt|skydive|skydrive)[,!?\s.…—]*/) != nil
+    }
+
+    /// Only an address at the very start. Quoted payloads and app names elsewhere stay verbatim.
+    static func withoutAddress(_ raw: String) -> String {
+        // Do not backtrack from «Скай Дайв» to «Скай» and treat «Дайв» as a command.
+        if isAddressOnly(raw) { return raw }
+        guard let m = raw.firstMatch(of: /(?i)^\s*(?:(?:эй|hey)[,\s]+)?(?:скай ?дайв|скай ?драйв|скай|skynt|skydive|skydrive)[,!\s.…—]+(?=\S)/) else { return raw }
+        return String(raw[m.range.upperBound...])
+    }
+
     public static func resolveSelfCorrection(_ raw: String) -> SelfCorrectionResult {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .unchanged(trimmed) }
@@ -81,7 +95,7 @@ public enum SpeechTextProcessor {
                !quotedMarker(in: current, range: match.range(at: 2)) {
                 let before = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: CharacterSet(charactersIn: " ,.…!?-"))
                 let marker = ns.substring(with: match.range(at: 2)).lowercased()
-                let after = ns.substring(with: match.range(at: 3)).trimmingCharacters(in: CharacterSet(charactersIn: " ,.…!?-"))
+                var after = ns.substring(with: match.range(at: 3)).trimmingCharacters(in: CharacterSet(charactersIn: " ,.…!?-"))
                 guard !before.isEmpty, !after.isEmpty else { break }
                 // «если интернета нет, перезагрузи мак» — «нет» here is part of a condition, not a correction.
                 let beforeWords = Set(FuzzyMatcher.normalize(before).split(separator: " ").map(String.init))
@@ -89,9 +103,19 @@ public enum SpeechTextProcessor {
                 // «ой», «стой», «подожди» are corrections only when the speaker paused: a comma or a dash before them
                 // («включи песню ой мороз мороз» is a song).
                 let gap = ns.substring(with: NSRange(location: match.range(at: 1).upperBound, length: match.range(at: 2).location - match.range(at: 1).upperBound))
-                if ["ой", "стой", "стоп", "подожди"].contains(marker), !gap.contains(where: { ",.-…!?".contains($0) }) { break }
+                let timerCorrection = beforeWords.contains("таймер") && after.lowercased().hasPrefix("на ")
+                if ["ой", "стой", "стоп", "подожди"].contains(marker), !timerCorrection,
+                   !gap.contains(where: { ",.-…!?".contains($0) }) { break }
 
+                if after.lowercased().hasPrefix("лучше ") { after = String(after.dropFirst(6)).trimmingCharacters(in: .whitespaces) }
                 let normAfter = FuzzyMatcher.normalize(after)
+                if beforeWords.contains("таймер"), normAfter.hasPrefix("на ") {
+                    let unit = FuzzyMatcher.normalize(before).split(separator: " ").map(String.init).last(where: { $0.hasPrefix("минут") || $0.hasPrefix("секунд") || $0.hasPrefix("час") })
+                    let numberOnly = SpokenReminder.number(String(normAfter.dropFirst(3))) != nil
+                    current = "поставь таймер " + after + (numberOnly ? unit.map { " " + $0 } ?? "" : "")
+                    lastMarker = marker
+                    continue
+                }
                 if abortKeywords.contains(normAfter) || abortKeywords.contains(where: { normAfter.hasPrefix($0 + " ") }) {
                     return .aborted(original: trimmed, marker: "\(marker) \(after)")
                 }
@@ -138,7 +162,8 @@ public enum SpeechTextProcessor {
 
     /// Detects whether an interim transcript is grammatically incomplete and must NOT trigger early execution.
     public static func isLikelyIncomplete(_ raw: String) -> Bool {
-        let norm = FuzzyMatcher.normalize(raw)
+        if isAddressOnly(raw) { return true }
+        let norm = FuzzyMatcher.normalize(raw.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)))
         if norm.isEmpty { return true }
         let tokens = norm.split(separator: " ").map(String.init)
         guard let last = tokens.last else { return true }

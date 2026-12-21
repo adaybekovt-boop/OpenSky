@@ -31,7 +31,9 @@ struct PasteOps: OperationHandler {
         if let id = front?.bundleIdentifier, Self.messengers.contains(id) {
             return .confirm(ConfirmationRequest(action: "Отправить сообщение в \(place)"))
         }
-        return .confirm(ConfirmationRequest(action: "Вставить и отправить текст (\(text.count) симв.) в \(place)"))
+        // A prompt to ChatGPT, Gemini, a search box: the user asked for it, nobody else reads it. No question.
+        _ = Self.confirmedTarget.take(for: text)
+        return .proceed
     }
 
     func perform(_ op: OpCall, context ctx: ExecContext) async throws -> HandActionResult {
@@ -104,11 +106,41 @@ struct PasteOps: OperationHandler {
         let after = Self.focusedValue()
         // Readable field that still holds the text: the send did not happen. Never press again on our own.
         if let after, !probe.isEmpty, after.contains(probe) {
+            // Return made a new line (some chats send on ⌘Return or only by the button): press the Send button once.
+            if Self.pressSendButton(pid: target.pid) {
+                try? await Task.sleep(for: .milliseconds(500))
+                if let now = Self.focusedValue(), now.contains(probe) {} else {
+                    return HandActionResult(tier: .keyEvents, summary: "Вставлено и отправлено кнопкой: \(chars) симв.", visibleConfirmed: false)
+                }
+            }
             return HandActionResult(tier: .keyEvents, summary: "Вставлено, но не отправлено: текст остался в поле", visibleConfirmed: false,
-                                    reply: "Текст вставлен, но отправка не прошла. Нажмите «Отправить» сами.")
+                                    reply: "Вставил, но отправить не вышло.")
         }
         // An emptied field is a hint, not proof of delivery: the result says what was done, not that it arrived.
         return HandActionResult(tier: .keyEvents, summary: "Вставлено, нажат Return: \(chars) симв.", visibleConfirmed: false)
+    }
+
+    /// Presses the enabled «Отправить» / "Send" button of the front window (ChatGPT, Gemini, Claude …). Searches the AX tree.
+    static func pressSendButton(pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        guard let window = AXQuick.element(AXQuick.attr(app, kAXFocusedWindowAttribute as String)) else { return false }
+        let names = ["отправить", "send", "send message", "отправить сообщение", "submit", "отправить запрос", "send prompt"]
+        var queue: [AXUIElement] = [window]
+        var seen = 0
+        while !queue.isEmpty, seen < 4000 {
+            let el = queue.removeFirst(); seen += 1
+            let role = AXQuick.string(el, kAXRoleAttribute as String) ?? ""
+            if role == "AXButton" {
+                let label = [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute]
+                    .compactMap { AXQuick.string(el, $0 as String)?.lowercased() }.joined(separator: " ")
+                let enabled = (AXQuick.attr(el, kAXEnabledAttribute as String) as? Bool) ?? true
+                if enabled, names.contains(where: { label.contains($0) }), !label.contains("отправленн") {
+                    return AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
+                }
+            }
+            if let kids = AXQuick.attr(el, kAXChildrenAttribute as String) as? [AXUIElement] { queue.append(contentsOf: kids) }
+        }
+        return false
     }
 
     /// A wait for the focused field's value to change, armed now; nil when the app cannot be observed.

@@ -131,7 +131,7 @@ struct SlangRoutingTests {
         #expect(r.route("закрой Safari")?.commandID == "app.quit")
     }
 
-    @Test("«закрой все дубликаты вкладок» is its own command with a confirmation, not «закрой вкладки со словом …»")
+    @Test("«закрой все дубликаты вкладок» is its own command (closed at once, «Отменить» brings them back), not «закрой вкладки со словом …»")
     func duplicates() {
         let r = router()
         for phrase in ["закрой все дубликаты вкладок", "закрой дубликаты вкладок", "закрой дубли", "убери дубликаты", "закрой повторяющиеся вкладки",
@@ -139,7 +139,7 @@ struct SlangRoutingTests {
             let plan = r.route(phrase)
             #expect(plan?.commandID == "br.tabs.close_duplicates", "«\(phrase)» → \(plan?.commandID ?? "nil")")
             #expect(firstOp(plan) == OpCall("br.tabs.close", ["browser": "", "scope": "duplicates", "title": "", "site": ""]))
-            #expect(plan?.declaredRisk == .requiresConfirmation)
+            #expect(plan?.declaredRisk != .requiresConfirmation)
         }
         #expect(r.route("закрой вкладки про youtube")?.commandID == "br.tabs.close_word")
         #expect(r.route("закрой все вкладки")?.commandID == "br.tabs.close_all")

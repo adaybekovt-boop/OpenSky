@@ -126,6 +126,13 @@ struct LocalAppDialogue: Sendable {
         // Ordinary search/dictation titles stay opaque; no parsing arbitrary payloads as instructions.
         guard !raw.isEmpty, raw.utf8.prefix(1025).count <= 1024 else { return nil }
         var s = raw.trimmingCharacters(in: Self.edges)
+        if let match = s.wholeMatch(of: /(?i)(?:мне бы|давай в|давай откроем|давай|открой браузер|перейди в|переключись в|покажи мне приложение) +(.+)/),
+           let choice = resolve(.open, String(match.1), strict: false) {
+            switch choice {
+            case .app(let verb, let app): return .apps([(verb,app)])
+            case .reply(let kind, let text): return .reply(kind,text)
+            }
+        }
         let head = s.prefix { !$0.isWhitespace && $0 != "," }.lowercased()
         if Self.simpleVerbs.contains(head) {
             let target = Self.key(String(s.dropFirst(head.count)))

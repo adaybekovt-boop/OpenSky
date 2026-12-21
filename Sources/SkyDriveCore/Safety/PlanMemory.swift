@@ -36,9 +36,10 @@ public struct PlanMemory: Sendable {
         var steps: [StoredStep]
     }
 
-    /// Steps that depend on what happened to be on screen, or that talk to the user, are not worth keeping.
-    static let unkeepableOps: Set<String> = ["agent.ask", "agent.repeat", "agent.stop", "agent.mode", "agent.help", "ax.snapshot", "ax.click_ref", "keys.click_at", "screen.capture",
-                                             // Content of the moment: replaying it would paste or send yesterday's text.
+    /// Steps that depend on what happened to be on screen, live external/system data, or that talk to the user, are not worth keeping.
+    static let unkeepableOps: Set<String> = ["agent.ask", "agent.repeat", "agent.stop", "agent.mode", "agent.help", "ax.snapshot", "ax.click_ref", "keys.click_at", "screen.capture", "screen.ocr",
+                                             // Live data or content of the moment: replaying it would repeat stale weather, schedule, or yesterday's text.
+                                             "reminders.add", "timer.start", "timer.adjust", "fs.open_result", "weather.get", "schedule.read", "sys.diagnose", "sys.notifications", "fs.recent", "fs.spotlight", "profile.set", "profile.wrap_up",
                                              "text.paste", "keys.type", "msg.send", "msg.compose", "mail.compose", "clip.set", "notes.new", "ui.sticker"]
 
     /// «вставь этот промпт», «отправь его»: the phrase points at the conversation, so the same words mean a new thing each time.

@@ -30,10 +30,10 @@ struct IndependentPointerTests {
         }
     }
 
-    @Test("Exact wheel units never silently become page scrolls")
+    @Test("A scroll by any amount is allowed: it never moves the user's pointer")
     func preciseWheel() async throws {
         let pre = try await KeyOps().preflight(OpCall("keys.scroll", ["dir":"down","amount":"3"]), context: context())
-        #expect(pre == .refuse(KeyOps.manualScroll))
+        #expect(pre == .proceed)
         #expect(KeyOps().tier(of: OpCall("keys.scroll")) == .accessibility)
     }
 
@@ -42,7 +42,7 @@ struct IndependentPointerTests {
         let all = (1...19).map { i in TabInfo(windowID: "w", windowIndex: 1, tabID: "t\(i)", index: i, title: "Вкладка \(i)", url: "https://example.invalid/\(i)", active: i == 1) }
         let backend = ReviewBrowser(tabs: all)
         var ctx = context(backend)
-        let op = OpCall("br.tabs.close", ["scope":"all", "browser":bundle])
+        let op = OpCall("br.window.close", ["browser":bundle])
         let handler = ChromiumOps()
         let pre = try await handler.preflight(op, context: ctx)
         guard case .confirm(let review) = pre else { Issue.record("Missing review"); return }

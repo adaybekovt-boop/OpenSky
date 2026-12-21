@@ -31,20 +31,36 @@ public protocol SpeechRecognizer: Sendable {
 /// Local Parakeet TDT v3 (Core ML on Apple Neural Engine) via FluidAudio.
 /// Supports Russian + 24 other European languages with decode-time hotword biasing
 /// populated directly from `AppCatalog`.
+/// When GigaAM-v4 is installed (GigaAMASR.isInstalled) it does the recognition instead: much better Russian.
 public actor ParakeetASR: SpeechRecognizer {
     private var asrManager: AsrManager?
     private var customVocabularyTerms: [CustomVocabularyTerm] = []
+    private var giga: GigaAMASR?
 
     public init() {}
 
     public func isReady() -> Bool {
-        asrManager != nil
+        giga != nil || asrManager != nil
     }
+
+    /// Which recogniser answers: "GigaAM-v4" or "Parakeet v3".
+    public var engineName: String { giga != nil ? "GigaAM-v4" : "Parakeet v3" }
 
     /// Downloads (if not cached locally in ~/Library/Application Support/FluidAudio) and loads Parakeet TDT v3 Core ML.
     /// Also applies `AppCatalog` hotword biasing and runs a quick ANE warm-up pass.
     public func initialize(catalog: AppCatalog? = nil) async throws -> (loadMs: Double, warmupMs: Double) {
-        if asrManager != nil { return (0, 0) }
+        if asrManager != nil || giga != nil { return (0, 0) }
+        if GigaAMASR.isInstalled {
+            let g = GigaAMASR()
+            do {
+                let ms = try await g.load()
+                giga = g
+                return (ms, 0)
+            } catch {
+                // A broken model or runtime: speech still works through Parakeet.
+                FileHandle.standardError.write(Data("GigaAM: \(error.localizedDescription); Parakeet instead\n".utf8))
+            }
+        }
 
         let clock = ContinuousClock()
         let t0 = clock.now
@@ -98,6 +114,20 @@ public actor ParakeetASR: SpeechRecognizer {
         _ samples16k: [Float],
         reuse: BatchWindowReuseContext? = nil
     ) async throws -> ASRTranscription {
+        if let giga {
+            let clock = ContinuousClock()
+            let t0 = clock.now
+            let raw = try await giga.transcribe(samples16k)
+            let dt = t0.duration(to: clock.now)
+            let ms = Double(dt.components.seconds) * 1000.0 + Double(dt.components.attoseconds) / 1e15
+            return ASRTranscription(
+                rawText: raw,
+                normalizedText: SpeechTextProcessor.normalizeASRPhonetics(raw),
+                durationMs: ms,
+                confidence: 1,
+                audioDurationSeconds: Double(samples16k.count) / 16_000.0
+            )
+        }
         guard let manager = asrManager else {
             throw NSError(domain: "SkyDrive.ASR", code: 1, userInfo: [NSLocalizedDescriptionKey: "ParakeetASR not initialized"])
         }

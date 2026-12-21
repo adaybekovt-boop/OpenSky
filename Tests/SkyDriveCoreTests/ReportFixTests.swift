@@ -168,7 +168,8 @@ struct ReportFixTests {
                            appURL: URL(fileURLWithPath: "/fixture.app"), urlSchemes: [], hasScriptingDictionary: false)
         var ctx = ExecContext(catalog: AppCatalog(entries: [app]),
                               hands: HandSet(url: URLWorkspaceHand(), script: ScriptHand(), ax: AccessibilityHand()), options: opts)
-        let op = OpCall("br.tabs.close", ["scope": "all", "browser": bundle])
+        // Closing a window keeps its card with the tab list; closing tabs asks nothing and shows «Отменить».
+        let op = OpCall("br.window.close", ["browser": bundle])
         let handler = ChromiumOps()
         guard case .confirm(let review) = try await handler.preflight(op, context: ctx) else { Issue.record("no list shown"); return }
         #expect(review.selectable && review.items.count == 6)
@@ -328,6 +329,7 @@ struct ClickByNameRiskTests {
         let yes = ScriptedConfirmation(answer: answer)
         let engine = ExecutionEngine(axHand: AccessibilityHand(snapshotEngine: window), traceRecorder: TraceRecorder(logFileURL: nil),
                                      registry: OpRegistry(handlers: []), confirmation: yes)
+        await engine.useFixtureFront("test.shop", name: "Магазин")
         let plan = ExecutionPlan(inputText: "нажми купи", routeName: "test", confidence: 1,
                                  steps: [PlanStep(id: "s", action: .clickElementByName("купи", preferredRole: nil), description: "Нажимаю купи")])
         return (await engine.execute(plan: plan), window, yes)

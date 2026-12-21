@@ -330,6 +330,55 @@ public actor ExecutionEngine {
     /// Executes a pre-built ExecutionPlan as a DAG of parallel waves.
     /// `reusing`: steps speculation already did while the user was speaking (see `SkyDriveRuntime.run`).
     public func execute(plan: ExecutionPlan, session: TraceSession? = nil, reusing: [SpeculativeRecord] = []) async -> ExecutionOutcome {
+        await executePrepared(plan: plan, session: session, reusing: reusing, training: nil)
+    }
+
+    /// A spoken correction may replace one interrupted task, never a later stop.
+    /// No model fallback, even if the local step fails.
+    func executeRedirect(_ plan: ExecutionPlan, afterStop epoch: Int, vadMs: Double, asrMs: Double) async -> ExecutionOutcome? {
+        guard epoch == stopEpoch, !Task.isCancelled, plan.steps.count == 1,
+              let step = plan.steps.first, riskPolicy.classify(step.action) == .reversible else { return nil }
+        let trace = TraceSession(voiceInputText: plan.inputText, vadPauseMs: vadMs, asrMs: asrMs)
+        trace.setRoute(name: plan.routeName, handTier: plan.primaryTier)
+        trace.mark(.planSelected, detail: plan.routeName)
+        return await execute(plan: plan, session: trace)
+    }
+
+    /// Only the direct voice/text parser can construct a proposal. Neither a model tool nor a library
+    /// command can access this path. It shares cancellation and the run slot with ordinary execution.
+    func teach(_ proposal: VoiceRoutines.Proposal, session: TraceSession) async -> ExecutionOutcome {
+        let plan = EverydaySpeech.plan(session.inputText, "dialogue.teach", OpCall("say", ["text": proposal.question.action]), "Обучение")
+        session.setRoute(name: plan.routeName, handTier: plan.primaryTier)
+        session.mark(.planSelected, detail: plan.routeName)
+        return await executePrepared(plan: plan, session: session, reusing: [], training: proposal)
+    }
+
+    private func saveRoutine(_ proposal: VoiceRoutines.Proposal, plan: ExecutionPlan, session: TraceSession, dry: Bool) async -> ExecutionOutcome {
+        if dry {
+            events?.emit(.planPreview([proposal.question.action] + proposal.captions))
+            return await finish(session, plan: plan, status: .succeeded, summary: "Пробный запуск. Сценарий не записан.")
+        }
+        guard confirmation != nil else {
+            return await finish(session, plan: plan, status: .requiresConfirmation, summary: proposal.question.action)
+        }
+        let decision = await askDecision(proposal.question, session: session, explicit: true)
+        guard decision.approved, !stopRequested, !Task.isCancelled,
+              proposal.candidate.steps.indices.contains(where: { !decision.excluded.contains($0) }) else {
+            return await finish(session, plan: plan, status: .cancelled, summary: "Сценарий не сохранён")
+        }
+        do {
+            let r = try proposal.save(excluding: decision.excluded)
+            let line = "Запомнил «\(r.phrase)». Для запуска скажи «\(r.phrase)»."
+            var answer = HandActionResult(tier: .urlAndWorkspace, summary: line, reply: line)
+            answer.keepNote = true
+            return await finish(session, plan: plan, status: .succeeded, summary: line, results: [answer])
+        } catch {
+            return await finish(session, plan: plan, status: .failed, error: "Не удалось сохранить сценарий. \(error.localizedDescription)")
+        }
+    }
+
+    private func executePrepared(plan: ExecutionPlan, session: TraceSession?, reusing: [SpeculativeRecord],
+                                 training: VoiceRoutines.Proposal?) async -> ExecutionOutcome {
         let traceSession = session ?? {
             let s = TraceSession(inputText: plan.inputText)
             s.setRoute(name: plan.routeName, handTier: plan.primaryTier)
@@ -344,7 +393,12 @@ public actor ExecutionEngine {
         activeSession = traceSession
         reusable = Dictionary(reusing.map { (Self.reuseKey($0.kind), $0) }, uniquingKeysWith: { _, b in b })
         let options = runOptions
-        let task = Task { await self.run(plan: plan, session: traceSession, options: options) }
+        let task = Task {
+            if let training {
+                return await self.saveRoutine(training, plan: plan, session: traceSession, dry: options.dryRun)
+            }
+            return await self.run(plan: plan, session: traceSession, options: options)
+        }
         activeTask = task
         let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         activeTask = nil
@@ -352,13 +406,24 @@ public actor ExecutionEngine {
         reusable = [:]
         releaseRunSlot()
         let wasDryRun = options.dryRun
-        let isMeta = plan.routeName == Self.undoRoute || plan.steps.contains { step in
+        let isMeta = training != nil || plan.routeName == Self.undoRoute || plan.steps.contains { step in
             if case .op(let c) = step.action { return ["agent.repeat", "agent.stop", "agent.help", "reply"].contains(c.name) }
             return false
         }
         if outcome.trace.status == .succeeded, !isMeta, !wasDryRun { repeatablePlan = plan }
         events?.emit(.phase(.idle))
         return outcome
+    }
+
+    private static func isLocalAnswer(_ plan: ExecutionPlan?) -> Bool {
+        guard let plan, plan.source != .model, plan.steps.count == 1, case .op(let op) = plan.steps[0].action else { return false }
+        switch op.name {
+        case "calc.eval", "convert.unit", "random.roll", "time.in_city", "timer.status", "info.get",
+             "vol.get", "bright.get", "appearance.get", "media.now_playing", "wifi.status", "display.count",
+             "app.frontmost", "sys.diagnose":
+            return true
+        default: return false
+        }
     }
 
     private func finish(
@@ -369,16 +434,26 @@ public actor ExecutionEngine {
         await persist(trace)
         // What finished well can be taken back as one command, even when a later step failed.
         if !runUndo.isEmpty, !runIsUndo, !runOptions.dryRun {
-            let entry = undo.record(steps: runUndo)
+            let entry = undo.record(steps: runUndo, continuingLevel: plan?.routeName == "followup.level")
             events?.emit(.undoAvailable(entry?.title))
         }
         runUndo = []
-        let reply = results.last(where: { $0.reply != nil })?.reply ?? (status == .succeeded ? plan?.say : nil)
-        if let reply, status == .succeeded { events?.emit(.reply(reply)) }
+        let answered = results.last(where: { $0.reply != nil })
+        let reply = answered?.reply ?? (status == .succeeded ? plan?.say : nil)
+        if let reply, let pin = answered?.pin {
+            // The model said what it did or why it could not: that stays on screen even when a step before it failed.
+            events?.emit(.sticker(text: reply, near: pin.near))
+        } else if let reply, status == .succeeded, answered?.keepNote == true || Self.isLocalAnswer(plan) {
+            // Show explicit questions, without exposing an intermediate tool result or clipboard contents.
+            events?.emit(.reply(reply))
+        }
         let outcome = ExecutionOutcome(trace: trace, plan: plan, stepResults: results, snapshot: snapshot, reply: reply)
-        if !runOptions.dryRun { conversation.record(outcome) }
+        // On-device reads can contain private text. Never put a screen excerpt into
+        // a later provider prompt, a saved artifact or the learned entity dictionary.
+        let sceneRead = plan?.routeName.hasPrefix("scene.") == true
+        if !runOptions.dryRun && !sceneRead { conversation.record(outcome) }
         // Learning from repeats only on the real Mac, never in tests that intercept the hands.
-        if !runOptions.dryRun, urlHand.interceptor == nil { EntityDictionary.shared.observe(outcome, catalog: catalog) }
+        if !runOptions.dryRun, !sceneRead, urlHand.interceptor == nil { EntityDictionary.shared.observe(outcome, catalog: catalog) }
         return outcome
     }
 
@@ -475,6 +550,7 @@ public actor ExecutionEngine {
         session: TraceSession,
         steps: AsyncThrowingStream<PlanStep, Error>,
         untrusted: [String] = [],
+        screenQuestion: Bool = false,
         onResult: @escaping @Sendable (String, StepOutcome) -> Void
     ) async -> ExecutionOutcome {
         guard await claimRun() else { return await dropStale(session, plan: nil) }
@@ -483,7 +559,8 @@ public actor ExecutionEngine {
         resetRunState(isUndo: false, untrusted: untrusted)
         activeSession = session
         let options = runOptions
-        let task = Task { await self.runStreaming(text: text, session: session, steps: steps, options: options, onResult: onResult) }
+        let route = screenQuestion ? "scene.answer" : "model"
+        let task = Task { await self.runStreaming(text: text, session: session, steps: steps, options: options, route: route, onResult: onResult) }
         activeTask = task
         let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         activeTask = nil
@@ -500,7 +577,7 @@ public actor ExecutionEngine {
 
     private func runStreaming(
         text: String, session: TraceSession, steps: AsyncThrowingStream<PlanStep, Error>, options: RunOptions,
-        onResult: @escaping @Sendable (String, StepOutcome) -> Void
+        route: String, onResult: @escaping @Sendable (String, StepOutcome) -> Void
     ) async -> ExecutionOutcome {
         let board = StepBoard()
         var arrived: [PlanStep] = []
@@ -514,7 +591,7 @@ public actor ExecutionEngine {
                 for try await step in steps {
                     try checkStop()
                     if arrived.isEmpty {
-                        session.setRoute(name: "model", handTier: step.action.tier.rawValue)
+                        session.setRoute(name: route, handTier: step.action.tier.rawValue)
                         session.mark(.planSelected, detail: "model first step: \(step.description)")
                         events?.emit(.phase(.acting))
                     }
@@ -574,7 +651,7 @@ public actor ExecutionEngine {
             for await rep in group { reports.append(rep) }
         }
 
-        let plan = ExecutionPlan(inputText: text, routeName: "model", confidence: 1.0, steps: arrived, source: .model)
+        let plan = ExecutionPlan(inputText: text, routeName: route, confidence: 1.0, steps: arrived, source: .model)
         let results: [HandActionResult] = reports.compactMap { if case .done(let r) = $0.outcome { return r } else { return nil } }
         if options.dryRun, !preview.isEmpty {
             events?.emit(.planPreview(preview))
@@ -656,8 +733,17 @@ public actor ExecutionEngine {
     }
 
     /// The question, and with it the items the person unticked on a list of tabs or windows.
-    private func askDecision(_ request: ConfirmationRequest, session: TraceSession, scope: ConsentScope? = nil) async -> ConfirmationDecision {
+    private func askDecision(_ request: ConfirmationRequest, session: TraceSession, scope: ConsentScope? = nil, explicit: Bool = false) async -> ConfirmationDecision {
         guard let provider = confirmation else { return ConfirmationDecision(approved: false) }
+        // «Без подтверждений»: no card, no waiting; the step goes on at once and the log still says what was approved.
+        if !explicit, AutoConfirm.enabled, !stopRequested {
+            session.mark(.confirmationResult, detail: "auto-yes: " + request.oneLine)
+            let safe = StepRecord.safeText(request.oneLine, op: session.routeName)
+            await stepLog?.record(StepRecord(session: session.id.uuidString, phrase: StepRecord.safeText(session.inputText, op: session.routeName), route: session.routeName, tier: 0,
+                                             step: safe, op: "confirm", args: [:], risk: "requires_confirmation",
+                                             result: "auto", summary: safe, ms: 0))
+            return ConfirmationDecision(approved: true)
+        }
         // The trace keeps what the «да» is bound to as fingerprints only, never the arguments.
         let bound = scope.map { " consent=\($0.digests.joined(separator: ","))" } ?? ""
         session.mark(.confirmationAsked, detail: request.oneLine + bound)
@@ -850,11 +936,13 @@ public actor ExecutionEngine {
             return res
 
         case .clickElementRef(let ref):
-            try await confirmRiskyClick(label: axHand.elementTitle(ref: ref) ?? "", step: step, session: session)
+            let el = axHand.element(ref: ref)
+            try await confirmRiskyClick(label: el?.title ?? "", role: el?.axRole, step: step, session: session)
             return try axHand.click(ref: ref, onFirstAction: markFirst)
 
         case .clickElementByName(let query, let preferredRole):
             try await confirmRiskyClick(label: query, step: step, session: session)
+            let askedFor = RiskTable.clickRequest(label: query)?.action.components(separatedBy: ":").first
             // The button that would be pressed is looked at too, not only the words asked for: «нажми купи» presses «Купить».
             if let snap = (try? axHand.captureActiveWindow(maxElements: 300))?.snapshot {
                 let refs: [Int]
@@ -864,8 +952,11 @@ public actor ExecutionEngine {
                 case .none: refs = []
                 }
                 for ref in refs {
-                    guard let title = snap.elements.first(where: { $0.ref == ref })?.title, RiskTable.clickRequest(label: title) != nil else { continue }
-                    try await confirmRiskyClick(label: title, step: step, session: session)
+                    guard let el = snap.elements.first(where: { $0.ref == ref }),
+                          let req = RiskTable.clickRequest(label: el.title, axRole: el.axRole) else { continue }
+                    // «нажми купи» was already asked about as «Купить»: the same «да» covers the button «Купить».
+                    if refs.count == 1, req.action.components(separatedBy: ":").first == askedFor { break }
+                    try await confirmRiskyClick(label: el.title, role: el.axRole, step: step, session: session)
                     break
                 }
             }
@@ -898,14 +989,21 @@ public actor ExecutionEngine {
             ctx.markFirst()
             let answer = call.args["text"] ?? ""
             var text = answer
-            var summary = ConversationMemory.short(answer, 120)
+            var summary = call["scene_answer"] == "1" ? "Ответ по окну" : ConversationMemory.short(answer, 120)
             // A written text (a prompt, a letter) is shown in full under the short answer and kept for paste_text.
             // Logs and traces get only its size, never its words.
             if let artifact = call.args["artifact"], !artifact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 text = answer.isEmpty ? artifact : answer + "\n\n" + artifact
                 summary += " · текст \(artifact.count) симв."
             }
-            return HandActionResult(tier: .urlAndWorkspace, summary: summary, reply: text)
+            var r = HandActionResult(tier: .urlAndWorkspace, summary: summary, reply: text)
+            // The model's own answer is a sticker that stays (next to what it is about); a written text stays a note.
+            if call.args["pin"] == "1", text == answer, answer.count <= Self.pinnedReplyMax {
+                r.pin = StickerPin(near: StickerOps.anchor(call, ax: axHand))
+            } else {
+                r.keepNote = true
+            }
+            return r
         case "agent.stop":
             ctx.markFirst()
             return HandActionResult(tier: .urlAndWorkspace, summary: "Остановлено")
@@ -971,6 +1069,8 @@ public actor ExecutionEngine {
             return HandActionResult(tier: .urlAndWorkspace, summary: "Повторено: " + prev.routeName, reply: results.last(where: { $0.reply != nil })?.reply)
         case "ax.snapshot":
             return try await perform(PlanStep(id: step.id, action: .captureWindowSnapshot(maxElements: Int(call.args["max"] ?? "") ?? 300), description: step.description), session: session)
+        case "ax.observe":
+            return try await observeAfterAction(call, step: step, session: session)
         case "ax.click_ref":
             guard let r = Int(call.args["ref"] ?? "") else { throw HandError.actionFailed("Нет номера элемента") }
             return try await perform(PlanStep(id: step.id, action: .clickElementRef(r), description: step.description), session: session)
@@ -1035,11 +1135,15 @@ public actor ExecutionEngine {
             guard let snap = read.snapshot else { throw HandError.noActiveWindow }
             switch ElementFinder.decide(query, role: role, in: snap.elements) {
             case .unique(let ref):
-                let title = snap.elements.first { $0.ref == ref }?.title ?? query
+                let found = snap.elements.first { $0.ref == ref }
+                let title = found?.title ?? query
                 session.mark(.snapshotCollected, detail: "engine=\(snap.engineName) elements=\(snap.elements.count) find «\(query)» → @\(ref)")
                 // The label that is pressed decides; the words asked for are checked too («отправь» → «Готово»).
-                try await confirmRiskyClick(label: title, step: step, session: session)
-                if RiskTable.clickRequest(label: title) == nil { try await confirmRiskyClick(label: query, step: step, session: session) }
+                // A tab or a row («Отправленные», «Payments») only switches the view, whatever the words were.
+                try await confirmRiskyClick(label: title, role: found?.axRole, step: step, session: session)
+                if RiskTable.clickRequest(label: title, axRole: found?.axRole) == nil {
+                    try await confirmRiskyClick(label: query, role: found?.axRole, step: step, session: session)
+                }
                 if call.args["focus"] == "1" { return try axHand.focus(ref: ref, onFirstAction: ctx.onFirstAction) }
                 return try axHand.click(ref: ref, onFirstAction: ctx.onFirstAction)
             case .ambiguous(let refs):
@@ -1056,10 +1160,52 @@ public actor ExecutionEngine {
         }
     }
 
+    /// MVP-3: the window after the model's steps, read once so the model sees what they did. A page that is loading is
+    /// waited for; other windows get up to 300 ms to redraw (less when they say they changed). The snapshot becomes the
+    /// live one, so the model's next `click(@N)` hits these refs. An AX tree with nothing in it is said so; reading the screen
+    /// text is then the model's own `screen_ocr` call, which goes through the shield like any step.
+    /// A password manager in front is not read at all; the firewall counts a read as a window read. The step never fails:
+    /// a window it cannot read is said so (detail «unread: …»), and the run goes on.
+    private func observeAfterAction(_ call: OpCall, step: PlanStep, session: TraceSession) async throws -> HandActionResult {
+        func unread(_ why: String) -> HandActionResult {
+            HandActionResult(tier: .accessibility, summary: "Окно не прочитано", visibleConfirmed: false, detail: "unread: " + why)
+        }
+        if runOptions.dryRun { return unread("dry-run") }
+        if call.args["after"] == "url", urlHand.interceptor == nil {
+            await PageLoad.waitIfBrowser(script: scriptHand)
+        } else if call.args["wait"] != "0" {
+            try await waitForWindowChange(limit: .milliseconds(300))
+        }
+        try checkStop()
+        if let why = shieldRefusal(for: .captureWindowSnapshot(maxElements: 1)) { return unread(why) }
+        let snap: WindowSnapshot
+        do {
+            guard let s = try axHand.captureActiveWindow(maxElements: Int(call.args["max"] ?? "") ?? 120).snapshot else { return unread("нет активного окна") }
+            snap = s
+        } catch {
+            return unread((error as? LocalizedError)?.errorDescription ?? "\(error)")
+        }
+        session.mark(.snapshotCollected, detail: "engine=\(snap.engineName) elements=\(snap.elements.count) observe")
+        return HandActionResult(tier: .accessibility, summary: "Смотрю, что получилось: \(snap.elements.count) элем.", visibleConfirmed: false, snapshot: snap)
+    }
+
+    /// The longest model answer that is pinned as a sticker; a longer one is shown as a note.
+    static let pinnedReplyMax = 110
+
+    /// The live window snapshot (the one @N refs point into), if any.
+    public func latestWindow() -> WindowSnapshot? { axHand.snapshotEngine.latestSnapshot() }
+
+    /// Whether `ax.observe` can read a real or a test window now. Never in dry-run, never without Accessibility, and a test
+    /// that fakes the web (URL interceptor) does not read the real screen of the machine it runs on.
+    public func canObserveWindow() -> Bool {
+        guard !runOptions.dryRun, axHand.isTrusted() else { return false }
+        if urlHand.interceptor != nil, axHand.snapshotEngine is SwiftAXSnapshotEngine { return false }
+        return true
+    }
+
     /// Between two reads of a window that is still being drawn: goes on as soon as the front app says its window or
     /// focus changed, and after 150 ms at the latest. An app that cannot be observed gets the plain 150 ms pause.
-    private func waitForWindowChange() async throws {
-        let limit = Duration.milliseconds(150)
+    private func waitForWindowChange(limit: Duration = .milliseconds(150)) async throws {
         if let pid = front()?.pid,
            let wait = await AXNotificationWait.armed(
             [kAXFocusedWindowChangedNotification as String, kAXWindowCreatedNotification as String,
@@ -1073,8 +1219,8 @@ public actor ExecutionEngine {
     }
 
     /// Sending, paying, deleting: the label of the button decides, not the model or the library.
-    private func confirmRiskyClick(label: String, step: PlanStep, session: TraceSession) async throws {
-        guard let request = RiskTable.clickRequest(label: label) else { return }
+    private func confirmRiskyClick(label: String, role: String? = nil, step: PlanStep, session: TraceSession) async throws {
+        guard let request = RiskTable.clickRequest(label: label, axRole: role) else { return }
         if runApprovedSteps.contains(step.id) || runConsent.covers(stepID: step.id, action: Self.clickConsentAction, args: ["label": label], front: front()) { return }
         guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
         guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
@@ -1094,6 +1240,15 @@ public actor ExecutionEngine {
         case .op(let c) where c.name == "ax.click_ref": return Int(c.args["ref"] ?? "").flatMap { axHand.elementTitle(ref: $0) }
         case .op(let c) where c.name == "ax.click_name": return c.args["name"]
         case .op(let c) where c.name == "ax.click_find": return c.args["query"]
+        default: return nil
+        }
+    }
+
+    /// The role of the element a click step presses by ref, when the latest snapshot has it.
+    private func clickRole(_ action: StepAction) -> String? {
+        switch action {
+        case .clickElementRef(let ref): return axHand.element(ref: ref)?.axRole
+        case .op(let c) where c.name == "ax.click_ref": return Int(c.args["ref"] ?? "").flatMap { axHand.element(ref: $0)?.axRole }
         default: return nil
         }
     }
@@ -1159,7 +1314,7 @@ public actor ExecutionEngine {
                 risky = true
                 items.append(ConsentItem(stepID: st.id, description: st.description, target: humanTarget(st, index: i, in: plan.steps)))
             }
-            if let label = clickLabel(st.action), let req = RiskTable.clickRequest(label: label) {
+            if let label = clickLabel(st.action), let req = RiskTable.clickRequest(label: label, axRole: clickRole(st.action)) {
                 risky = true
                 items.append(ConsentItem(stepID: st.id, description: req.action, target: humanTarget(st, index: i, in: plan.steps)))
             }

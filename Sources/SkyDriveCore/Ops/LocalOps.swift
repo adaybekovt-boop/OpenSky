@@ -24,16 +24,38 @@ public final class TimerCenter: Sendable {
     private func notify() { onChange?() }
 
     func start(seconds: Int, label: String, events: (any AgentEventSink)?) -> Int {
+        schedule(seconds: seconds, label: label, replacing: nil, events: events)!
+    }
+
+    func remainingSeconds(id: Int) -> Int? {
+        state.withLock { state in
+            guard let end = state.timers[id]?.fireAt, end.timeIntervalSinceNow > 0 else { return nil }
+            return Int(ceil(end.timeIntervalSinceNow))
+        }
+    }
+
+    func adjust(id: Int, seconds: Int, events: (any AgentEventSink)?) -> Int? {
+        schedule(seconds: seconds, label: "", replacing: id, events: events)
+    }
+
+    private func schedule(seconds: Int, label: String, replacing: Int?, events: (any AgentEventSink)?) -> Int? {
         // The task is made under the lock: it cannot report its end before its entry is in the table.
-        let id: Int = state.withLock { s in
+        let id: Int? = state.withLock { s in
+            var label = label
+            if let replacing {
+                guard let old = s.timers.removeValue(forKey: replacing) else { return nil }
+                old.task.cancel()
+                label = old.label
+            }
+            let timerLabel = label
             let id = s.nextID
             s.nextID += 1
             let fireAt = Date().addingTimeInterval(Double(seconds))
             let task = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(seconds))
                 guard !Task.isCancelled else { return }
-                self?.finish(id)
-                let text = label.isEmpty ? "Таймер сработал" : "Таймер: \(label)"
+                guard self?.finish(id) == true else { return }
+                let text = timerLabel.isEmpty ? "Таймер сработал" : "Таймер: \(timerLabel)"
                 events?.emit(.reply(text))
                 await MainActor.run { if NSSound(named: "Glass")?.play() != true { NSSound.beep() } }
             }
@@ -44,9 +66,17 @@ public final class TimerCenter: Sendable {
         return id
     }
 
-    private func finish(_ id: Int) {
-        state.withLock { $0.timers[id] = nil }
+    private func finish(_ id: Int) -> Bool {
+        guard state.withLock({ $0.timers.removeValue(forKey: id) != nil }) else { return false }
         notify()
+        return true
+    }
+
+    @discardableResult func cancel(_ id: Int) -> Bool {
+        guard let timer = state.withLock({ $0.timers.removeValue(forKey: id) }) else { return false }
+        timer.task.cancel()
+        notify()
+        return true
     }
 
     @discardableResult public func cancelAll() -> Int {
@@ -71,7 +101,7 @@ public final class TimerCenter: Sendable {
 }
 
 struct LocalOps: OperationHandler {
-    let ops = ["calc.eval", "convert.unit", "random.roll", "info.get", "time.in_city", "timer.start", "timer.cancel", "timer.status", "say"]
+    let ops = ["calc.eval", "convert.unit", "random.roll", "info.get", "time.in_city", "timer.start", "timer.adjust", "timer.cancel", "timer.status", "say"]
 
     func tier(of op: OpCall) -> HandTier { .urlAndWorkspace }
 
@@ -81,7 +111,9 @@ struct LocalOps: OperationHandler {
         switch op.name {
         case "say":
             let t = try OpArgs.string(op, "text")
-            return HandActionResult(tier: .urlAndWorkspace, summary: t, reply: t)
+            var result = HandActionResult(tier: .urlAndWorkspace, summary: t, reply: t)
+            result.keepNote = true
+            return result
         case "calc.eval":
             let expr = try OpArgs.string(op, "expr")
             guard let v = MathEval.evaluate(expr) else { throw HandError.actionFailed("Не удалось вычислить «\(expr)»") }
@@ -134,13 +166,37 @@ struct LocalOps: OperationHandler {
             let city = op.args["city"] ?? tz
             let text = "\(city): \(f.string(from: Date()))"
             return HandActionResult(tier: .urlAndWorkspace, summary: text, reply: text)
-        case "timer.start":
-            let secs = try OpArgs.int(op, "seconds")
+        case "timer.start", "timer.adjust":
+            var secs = try OpArgs.int(op, "seconds")
+            guard (1...31_622_400).contains(secs) else { throw HandError.actionFailed("Уточни длительность таймера.") }
             let label = op.args["label"] ?? ""
-            _ = TimerCenter.shared.start(seconds: secs, label: label, events: ctx.events)
+            let id: Int
+            if op.name == "timer.adjust" {
+                let previous = try OpArgs.int(op, "id")
+                if op["extend"] == "1" {
+                    guard let remaining = TimerCenter.shared.remainingSeconds(id: previous), secs <= 86400 else {
+                        throw HandError.actionFailed("Этот таймер уже завершён или отменён.")
+                    }
+                    secs += remaining
+                }
+                guard let updated = TimerCenter.shared.adjust(id: previous, seconds: secs, events: ctx.events) else {
+                    throw HandError.actionFailed("Этот таймер уже завершён или отменён.")
+                }
+                id = updated
+            } else {
+                id = TimerCenter.shared.start(seconds: secs, label: label, events: ctx.events)
+            }
             let text = "Таймер на \(SlotResolver.formatDuration(secs))"
-            return HandActionResult(tier: .urlAndWorkspace, summary: text, reply: text)
+            var result = HandActionResult(tier: .urlAndWorkspace, summary: text, reply: text)
+            result.timerID = id
+            result.undo = UndoRecord(title: text, inverse: [OpCall("timer.cancel", ["id":"\(id)"])])
+            return result
         case "timer.cancel":
+            if let token = op["id"] {
+                guard let id = Int(token) else { throw HandError.actionFailed("Неизвестный таймер") }
+                let text = TimerCenter.shared.cancel(id) ? "Таймер отменён" : "Этот таймер уже завершён"
+                return HandActionResult(tier: .urlAndWorkspace, summary: text, reply: text)
+            }
             let n = TimerCenter.shared.cancelAll()
             let text = n == 0 ? "Таймеров нет" : "Таймеров отменено: \(n)"
             return HandActionResult(tier: .urlAndWorkspace, summary: text, reply: text)

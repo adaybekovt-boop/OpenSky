@@ -68,6 +68,14 @@ public struct HandActionResult: Sendable {
     public let image: ScreenImage?
     /// How to take this step back (UndoCenter); nil when it cannot be or need not be.
     public var undo: UndoRecord?
+    /// The answer is pinned on screen as a sticker (next to `near`, or under the island) instead of a short note.
+    public var pin: StickerPin?
+    /// A written text (a prompt, a letter) or a long answer: shown as a note, never cut into a sticker.
+    public var keepNote = false
+    // Local references are not serialized into prompts, logs or cached plans.
+    var timerID: Int?
+    var recentFiles: [URL] = []
+    var weatherCity: String?
 
     public init(
         tier: HandTier,
@@ -97,4 +105,10 @@ public struct HandActionResult: Sendable {
         r.undo = u
         return r
     }
+}
+
+/// Where a pinned answer goes: next to the element it is about (global rect, origin top-left), or under the island (nil).
+public struct StickerPin: Sendable, Equatable {
+    public let near: CGRect?
+    public init(near: CGRect?) { self.near = near }
 }

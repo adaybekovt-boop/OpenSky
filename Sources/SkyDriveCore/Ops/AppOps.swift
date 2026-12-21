@@ -103,7 +103,7 @@ struct AppOps: OperationHandler {
             for r in NSWorkspace.shared.runningApplications where r.activationPolicy == .regular && !r.isHidden && r.processIdentifier != getpid() {
                 if r.hide() { n += 1 }
             }
-            return HandActionResult(tier: .urlAndWorkspace, summary: "Показан рабочий стол (скрыто \(n))")
+            return HandActionResult(tier: .urlAndWorkspace, summary: n == 0 ? "Нет приложений, которые удалось скрыть. Значки не изменены." : "Скрыто приложений: \(n). Значки не изменены.")
         case "app.reveal":
             let app = try resolveApp(op, ctx)
             ctx.markFirst()

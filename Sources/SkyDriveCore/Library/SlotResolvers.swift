@@ -120,7 +120,7 @@ public struct SlotResolver: Sendable {
             guard v >= lo, v <= hi else { return [] }
             return [SlotCandidate(length: used, binding: SlotBinding(value: String(v), display: String(v), confidence: 1.0))]
         case "duration":
-            return durationCandidates(toks: toks, start: start)
+            return Self.durationCandidates(toks: toks, start: start)
         case "enum":
             return enumCandidates(spec: spec, toks: toks, start: start)
         case "folder":
@@ -319,7 +319,7 @@ public struct SlotResolver: Sendable {
 
     // MARK: durations, enums, tables
 
-    private func durationCandidates(toks: [Token], start: Int) -> [SlotCandidate] {
+    static func durationCandidates(toks: [Token], start: Int) -> [SlotCandidate] {
         let unitSeconds: [String: Int] = [
             "секунда": 1, "секунду": 1, "секунды": 1, "секунд": 1, "сек": 1, "second": 1, "seconds": 1, "sec": 1,
             "минута": 60, "минуту": 60, "минуты": 60, "минут": 60, "мин": 60, "minute": 60, "minutes": 60, "min": 60,

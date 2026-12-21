@@ -115,7 +115,7 @@ final class SuggestPanel {
 
     private func origin(for size: NSSize) -> NSPoint {
         guard let s = NotchLayout.screen else { return .zero }
-        return NSPoint(x: round(s.frame.midX - size.width / 2), y: round(NotchLayout.cardTop - size.height))
+        return NSPoint(x: NotchLayout.anchor.originX(width: size.width, in: s.visibleFrame), y: round(NotchLayout.cardTop - size.height))
     }
 
     private func makePanel(size: NSSize) -> NSPanel {

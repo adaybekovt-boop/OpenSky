@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 
 struct FileOps: OperationHandler {
-    let ops = [
+    let ops = ["fs.open_result",
         "fs.open_folder", "fs.open_named", "fs.reveal_named", "fs.latest", "fs.new_folder", "fs.new_file",
         "fs.trash_selected", "fs.trash_named", "fs.rename_selected", "fs.selection_info", "fs.copy_selected_path",
         "fs.front_folder", "fs.finder_new_window", "fs.compress_selected", "fs.eject", "fs.toggle_hidden",
@@ -51,6 +51,18 @@ struct FileOps: OperationHandler {
         try Task.checkCancellation()
         let ws = NSWorkspace.shared
         switch op.name {
+        case "fs.open_result":
+            let url = URL(fileURLWithPath: try OpArgs.string(op, "path")).standardizedFileURL
+            let home = FileManager.default.homeDirectoryForCurrentUser.path + "/"
+            let docs = ["pdf","doc","docx","xls","xlsx","ppt","pptx","pages","numbers","key","txt","md","rtf","odt"]
+            guard url.path.hasPrefix(home), url.resolvingSymlinksInPath().path == url.path,
+                  docs.contains(url.pathExtension.lowercased()),
+                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+                throw HandError.actionFailed("Не удалось проверить этот документ. Найди его заново.")
+            }
+            ctx.markFirst()
+            guard ws.open(url) else { throw HandError.actionFailed("Документ не открылся.") }
+            return HandActionResult(tier: .urlAndWorkspace, summary: "Открыто: " + url.lastPathComponent)
         case "fs.open_folder":
             let path = OpArgs.expandHome(try OpArgs.string(op, "path"))
             guard FileManager.default.fileExists(atPath: path) else { throw HandError.actionFailed("Папки нет: \(path)") }

@@ -287,7 +287,7 @@ public final class CommandLibrary: Sendable {
 
     // MARK: - Matching
 
-    private static let leadingFillers: Set<String> = ["ну", "эй", "слушай", "слышь", "давай", "а", "так", "значит", "ладно", "окей", "ок", "скай", "скайдрайв", "skydrive", "пожалуйста", "плиз", "please", "hey", "ну-ка", "а-ну"]
+    private static let leadingFillers: Set<String> = ["ну", "эй", "слушай", "слышь", "давай", "а", "так", "значит", "ладно", "окей", "ок", "скай", "скайдрайв", "скайдайв", "skydrive", "skydive", "пожалуйста", "плиз", "please", "hey", "ну-ка", "а-ну", "блин", "ой"]
     private static let trailingFillers: Set<String> = ["пожалуйста", "плиз", "please", "быстро", "срочно", "ка", "-ка", "теперь", "сейчас", "мне"]
 
     private static let politeWords: Set<String> = ["пожалуйста", "плиз", "please", "пжлст", "пожалуйсто"]
@@ -350,6 +350,8 @@ public final class CommandLibrary: Sendable {
 
     /// Words that, if thrown away, could turn the meaning around: «не закрывай», «как закрыть», «why delete».
     private static let unsafeToDrop: Set<String> = [
+        "вчера", "позавчера", "завтра", "послезавтра", "утром", "вечером", "ночью", "неделю", "выходные", "выходных",
+        "какие", "какая", "кто", "где", "сколько", "случайно", "нажал", "нажала", "сказал", "сказала", "расскажи", "объясни", "вместо",
         "не", "нет", "ни", "нельзя", "никогда", "без", "кроме", "not", "no", "never", "dont", "don't", "without", "cant", "can't", "stop",
         "как", "почему", "зачем", "why", "how", "если", "if", "когда", "when", "ли",
         // another target or a condition: «на айфоне выключи вайфай», «вкладку с отчётом оставь», «только завтра»

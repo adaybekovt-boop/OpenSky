@@ -360,12 +360,38 @@ public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Senda
             lastError = err
         }
 
+        // «Спросить Gemini»: a text field has no press action (-25206); a click on it means «put the caret here».
+        var settable: DarwinBoolean = false
+        if AXUIElementIsAttributeSettable(element, kAXFocusedAttribute as CFString, &settable) == .success, settable.boolValue,
+           AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
+            return "AXFocus"
+        }
+
         if lastError == .apiDisabled || lastError == .cannotComplete {
             if !isAccessibilityTrusted() {
                 throw HandError.accessibilityPermissionDenied
             }
         }
+        // The element has no working action (web buttons, custom controls): a click sent to its app at its centre.
+        // The user's pointer does not move.
+        if Self.clickByEvent(element) { return "click" }
         throw HandError.actionFailed("AXUIElementPerformAction failed (AXError \(lastError.rawValue))")
+    }
+
+    /// A left click posted to the element's own process at the element's centre (global, top-left origin).
+    static func clickByEvent(_ element: AXUIElement) -> Bool {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(element, &pid) == .success, pid != getpid(), let f = KeyOps.frame(element), f.width > 1, f.height > 1 else { return false }
+        let p = CGPoint(x: f.midX, y: f.midY)
+        let src = CGEventSource(stateID: .privateState)
+        guard let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: p, mouseButton: .left),
+              let up = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: p, mouseButton: .left) else { return false }
+        for e in [down, up] {
+            e.setIntegerValueField(.mouseEventClickState, value: 1)
+            SyntheticEvent.tag(e)
+            e.postToPid(pid)
+        }
+        return true
     }
 
     private func resolveTargetWindow(appElement: AXUIElement) -> AXUIElement? {

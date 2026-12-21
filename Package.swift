@@ -28,10 +28,17 @@ let package = Package(
         .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.7"),
     ],
     targets: [
+        // GigaAM-v4 speech recognition: a thin C layer over the ONNX Runtime C API, loaded at run time (dlopen).
+        .target(
+            name: "COnnxRuntime",
+            path: "Sources/COnnxRuntime",
+            exclude: ["LICENSE-onnxruntime"]
+        ),
         .target(
             name: "SkyDriveCore",
             dependencies: [
                 .product(name: "FluidAudio", package: "FluidAudio"),
+                "COnnxRuntime",
             ],
             path: "Sources/SkyDriveCore",
             linkerSettings: [

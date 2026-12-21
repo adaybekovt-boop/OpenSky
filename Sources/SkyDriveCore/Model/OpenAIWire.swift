@@ -60,7 +60,10 @@ enum OpenAIWire {
         ]
         // Usage in the stream lets the app count what each answer cost.
         if caps.streamsUsage { o["stream_options"] = .object(["include_usage": .bool(true)]) }
-        // Reasoning effort only exists on OpenAI's reasoning models; local servers ignore or reject it.
+        if caps.supportsCompletionBudget, r.maxTokens > 0 {
+            o["max_completion_tokens"] = .number(Double(r.maxTokens))
+        }
+        // Some compatible endpoints support reasoning effort as well.
         if caps.supportsReasoningEffort || isReasoningModel(model) {
             o["reasoning_effort"] = .string(r.speed == .fast ? "low" : "medium")
         }

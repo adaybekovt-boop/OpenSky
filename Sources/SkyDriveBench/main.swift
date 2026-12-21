@@ -200,6 +200,15 @@ final class SelfWindowAXVerifier: NSObject {
 struct SkyDriveBenchMain {
     static func main() async {
         let args = CommandLine.arguments
+        if args.count > 1, args[1] == "agent-check" {
+            do {
+                let passed = try await AgentCheck.run(Array(args.dropFirst(2)))
+                exit(passed ? 0 : 1)
+            } catch {
+                print("AgentCheck failed \(error.localizedDescription)")
+                exit(1)
+            }
+        }
         if args.count > 1, args[1] == "dialogue-probe" { DialogueProbe.run(); return }
         if args.count > 1, args[1] == "setup-scan" {
             await SetupScan.run(args: Array(args.dropFirst(2)))
@@ -211,6 +220,20 @@ struct SkyDriveBenchMain {
         }
         if args.count > 1, args[1] == "cursor-frames" {
             await MainActor.run { CursorBench.frames(args: Array(args.dropFirst(2))) }
+            return
+        }
+        if args.count > 1, args[1] == "gigaam" {
+            // `SkyDriveBench gigaam a.wav b.wav`: GigaAM-v4 text and time for 16 kHz mono WAV files.
+            let asr = GigaAMASR()
+            do { print("load \(Int(try await asr.load())) ms") } catch { print("ошибка: \(error.localizedDescription)"); return }
+            for path in args.dropFirst(2) {
+                guard let d = try? Data(contentsOf: URL(fileURLWithPath: path)), let r = d.range(of: Data("data".utf8)) else { print("\(path): не читается"); continue }
+                let body = d.subdata(in: (r.upperBound + 4)..<d.count)
+                let pcm = body.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }.map { Float($0) / 32768 }
+                let t0 = ContinuousClock.now
+                let text = (try? await asr.transcribe(pcm)) ?? "ошибка"
+                print("\(path) \(t0.duration(to: .now)) | \(text)")
+            }
             return
         }
         if args.count > 1, args[1] == "ui-frames" {

@@ -42,6 +42,8 @@ public struct ConfirmationRequest: Sendable, Equatable {
     public var detail: String?
     public var items: [String]
     var reviewedTargets: ReviewedTargets?
+    /// Local routine proposals use stable positions in a frozen candidate, with no window/tab references.
+    var selectingRoutineSteps = false
 
     public init(action: String, recipient: String? = nil, detail: String? = nil, items: [String] = []) {
         self.action = action
@@ -57,7 +59,7 @@ public struct ConfirmationRequest: Sendable, Equatable {
     }
 
     /// A list of tabs or windows the person can untick one by one before saying «да».
-    public var selectable: Bool { reviewedTargets != nil && !items.isEmpty }
+    public var selectable: Bool { (reviewedTargets != nil || selectingRoutineSteps) && !items.isEmpty }
 
     /// The same request without the items at these positions (what the person unticked); nil when nothing is left.
     /// Positions of `items` and of the reviewed tabs/windows are the same, so both lose the same entries.
@@ -235,13 +237,14 @@ public final class OpRegistry: Sendable {
 
     /// Ops handled directly by the engine / runtime rather than a hand.
     public static let engineOps: Set<String> = [
-        "ax.snapshot", "ax.click_ref", "ax.click_name",
+        "ax.snapshot", "ax.observe", "ax.click_ref", "ax.click_name",
         "agent.stop", "agent.repeat", "agent.mode", "agent.help", "agent.ask", "agent.consent", "reply", "ax.click_find",
     ]
 
     public static let standard = OpRegistry(handlers: [
         AppOps(), AppMakeOps(), SystemOps(), LocalOps(), ClipboardOps(), FileOps(), ChromiumOps(), UIOps(), KeyOps(), PasteOps(), MediaOps(), PIMOps(), ScreenOps(), StickerOps(),
         SelectionOps(), SystemContextOps(), SpotlightOps(), ScreenOCROps(),
+        WeatherOps(), ScheduleOps(), DiagnosticsOps(), NotificationsOps(), ProfileOps(),
     ])
 
     public static var allKnownOps: Set<String> { standard.names.union(engineOps).union(["app.open", "app.hide", "url.open"]) }

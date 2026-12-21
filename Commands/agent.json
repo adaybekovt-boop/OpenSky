@@ -123,6 +123,70 @@
       ]
     },
     {
+      "id": "profile.set_city",
+      "category": "agent",
+      "title": "Запомнить мой город",
+      "priority": 2,
+      "slots": {
+        "city": {
+          "type": "city"
+        }
+      },
+      "phrases": [
+        "[запомни что ]я живу (в|во) [городе ]{city}",
+        "[запомни что ]мой город {city}",
+        "[установи|поставь] [мой ]город {city}"
+      ],
+      "steps": [
+        {
+          "op": "profile.set",
+          "args": {
+            "key": "city",
+            "value": "{city.display}"
+          },
+          "caption": "Город: {city.display}"
+        }
+      ]
+    },
+    {
+      "id": "profile.work_mode",
+      "category": "agent",
+      "title": "Рабочее окружение",
+      "priority": 1,
+      "phrases": [
+        "[давай ]поработаем",
+        "(пора|начинаем|начнём|начнем) (работать|поработать|работу)",
+        "за работу",
+        "(открой|запусти|включи) [моё|мое|привычное ]рабочее окружение",
+        "let's work"
+      ],
+      "steps": [
+        {
+          "op": "profile.work_mode",
+          "caption": "Рабочее окружение"
+        }
+      ]
+    },
+    {
+      "id": "profile.wrap_up",
+      "category": "agent",
+      "title": "Закончил на сегодня",
+      "priority": 1,
+      "phrases": [
+        "я закончил [на сегодня|работу|работать]",
+        "я закончила [на сегодня|работу|работать]",
+        "(всё|все) на сегодня",
+        "заканчиваю [работу|на сегодня]",
+        "i'm done for today"
+      ],
+      "steps": [
+        {
+          "op": "profile.wrap_up",
+          "caption": "Завершение дня"
+        }
+      ]
+    },
+    {
       "id": "agent.help",
       "category": "agent",
       "title": "Что умеет",

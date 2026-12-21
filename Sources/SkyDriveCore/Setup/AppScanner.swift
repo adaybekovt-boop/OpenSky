@@ -146,17 +146,26 @@ public struct AppScanner: Sendable {
         return files.contains { $0.hasSuffix(".sdef") || $0.hasSuffix(".scriptSuite") }
     }
 
+    static func withCurrentAliases(_ app: AppEntry) -> AppEntry {
+        guard let aliases = curatedAliases[app.bundleID.lowercased()] else { return app }
+        let updated = Set(app.aliases).union(aliases)
+        guard updated.count > app.aliases.count else { return app }
+        return AppEntry(bundleID: app.bundleID, englishName: app.englishName, localizedName: app.localizedName,
+                        aliases: updated.sorted(), appURL: app.appURL, urlSchemes: app.urlSchemes,
+                        hasScriptingDictionary: app.hasScriptingDictionary)
+    }
+
     public static let curatedAliases: [String: [String]] = [
         "com.brave.browser": ["Brave", "Brave Browser", "Брейв", "Брэйв", "Браузер Брейв", "Брейв браузер"],
         "com.apple.safari": ["Safari", "Сафари"],
         "com.google.chrome": ["Chrome", "Google Chrome", "Хром", "Гугл Хром"],
         "com.apple.finder": ["Finder", "Файндер", "Финдер", "Проводник"],
-        "com.apple.notes": ["Notes", "Заметки", "Блокнот"],
+        "com.apple.notes": ["Notes", "Заметки", "Заметками", "Блокнот"],
         "com.apple.calculator": ["Calculator", "Калькулятор", "Кальк"],
-        "com.apple.ical": ["Calendar", "Календарь"],
+        "com.apple.ical": ["Calendar", "Календарь", "Календарём", "Календарем"],
         "com.apple.music": ["Music", "Музыка", "Apple Music"],
         "com.apple.maps": ["Maps", "Карты", "Apple Maps"],
-        "com.apple.mail": ["Mail", "Почта", "Мейл"],
+        "com.apple.mail": ["Mail", "Почта", "Почту", "Почтой", "Мейл"],
         "com.apple.terminal": ["Terminal", "Терминал", "Консоль"],
         "com.apple.textedit": ["TextEdit", "Текстовый редактор", "Текстедит"],
         "com.apple.systempreferences": ["System Settings", "Settings", "Системные настройки", "Настройки", "Параметры"],
@@ -170,7 +179,8 @@ public struct AppScanner: Sendable {
         "com.apple.dictionary": ["Dictionary", "Словарь"],
         "com.apple.contacts": ["Contacts", "Контакты"],
         "com.apple.stickies": ["Stickies", "Записки", "Стикеры"],
-        "ru.keepcoder.telegram": ["Telegram", "Телеграм", "Телеграмм", "Телега", "ТГ"],
+        "org.telegram.desktop": ["Telegram Desktop", "Телеграм десктоп", "Телеграм", "Телега", "Телегу", "ТГ"],
+        "ru.keepcoder.telegram": ["Telegram", "Телеграм", "Телеграмм", "Телега", "Телегу", "ТГ"],
         "net.whatsapp.whatsapp": ["WhatsApp", "Ватсап", "Вотсап"],
         "com.microsoft.vscode": ["VS Code", "VSCode", "Visual Studio Code", "ВС Код", "Код"],
         "com.anthropic.claudefordesktop": ["Claude", "Клод", "Клауд"],

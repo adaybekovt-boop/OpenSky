@@ -35,9 +35,9 @@ struct ReviewFiveTests {
         #expect(await answer.value)
     }
 
-    @Test("paste with send waits for «да» in the engine's own table")
+    @Test("a prompt pasted and sent needs no «да» in the table; a messenger asks at run time (PasteOps)")
     func submitIsASend() {
-        #expect(RiskTable.classify(OpCall("text.paste", ["text": "x", "submit": "1"])) == .requiresConfirmation)
+        #expect(RiskTable.classify(OpCall("text.paste", ["text": "x", "submit": "1"])) == .reversible)
         #expect(RiskTable.classify(OpCall("text.paste", ["text": "x"])) == .reversible)
     }
 

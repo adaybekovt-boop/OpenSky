@@ -30,11 +30,59 @@ public enum YesNo {
         guard !tokens.isEmpty else { return .notAnswer }
         let hasNo = tokens.contains { no.contains($0) }
         let hasYes = tokens.contains { yes.contains($0) }
-        if hasNo { return tokens.count <= 4 ? .no : (hasYes ? .unclear : .notAnswer) }
+        if hasNo {
+            guard tokens.count <= 4 else { return hasYes ? .unclear : .notAnswer }
+            // «не надо», «нет, не отправляй» are a no; «No remote.» (the recogniser hearing noise) is not.
+            let latinStray = tokens.contains { t in !no.contains(t) && !yes.contains(t) && !neutral.contains(t) && !t.contains(where: isCyrillic) }
+            return latinStray ? .unclear : .no
+        }
         guard hasYes else { return .notAnswer }
         // A yes counts only when every word is a yes or a neutral word.
         return tokens.allSatisfy({ yes.contains($0) || neutral.contains($0) }) && tokens.count <= 4 ? .yes : .unclear
     }
+
+    static func isCyrillic(_ c: Character) -> Bool { c.unicodeScalars.allSatisfy { (0x0400...0x04FF).contains($0.value) } }
+
+    /// What the recogniser makes of noise while the user speaks Russian: «Yeah, yeah.», «Uh uh», «No key.» — words with
+    /// no Cyrillic letter at all, or one or two words that are neither «да» nor «нет». It must not answer an open question.
+    public static func isStrayHearing(_ text: String) -> Bool {
+        let c = classify(text)
+        let letters = text.filter(\.isLetter)
+        let latinOnly = !letters.isEmpty && !letters.contains(where: isCyrillic)
+        // The Russian recogniser hears noise as «Yeah», «Yes»: from the microphone only "OK" (its spelling of «окей»)
+        // says yes in Latin letters. "No", "Cancel", "Stop" still decline: a no from noise loses nothing.
+        if c == .yes { return latinOnly && !RuMorph.tokenize(text).map(\.norm).allSatisfy { ["ok", "okay"].contains($0) } }
+        guard c == .notAnswer || c == .unclear else { return false }
+        if latinOnly { return true }
+        // A short real command («громче», «открой почту») still closes the question and runs; only fillers are noise.
+        let tokens = RuMorph.tokenize(text).map(\.norm)
+        return !tokens.isEmpty && tokens.allSatisfy { fillers.contains($0) }
+    }
+    /// Microphone only. Punctuation and isolated letter fragments must never
+    /// become actions, even while the confirmation UI is on screen.
+    static func ignoreVoice(_ text: String, awaitingAnswer: Bool) -> Bool {
+        let words = text.lowercased().split { !$0.isLetter && !$0.isNumber }
+        guard !words.isEmpty else { return true }
+        if words.contains(where: { $0.contains(where: \.isNumber) }) { return false }
+        if words.allSatisfy({ $0.count == 1 }) { return true }
+        guard !awaitingAnswer else { return false }
+        if words.count <= 4 && words.allSatisfy({ fillers.contains(String($0)) ||
+            ["да", "ага", "угу", "ээ", "ах", "ох", "мм", "мгм"].contains($0) }) { return true }
+        return isNoiseHearing(text)
+    }
+
+    /// With no question open: a short Latin-only phrase made only of the words noise turns into. «Open Safari» still runs.
+    public static func isNoiseHearing(_ text: String) -> Bool {
+        let letters = text.filter(\.isLetter)
+        guard !letters.isEmpty, !letters.contains(where: isCyrillic) else { return false }
+        let tokens = RuMorph.tokenize(text).map(\.norm)
+        return !tokens.isEmpty && tokens.count <= 4 && tokens.allSatisfy { noiseWords.contains($0) }
+    }
+    static let noiseWords: Set<String> = [
+        "ye", "yeah", "yes", "yep", "no", "nope", "uh", "um", "uhm", "oh", "ah", "hmm", "mm", "mhm", "ok", "okay", "key", "remote",
+        "hi", "hey", "bye", "thank", "thanks", "you", "the", "a", "so", "well", "right", "huh", "wow",
+    ]
+    static let fillers: Set<String> = ["ну", "мм", "ммм", "м", "эм", "э", "эээ", "а", "так", "хм", "ой", "вот"]
 
     /// «стоп», «хватит» while a question is open: not only «нет» to this step, the whole task ends.
     static let stopAll: Set<String> = ["стоп", "хватит", "остановись", "прекрати", "отбой", "стой", "stop", "abort"]
@@ -142,10 +190,13 @@ public final class ConfirmationBroker: ConfirmationProvider, Sendable {
     @discardableResult
     public func answer(yes: Bool) -> Bool { resolveCurrent(yes ? .yes : .no) }
 
-    /// A spoken phrase while a question is open. Returns true when the phrase was the answer and is used up.
+    /// A spoken or typed phrase while a question is open. Returns true when the phrase was the answer and is used up.
     /// Any other phrase closes the question with «нет» (it is a new command) and is left for the router.
-    public func handleSpoken(_ text: String) -> Bool {
+    /// `spoken`: from the microphone. Stray hearing (noise read as «Yeah», «No key») is used up and the card stays:
+    /// only a clear «да» / «нет», the buttons or a real new command end the question.
+    public func handleSpoken(_ text: String, spoken: Bool = false) -> Bool {
         guard pending != nil else { return false }
+        if spoken, YesNo.ignoreVoice(text, awaitingAnswer: true) || YesNo.isStrayHearing(text) { return true }
         switch YesNo.classify(text) {
         case .yes: resolveCurrent(.yes); return true
         case .no: resolveCurrent(.no); return true

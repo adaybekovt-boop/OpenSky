@@ -209,7 +209,6 @@
       "id": "br.tabs.close_all",
       "category": "browser",
       "title": "Закрыть все вкладки",
-      "risk": "confirm",
       "phrases": [
         "(закрой|закрыть|убери|close) все (вкладки|табы|страницы)",
         "(закрой|закрыть) [вообще ]все [открытые ]вкладки [в окне]",
@@ -263,7 +262,6 @@
       "id": "br.tabs.close_others",
       "category": "browser",
       "title": "Закрыть остальные вкладки",
-      "risk": "confirm",
       "phrases": [
         "(закрой|закрыть|убери|close) все (остальные|другие|прочие) (вкладки|табы)",
         "(закрой|закрыть|оставь) [все ][вкладки ](кроме|только) (этой|текущей|активной)",
@@ -323,7 +321,6 @@
       "id": "br.tabs.close_word",
       "category": "browser",
       "title": "Закрыть вкладки по слову",
-      "risk": "confirm",
       "priority": -1,
       "slots": {
         "text": {
@@ -368,7 +365,6 @@
       "id": "br.tabs.close_site",
       "category": "browser",
       "title": "Закрыть вкладки сайта",
-      "risk": "confirm",
       "priority": 1,
       "slots": {
         "site": {
@@ -1190,7 +1186,6 @@
       "id": "br.tabs.close_duplicates",
       "category": "browser",
       "title": "Закрыть дубликаты вкладок",
-      "risk": "confirm",
       "priority": 2,
       "slots": {
         "browser": {

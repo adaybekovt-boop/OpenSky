@@ -39,22 +39,31 @@ public enum HotKeyPreset: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, model, routines, permissions
+    case general, vision, actions, model, routines, profile, privacy, permissions
     public var id: String { rawValue }
     var title: String {
         switch self {
         case .general: return "Основные"
-        case .model: return "Модель"
+        case .vision: return "Зрение"
+        case .actions: return "Действия"
+        case .model: return "Модели"
         case .routines: return "Сценарии"
+        case .profile: return "Персонализация"
+        case .privacy: return "Данные и история"
         case .permissions: return "Разрешения"
         }
     }
+
     var symbol: String {
         switch self {
-        case .general: return "slider.horizontal.3"
-        case .model: return "sparkles"
-        case .routines: return "list.bullet.rectangle"
-        case .permissions: return "lock.shield"
+        case .general: return "gearshape"
+        case .vision: return "eye"
+        case .actions: return "cursorarrow.motionlines"
+        case .model: return "cpu"
+        case .routines: return "square.stack.3d.up"
+        case .profile: return "person.crop.circle"
+        case .privacy: return "externaldrive"
+        case .permissions: return "lock"
         }
     }
 }
@@ -75,6 +84,7 @@ public final class SettingsModel: ObservableObject {
     /// The app lets go of the current shortcut while a new one is recorded (true), and takes it back (false).
     public var onHotkeyRecording: (@MainActor (Bool) -> Void)?
     private var hotkeyMonitor: Any?
+    @Published public var autoConfirm: Bool = AutoConfirm.enabled { didSet { AutoConfirm.enabled = autoConfirm } }
     @Published public var pillIdleMode: PillIdleMode { didSet { PillIdleMode.stored = pillIdleMode; onPillModeChanged?() } }
     @Published public var micWarm: MicWarmPolicy {
         didSet {
@@ -94,13 +104,55 @@ public final class SettingsModel: ObservableObject {
     /// Hold the hotkey to talk, release to run (no waiting for a pause).
     @Published public var pushToTalk: Bool { didSet { UserDefaults.standard.set(pushToTalk, forKey: "skydrive.pushToTalk") } }
     /// Apps and window titles SkyDrive never reads (one per line), on top of the built-in password managers.
-    @Published public var shieldText: String { didSet { if !loading { ShieldList.store(shieldText) } } }
+    @Published public var shieldText: String {
+        didSet {
+            guard !loading else { return }
+            ShieldList.store(shieldText)
+            LiveScreenController.shared.exclusionsChanged()
+        }
+    }
+    /// Opt-in local personalization (city, habitual work apps, content tastes, reply style).
+    @Published public var profileEnabled: Bool { didSet { saveProfile() } }
+    @Published public var profileCity: String { didSet { saveProfile() } }
+    @Published public var profileWorkApps: String { didSet { saveProfile() } }
+    @Published public var profileWatchPreference: String { didSet { saveProfile() } }
+    @Published public var profileMusicPreference: String { didSet { saveProfile() } }
+    @Published public var profileReplyStyle: ReplyStyle { didSet { saveProfile() } }
+    private let profileStore = UserProfileStore.shared
     @Published public var showPlans = false
     /// The person's own phrases that run several actions at once.
     @Published public var routines: [UserRoutine] = []
     @Published public private(set) var routinesNote: String?
     private let routineStore = RoutineStore()
+    private var loadedRoutines: [UserRoutine] = []
+
+    public func reloadVoiceRoutines() {
+        let fresh = routineStore.load()
+        guard fresh != loadedRoutines else { return }
+        if routines == loadedRoutines {
+            routines = fresh
+            routinesNote = "Сценарии обновлены"
+        } else {
+            // Merge nonconflicting edits by id. Keep a local draft of a simultaneous change.
+            for item in fresh where !loadedRoutines.contains(item) {
+                if let index = routines.firstIndex(where: { $0.id == item.id }) {
+                    if !loadedRoutines.contains(routines[index]) {
+                        var draft = routines[index]
+                        draft.id = UserRoutine().id
+                        draft.phrase += " черновик"
+                        routines.append(draft)
+                    }
+                    routines[index] = item
+                } else {
+                    routines.append(item)
+                }
+            }
+            routinesNote = "Проверь изменения перед сохранением"
+        }
+        loadedRoutines = fresh
+    }
     /// «История очищена»: shown for a moment after the button.
+    @Published var confirmClear = false
     @Published public private(set) var historyCleared = false
     @Published public private(set) var plans: [PlanMemory.Summary] = []
     /// The plan whose phrase is being changed, the new words, and what is wrong with them.
@@ -138,12 +190,20 @@ public final class SettingsModel: ObservableObject {
         secondaryEnabled = m.secondary != nil
         pushToTalk = UserDefaults.standard.bool(forKey: "skydrive.pushToTalk")
         dryRun = UserDefaults.standard.bool(forKey: "skydrive.dryRun")
-        routines = routineStore.load()
+        let saved = routineStore.load()
+        routines = saved
+        loadedRoutines = saved
         shieldText = ShieldList.stored()
+        let prof = UserProfileStore.shared.load()
+        profileEnabled = prof.enabled
+        profileCity = prof.homeCity
+        profileWorkApps = prof.workApps.joined(separator: ", ")
+        profileWatchPreference = prof.watchPreference
+        profileMusicPreference = prof.musicPreference
+        profileReplyStyle = prof.replyStyle
         loading = false
         primary.onChange = { [weak self] in self?.saveModel() }
         secondary.onChange = { [weak self] in self?.saveModel() }
-        refresh(includeKeychain: true)
     }
 
     // MARK: routines
@@ -152,6 +212,9 @@ public final class SettingsModel: ObservableObject {
     public var appChoices: [AppEntry] {
         viewModel.apps.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
     }
+
+    private var needsRoutineReload = false
+    var hasRoutineChanges: Bool { routines != loadedRoutines || needsRoutineReload }
 
     public func addRoutine() { routines.append(UserRoutine()); routinesNote = nil }
 
@@ -164,6 +227,9 @@ public final class SettingsModel: ObservableObject {
         case .openApp: value = ""
         case .openURL: value = "https://"
         case .volume: value = "30"
+        case .volumeDelta: value = "-10"
+        case .brightness: value = "50"
+        case .timer: value = "1500"
         case .theme: value = "dark"
         case .dnd: value = "on"
         }
@@ -185,8 +251,9 @@ public final class SettingsModel: ObservableObject {
             }
         }
         let broken = routines.filter { !RoutineCompiler.problems($0).isEmpty }
-        do { try routineStore.save(routines) } catch { routinesNote = "Не удалось сохранить: \(error.localizedDescription)"; return }
+        do { try routineStore.save(routines, replacing: loadedRoutines); loadedRoutines = routines } catch { routinesNote = "Не удалось сохранить: \(error.localizedDescription)"; return }
         let applied = viewModel.reloadCommands()
+        needsRoutineReload = !applied
         if !broken.isEmpty { routinesNote = "Сохранено, но не заработают: \(broken.count). Подсказка у каждого сценария" }
         else { routinesNote = applied ? "Готово: можно говорить" : "Сохранено. Применится, когда агент закончит: нажмите ещё раз" }
     }
@@ -277,6 +344,21 @@ public final class SettingsModel: ObservableObject {
         viewModel.runtime?.configureModel(settings: s)
     }
 
+    private func saveProfile() {
+        guard !loading else { return }
+        var p = profileStore.load()
+        p.enabled = profileEnabled
+        p.homeCity = profileCity.trimmingCharacters(in: .whitespacesAndNewlines)
+        p.workApps = profileWorkApps
+            .split(whereSeparator: { $0 == "," || $0 == ";" })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        p.watchPreference = profileWatchPreference.trimmingCharacters(in: .whitespacesAndNewlines)
+        p.musicPreference = profileMusicPreference.trimmingCharacters(in: .whitespacesAndNewlines)
+        p.replyStyle = profileReplyStyle
+        try? profileStore.save(p)
+    }
+
     // MARK: permissions and memory
 
     public func refresh(includeKeychain: Bool = true) {
@@ -284,15 +366,26 @@ public final class SettingsModel: ObservableObject {
             primary.refreshKey()
             secondary.refreshKey()
         }
-        permissions = [PermissionKind.microphone, .accessibility, .inputMonitoring, .screenRecording]
-            .map { ($0, PermissionCenter.shared.status($0)) }
-        Task { plansCount = await viewModel.runtime?.memory?.count() ?? 0 }
+        if selectedTab == .permissions {
+            let current = [PermissionKind.microphone, .accessibility, .inputMonitoring, .screenRecording]
+                .map { ($0, PermissionCenter.shared.status($0)) }
+            if !permissions.elementsEqual(current, by: { $0.0 == $1.0 && $0.1 == $1.1 }) {
+                permissions = current
+            }
+        }
+        if selectedTab == .privacy {
+            Task {
+                let count = await viewModel.runtime?.memory?.count() ?? 0
+                if count != plansCount { plansCount = count }
+            }
+        }
     }
 
-    /// Watches permission toggles while the window is open without polling Keychain every tick.
+    /// Keep the first page cheap. Only the permission and plan pages need live updates.
     public func startWatching() {
         stopWatching()
-        refresh(includeKeychain: true)
+        refresh(includeKeychain: selectedTab == .model && providerEnabled)
+        guard selectedTab == .permissions || selectedTab == .privacy else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh(includeKeychain: false) }
         }
@@ -314,6 +407,7 @@ public final class SettingsModel: ObservableObject {
 
     /// Commands, remembered plans, logs and the conversation are wiped in one go; settings and keys stay.
     public func clearHistory() {
+        LiveScreenController.shared.exclusionsChanged()
         Task {
             await viewModel.runtime?.clearAllHistory()
             viewModel.traces = []
@@ -367,217 +461,349 @@ public final class SettingsModel: ObservableObject {
 
 public struct SettingsView: View {
     @ObservedObject var model: SettingsModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    public static let windowSize = CGSize(width: 860, height: 620)
     public init(model: SettingsModel) { self.model = model }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            Picker("", selection: $model.selectedTab) {
-                ForEach(SettingsTab.allCases) { tab in
-                    Label(tab.title, systemImage: tab.symbol).tag(tab)
+        HStack(spacing: 0) {
+            sidebar
+                .frame(width: 222)
+                .background(SettingsInk.sidebar)
+            SettingsInk.border.frame(width: 1)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(model.selectedTab.title)
+                    .font(.system(size: 25, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.top, 41)
+                    .padding(.bottom, 23)
+                    .padding(.horizontal, 36)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 25) {
+                        switch model.selectedTab {
+                        case .general: generalTab
+                        case .vision: VisionSettings(model: model)
+                        case .actions: actionsTab
+                        case .model: modelTab
+                        case .routines: routinesTab
+                        case .profile: profileTab
+                        case .privacy: privacyTab
+                        case .permissions: permissionsTab
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 36)
+                    .padding(.bottom, 32)
                 }
+                .id(model.selectedTab)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 20)
-            .padding(.top, 14)
-            .padding(.bottom, 6)
-
-            Group {
-                switch model.selectedTab {
-                case .general: generalTab
-                case .model: modelTab
-                case .routines: routinesTab
-                case .permissions: permissionsTab
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 560, height: 728)
+        .frame(minWidth: 800, idealWidth: Self.windowSize.width, maxWidth: .infinity,
+               minHeight: 510, idealHeight: Self.windowSize.height, maxHeight: .infinity)
+        .background(Color.white)
+        .ignoresSafeArea(.container, edges: .top)
+        .foregroundStyle(SettingsInk.text)
+        .tint(SettingsInk.text)
+        .environment(\.colorScheme, .light)
         .onAppear { model.startWatching() }
+        .onChange(of: model.selectedTab) { _, _ in model.startWatching() }
+        .onChange(of: model.providerEnabled) { _, enabled in
+            if enabled && model.selectedTab == .model { model.refresh() }
+        }
         .onDisappear { model.stopWatching() }
-        .sheet(isPresented: $model.showPlans) { PlansSheet(model: model) }
+        .sheet(isPresented: $model.showPlans) { PlansSheet(model: model).preferredColorScheme(.light) }
+        .alert("Очистить историю?", isPresented: $model.confirmClear) {
+            Button("Отмена", role: .cancel) {}
+            Button("Очистить", role: .destructive, action: model.clearHistory)
+        } message: {
+            Text("Будут удалены команды, диалог, сохранённые планы и журналы. Сценарии и настройки останутся.")
+        }
     }
 
-    private var generalTab: some View {
-        Form {
-            Section {
-                LabeledContent("Горячая клавиша") {
-                    HStack(spacing: 8) {
-                        Text(model.isRecordingHotkey ? "Нажмите сочетание…" : model.hotkeySpec.display)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(model.isRecordingHotkey ? Color.accentColor : Color.primary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 3)
-                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.08)))
-                        Button(model.isRecordingHotkey ? "Отмена" : "Изменить") {
-                            if model.isRecordingHotkey { model.stopRecordingHotkey() } else { model.startRecordingHotkey() }
-                        }
-                        .controlSize(.small)
-                        if model.hotkeyIsCustom && !model.isRecordingHotkey {
-                            Button("Сбросить") { model.resetHotkey() }.controlSize(.small)
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Настройки")
+                .font(.system(size: 16, weight: .semibold))
+                .padding(.top, 46)
+                .padding(.bottom, 16)
+                .padding(.leading, 13)
+            ForEach(SettingsTab.allCases) { tab in
+                if tab == .privacy { Divider().padding(.vertical, 10).padding(.horizontal, 10) }
+                SettingsNavigationRow(tab: tab, selected: model.selectedTab == tab) {
+                    guard tab != model.selectedTab else { return }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
+                        model.selectedTab = tab
+                    }
+                }
+            }
+            Spacer()
+            HStack(spacing: 9) {
+                Image(nsImage: LogoMark.image)
+                    .resizable().interpolation(.high).scaledToFit()
+                    .frame(width: 29, height: 29)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("SkyDrive").font(.system(size: 13, weight: .medium))
+                    if let version = AppVersion.current {
+                        Text(version.description).font(.system(size: 11)).foregroundStyle(SettingsInk.muted)
+                    }
+                }
+            }
+            .padding(.horizontal, 11)
+            .padding(.bottom, 21)
+        }
+        .padding(.horizontal, 12)
+    }
+
+    @ViewBuilder private var generalTab: some View {
+        SettingsBlock("Запуск") {
+            SettingsLine("Открыть SkyDrive", model.hotkeyProblem ?? "Вызвать или свернуть панель") {
+                HStack(spacing: 9) {
+                    if model.isRecordingHotkey {
+                        Text("Нажмите сочетание…").foregroundStyle(SettingsInk.muted)
+                        Button("Отмена", action: model.stopRecordingHotkey)
+                    } else {
+                        Button(action: model.startRecordingHotkey) { SettingsKey(model.hotkeySpec.display) }
+                            .buttonStyle(.plain)
+                            .help("Записать другое сочетание")
+                        Button("Изменить", action: model.startRecordingHotkey)
+                            .buttonStyle(SettingsActionStyle())
+                        if model.hotkeyIsCustom {
+                            Button(action: model.resetHotkey) { Image(systemName: "arrow.counterclockwise") }
+                                .help("Вернуть исходное сочетание")
+                                .accessibilityLabel("Сбросить сочетание")
                         }
                     }
                 }
-                if let problem = model.hotkeyProblem {
-                    Text(problem).font(.caption).foregroundStyle(.orange)
-                }
-                Picker("Островок", selection: $model.pillIdleMode) {
-                    ForEach(PillIdleMode.allCases) { Text($0.title).tag($0) }
-                }
+            }
+            Divider()
+            SettingsLine("Панель в покое", model.pillIdleMode == .compact
+                         ? "Оставлять маленькую кнопку вверху экрана"
+                         : "Скрывать до следующего вызова") {
+                Picker("Панель в покое", selection: $model.pillIdleMode) {
+                    Text("Компактная").tag(PillIdleMode.compact)
+                    Text("Скрытая").tag(PillIdleMode.onDemand)
+                }.labelsHidden().frame(width: 143)
+            }
+        }
+        SettingsBlock("Голос и ввод") {
+            SettingsSwitch("Говорить при удержании",
+                           model.pushToTalk ? "Отпустите клавиши, чтобы выполнить команду" : "После ответа можно сразу продолжить разговор",
+                           $model.pushToTalk)
+            Divider()
+            SettingsLine("Микрофон", model.micWarm == .always
+                         ? "Микрофон остаётся активным между вызовами"
+                         : "Подключать по запросу и отключать после простоя") {
                 Picker("Микрофон", selection: $model.micWarm) {
                     Text("Авто").tag(MicWarmPolicy.auto)
                     Text("Всегда готов").tag(MicWarmPolicy.always)
-                }
-                Toggle("Говорить, пока держу клавишу", isOn: $model.pushToTalk)
+                }.labelsHidden().frame(width: 143)
             }
-            Section {
-                Picker("Курсор", selection: $model.cursorSpeed) {
+        }
+        SettingsBlock("Быстрые клавиши") {
+            SettingsLine("Переключить голос и текст в панели") {
+                HStack(spacing: 4) { SettingsKey("⌘"); SettingsKey("D") }
+            }
+            Divider()
+            SettingsLine("Остановить задачу") {
+                HStack(spacing: 4) { SettingsKey("esc"); SettingsKey("esc") }
+            }
+        }
+    }
+
+    @ViewBuilder private var actionsTab: some View {
+        SettingsBlock("На экране") {
+            SettingsLine("Курсор агента", "Показывает цель, не двигая вашу мышь") {
+                Picker("Курсор агента", selection: $model.cursorSpeed) {
                     Text("Медленно").tag(CursorSpeed.slow)
                     Text("Обычно").tag(CursorSpeed.normal)
-                    Text("Выкл").tag(CursorSpeed.off)
-                }
-                Text("Указатель SKYNT показывает цель, но не двигает вашу мышь. Если элемент недоступен, потребуется ручное действие.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Toggle("Показывать действия", isOn: $model.showActions)
-                Toggle("Видно на записи экрана", isOn: $model.visibleInRecordings)
-                Toggle("Пробный запуск", isOn: $model.dryRun)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Не читать эти окна")
-                    TextEditor(text: $model.shieldText)
-                        .font(.system(size: 12.5))
-                        .frame(height: 58)
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
-                    Text("По строке: название окна («Мой банк») или идентификатор приложения. Менеджеры паролей закрыты всегда.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                LabeledContent("История и журналы") {
-                    HStack(spacing: 10) {
-                        if model.historyCleared { Text("Очищено").foregroundStyle(.secondary) }
-                        Button("Очистить всё", action: model.clearHistory)
-                            .controlSize(.small)
-                            .disabled(model.historyCleared)
-                    }
-                }
-                LabeledContent("Запомненные планы") {
-                    HStack(spacing: 10) {
-                        Text("\(model.plansCount)")
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                        Button("Показать…", action: model.openPlans)
-                            .controlSize(.small)
-                            .disabled(model.plansCount == 0)
-                    }
-                }
+                    Text("Выкл.").tag(CursorSpeed.off)
+                }.labelsHidden().frame(width: 135)
             }
+            Divider()
+            SettingsSwitch("Показывать действия", "Подсвечивать текущий шаг на экране", $model.showActions)
+            Divider()
+            SettingsSwitch("Видимость на записи", "Включать панель SkyDrive в запись экрана", $model.visibleInRecordings)
         }
-        .formStyle(.grouped)
+        SettingsBlock("Выполнение") {
+            SettingsSwitch("Пробный запуск", "Показать план без выполнения действий", $model.dryRun)
+            Divider()
+            SettingsSwitch("Без подтверждений", "Пропускать запросы согласия там, где это разрешено", $model.autoConfirm)
+        }
     }
 
-    private var modelTab: some View {
-        Form {
-            Section {
-                Toggle("Разрешить внешнюю модель", isOn: $model.providerEnabled)
-                if !model.providerEnabled { Text("Только локальные команды. Внешние запросы модели выключены.").font(.caption).foregroundStyle(.secondary) }
-            }
-            if model.providerEnabled {
-                Section {
-                    ModelOrder(primary: model.primary, secondary: model.secondary, secondaryEnabled: model.secondaryEnabled)
-                    HStack(spacing: 10) {
-                        Button("Groq основная, Claude Haiku запасная") { model.useGroqWithHaiku() }.controlSize(.small)
-                        if model.secondaryEnabled { Button("Поменять местами") { model.swapServices() }.controlSize(.small) }
-                    }
-                }
-                Section("Основная модель") {
-                    ProviderForm(slot: model.primary)
-                    Picker("Режим", selection: $model.modelSpeed) {
-                        Text("Быстро").tag(ModelSpeed.fast)
-                        Text("Точно").tag(ModelSpeed.accurate)
-                    }
-                }
-                Section("Запасная модель") {
-                    Toggle("Включить запасную", isOn: $model.secondaryEnabled)
-                    if model.secondaryEnabled { ProviderForm(slot: model.secondary) }
+    private var profileTab: some View {
+        SettingsBlock("Личные предпочтения") {
+            SettingsSwitch("Использовать профиль", "Хранится на этом Mac. При обращении к модели ей передаются включённые предпочтения.", $model.profileEnabled)
+            if model.profileEnabled {
+                Divider()
+                profileField("Город", "Алматы", $model.profileCity)
+                Divider()
+                profileField("Рабочие приложения", "Xcode, Telegram", $model.profileWorkApps)
+                Divider()
+                profileField("Что смотреть", "Научпоп, технологии", $model.profileWatchPreference)
+                Divider()
+                profileField("Музыка", "Lo-fi, электроника", $model.profileMusicPreference)
+                Divider()
+                SettingsLine("Стиль ответов") {
+                    Picker("Стиль ответов", selection: $model.profileReplyStyle) {
+                        ForEach(ReplyStyle.allCases) { Text($0.title).tag($0) }
+                    }.labelsHidden().frame(width: 200)
                 }
             }
         }
-        .formStyle(.grouped)
     }
 
-    private var routinesTab: some View {
-        Form {
-            ForEach($model.routines) { $routine in
-                Section {
-                    TextField("", text: $routine.phrase, prompt: Text("Фраза, например: режим работы"))
-                    ForEach($routine.steps) { $step in
-                        RoutineStepRow(step: $step, apps: model.appChoices) { routine.steps.removeAll { $0.id == step.id } }
-                    }
-                    HStack {
-                        Menu("Добавить действие") {
-                            Button("Открыть приложение") { model.addStep(.openApp, to: routine.id) }
-                            Button("Открыть ссылку") { model.addStep(.openURL, to: routine.id) }
-                            Button("Громкость") { model.addStep(.volume, to: routine.id) }
-                            Button("Тема оформления") { model.addStep(.theme, to: routine.id) }
-                            Button("Не беспокоить") { model.addStep(.dnd, to: routine.id) }
-                        }
-                        .controlSize(.small)
-                        Spacer()
-                        Button("Удалить сценарий", role: .destructive) { model.deleteRoutine(routine.id) }
-                            .controlSize(.small)
-                    }
-                    let problems = RoutineCompiler.problems(routine)
-                    if !problems.isEmpty && !(routine.phrase.isEmpty && routine.steps.isEmpty) {
-                        Text(problems.joined(separator: ". ")).font(.caption).foregroundStyle(.orange)
-                    }
-                }
+    private func profileField(_ title: String, _ hint: String, _ value: Binding<String>) -> some View {
+        SettingsLine(title) {
+            TextField(title, text: value, prompt: Text(hint))
+                .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 265)
+        }
+    }
+
+    @ViewBuilder private var privacyTab: some View {
+        SettingsBlock("Закрытые окна") {
+            VStack(alignment: .leading, spacing: 11) {
+                Text("Не читать эти окна").font(.system(size: 13.5, weight: .medium))
+                TextEditor(text: $model.shieldText)
+                    .font(.system(size: 13)).frame(height: 86)
+                    .scrollContentBackground(.hidden).padding(8)
+                    .background(SettingsInk.sidebar, in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityLabel("Исключённые окна")
+                Text("По одному названию окна или идентификатору приложения в строке. Менеджеры паролей исключены всегда.")
+                    .fixedSize(horizontal: false, vertical: true).font(.callout).foregroundStyle(SettingsInk.muted)
             }
-            Section {
-                HStack(spacing: 10) {
-                    Button("Новый сценарий") { model.addRoutine() }.controlSize(.small)
-                    Button("Сохранить") { model.saveRoutines() }
-                        .controlSize(.small)
-                        .keyboardShortcut(.defaultAction)
-                    if let note = model.routinesNote { Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
-                    Spacer(minLength: 0)
-                }
+            .padding(.vertical, 16)
+        }
+        SettingsBlock("Память на этом Mac") {
+            SettingsLine("Сохранённые планы", "В памяти — \(model.plansCount)") {
+                Button("Просмотреть", action: model.openPlans).disabled(model.plansCount == 0)
+            }
+            Divider()
+            SettingsLine("История и журналы", "Команды, диалог и сохранённые планы") {
+                Button(model.historyCleared ? "Очищено" : "Очистить…", role: .destructive) { model.confirmClear = true }
+                    .disabled(model.historyCleared)
             }
         }
-        .formStyle(.grouped)
     }
 
     private var permissionsTab: some View {
-        Form {
-            Section {
-                ForEach(model.permissions, id: \.kind) { item in
-                    LabeledContent {
-                        if item.status == .granted {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 15))
-                                .foregroundStyle(.green)
-                        } else {
-                            Button("Открыть") { model.open(item.kind) }
-                                .controlSize(.small)
-                        }
-                    } label: {
-                        Label(item.kind.title, systemImage: permissionSymbol(item.kind))
+        SettingsBlock("Доступ в macOS") {
+            ForEach(model.permissions, id: \.kind) { item in
+                if item.kind != model.permissions.first?.kind { Divider() }
+                SettingsLine(item.kind.title, item.kind.purpose) {
+                    if item.status == .granted {
+                        Label("Разрешено", systemImage: "checkmark.circle.fill")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Color(red: 0.09, green: 0.47, blue: 0.31))
+                    } else {
+                        Button("Разрешить…") { model.open(item.kind) }
+                            .buttonStyle(SettingsActionStyle(primary: true))
+                            .accessibilityLabel("Разрешить — \(item.kind.title)")
                     }
                 }
             }
         }
-        .formStyle(.grouped)
     }
 
-    private func permissionSymbol(_ kind: PermissionKind) -> String {
-        switch kind {
-        case .microphone: return "mic"
-        case .accessibility: return "accessibility"
-        case .inputMonitoring: return "keyboard"
-        case .screenRecording: return "rectangle.dashed.badge.record"
-        case .automation: return "gearshape.2"
+    @ViewBuilder private var modelTab: some View {
+        SettingsBlock("Подключение") {
+            SettingsSwitch("Внешняя модель", model.providerEnabled
+                           ? "Для запросов, которые не удалось выполнить локально"
+                           : "Сейчас работают только локальные команды", $model.providerEnabled)
+            if model.providerEnabled {
+                Divider()
+                SettingsLine("Режим ответа") {
+                    Picker("Режим ответа", selection: $model.modelSpeed) {
+                        Text("Быстро").tag(ModelSpeed.fast)
+                        Text("Точно").tag(ModelSpeed.accurate)
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 176)
+                }
+                Divider()
+                VStack(alignment: .leading, spacing: 12) {
+                    ModelOrder(primary: model.primary, secondary: model.secondary, secondaryEnabled: model.secondaryEnabled)
+                    HStack(spacing: 10) {
+                        Button("Выбрать Groq и Claude Haiku", action: model.useGroqWithHaiku)
+                        if model.secondaryEnabled { Button("Поменять местами", action: model.swapServices) }
+                    }
+                }.padding(.vertical, 14)
+            }
+        }
+        if model.providerEnabled {
+            SettingsBlock("Основная модель") { ProviderForm(slot: model.primary) }
+            SettingsBlock("Запасная модель") {
+                SettingsSwitch("Включить резерв", "Если основной сервис недоступен или исчерпан лимит", $model.secondaryEnabled)
+                if model.secondaryEnabled {
+                    Divider()
+                    ProviderForm(slot: model.secondary)
+                }
+            }
+        }
+    }
+
+    private var routinesTab: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            SettingsBlock("Своя голосовая команда") {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("«Когда я говорю фокус, открой Заметки, сделай звук потише и поставь таймер на 25 минут»")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Проверьте шаги и скажите «да». Для запуска достаточно слова «фокус».")
+                        .foregroundStyle(SettingsInk.muted).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }.padding(.vertical, 15)
+            }
+            let apps = model.appChoices
+            ForEach($model.routines) { $routine in
+                SettingsBlock(routine.phrase.isEmpty ? "Новый сценарий" : routine.phrase) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        TextField("Фраза", text: $routine.phrase, prompt: Text("Например, режим работы"))
+                            .textFieldStyle(.roundedBorder)
+                        ForEach($routine.steps) { $step in
+                            RoutineStepRow(step: $step, apps: apps) { routine.steps.removeAll { $0.id == step.id } }
+                        }
+                        HStack {
+                            Menu("Добавить действие") {
+                                Button("Открыть приложение") { model.addStep(.openApp, to: routine.id) }
+                                Button("Открыть ссылку") { model.addStep(.openURL, to: routine.id) }
+                                Button("Таймер") { model.addStep(.timer, to: routine.id) }
+                                Button("Яркость") { model.addStep(.brightness, to: routine.id) }
+                                Button("Изменить громкость") { model.addStep(.volumeDelta, to: routine.id) }
+                                Button("Громкость") { model.addStep(.volume, to: routine.id) }
+                                Button("Тема оформления") { model.addStep(.theme, to: routine.id) }
+                                Button("Не беспокоить") { model.addStep(.dnd, to: routine.id) }
+                            }
+                            .controlSize(.small)
+                            Spacer()
+                            Button("Удалить сценарий", role: .destructive) { model.deleteRoutine(routine.id) }
+                                .controlSize(.small)
+                        }
+                        let problems = RoutineCompiler.problems(routine)
+                        if !problems.isEmpty && !(routine.phrase.isEmpty && routine.steps.isEmpty) {
+                            Text(problems.joined(separator: ". ")).font(.caption).foregroundStyle(.orange)
+                        }
+                    }.padding(.vertical, 16)
+                }
+            }
+            HStack(spacing: 10) {
+                Button("Новый сценарий") { model.addRoutine() }
+                    .buttonStyle(SettingsActionStyle())
+                if let note = model.routinesNote {
+                    Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 0)
+                Button("Сохранить") { model.saveRoutines() }
+                    .buttonStyle(SettingsActionStyle(primary: true))
+                    .disabled(!model.hasRoutineChanges)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .onAppear { model.reloadVoiceRoutines() }
+        .onReceive(NotificationCenter.default.publisher(for: RoutineStore.didChange).receive(on: RunLoop.main)) { _ in
+            model.reloadVoiceRoutines()
         }
     }
 }
-
 
 /// What the agent remembered: the phrase, what it does, how often it was used. One plan can be forgotten on its own.
 struct PlansSheet: View {
@@ -663,7 +889,9 @@ struct RoutineStepRow: View {
         switch step.kind {
         case .openApp: return "app"
         case .openURL: return "link"
-        case .volume: return "speaker.wave.2"
+        case .volume, .volumeDelta: return "speaker.wave.2"
+        case .brightness: return "sun.max"
+        case .timer: return "timer"
         case .theme: return "circle.lefthalf.filled"
         case .dnd: return "moon"
         }
@@ -683,9 +911,26 @@ struct RoutineStepRow: View {
                     ForEach(apps) { Text($0.displayName).tag($0.bundleID) }
                 }
                 .labelsHidden()
+                Picker("Положение", selection: $step.side) {
+                    Text("Открыть").tag(RoutineStep.Side?.none)
+                    Text("Слева").tag(Optional(RoutineStep.Side.left))
+                    Text("Справа").tag(Optional(RoutineStep.Side.right))
+                }
+                .labelsHidden().frame(width: 96)
             case .openURL:
                 TextField("", text: $step.value, prompt: Text("https://…")).textFieldStyle(.roundedBorder)
-            case .volume:
+            case .timer:
+                Text("Таймер")
+                TextField("1500", text: $step.value).frame(width: 74).textFieldStyle(.roundedBorder)
+                Text("секунд").foregroundStyle(.secondary)
+                if let seconds = Int(step.value), (60...86400).contains(seconds) {
+                    Text("\(seconds / 60) мин \(seconds % 60) с").monospacedDigit()
+                }
+            case .volumeDelta:
+                Text("Громкость")
+                Slider(value: volume, in: -100...100, step: 5)
+                Text("\((Int(step.value) ?? 0) > 0 ? "+" : "")\(step.value)%").monospacedDigit().frame(width: 50)
+            case .volume, .brightness:
                 Slider(value: volume, in: 0...100, step: 5)
                 Text("\(step.value)%").monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
             case .theme:

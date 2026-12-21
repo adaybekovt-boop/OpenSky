@@ -17,7 +17,7 @@ public final class StopMonitor {
 
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
-    private var detector = DoubleTapDetector()
+    private var detector = DoubleTapDetector(interval: 1.0)
 
     public init(gate: UserActivityGate = UserActivityGate()) { self.gate = gate }
 
@@ -49,7 +49,7 @@ public final class StopMonitor {
         CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
         CGEvent.tapEnable(tap: port, enable: true)
         tap = port; source = src; status = .running
-        detector = DoubleTapDetector()
+        detector = DoubleTapDetector(interval: 1.0)
         return status
     }
 

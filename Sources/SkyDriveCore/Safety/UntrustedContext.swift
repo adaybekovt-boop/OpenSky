@@ -30,6 +30,10 @@ public struct TaintState: Sendable, Equatable {
                 if let t = c.args["text"], !t.isEmpty { composedText = t }
             case "text.paste":
                 if c.args["submit"] == "1" { composedText = nil } else if let t = c.args["text"], !t.isEmpty { composedText = t }
+            case "keys.press":
+                // Return went through (asked about if it had to be): the typed text is gone from the field.
+                let key = RiskTable.normalizeCombo(c.args["combo"] ?? "").split(separator: "+").last.map(String.init) ?? ""
+                if ["return", "enter", "kp_enter"].contains(key) { composedText = nil }
             default: break
             }
         }
@@ -89,13 +93,15 @@ public enum UntrustedContextFirewall {
         case .captureWindowSnapshot: return "содержимое окна"
         case .op(let c):
             switch c.name {
-            case "ax.snapshot": return "содержимое окна"
+            case "ax.snapshot", "ax.observe": return "содержимое окна"
             case "screen.capture": return "снимок экрана"
             case "screen.ocr": return "текст с экрана"
             case "clip.read": return "буфер обмена"
             case "br.tabs.list", "br.page.read", "br.tab.info": return "страницу браузера"
             case "sel.read": return "выделенный текст"
             case "sys.context": return "заголовок окна"
+            case "schedule.read": return "события календаря"
+            case "sys.notifications": return "уведомления"
             default: return nil
             }
         default: return nil
@@ -148,6 +154,9 @@ public enum UntrustedContextFirewall {
             return .url(host: "ссылка из буфера обмена", data: "адрес из буфера обмена")
         case "clip.search", "media.search":
             return .url(host: "поиск", data: c.args["q"] ?? c.args["query"] ?? "текст из буфера обмена")
+        case "br.tabs.close":
+            // Closing several tabs needs no «да» when the user asks; after a page or a chat was read, it does.
+            return .delete("вкладки (\(c.args["title"] ?? c.args["site"] ?? c.args["scope"] ?? "все"))")
         case "fs.trash_named", "fs.trash_selected", "fs.delete_permanently":
             return .delete(c.args["name"] ?? "выделенные файлы")
         case "ax.click_ref", "ax.click_name", "ax.click_find":

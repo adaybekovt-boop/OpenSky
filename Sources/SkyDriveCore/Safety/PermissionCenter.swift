@@ -23,7 +23,7 @@ public enum PermissionKind: Hashable, Sendable {
         switch self {
         case .accessibility: return "Нажимать кнопки и пункты меню в других приложениях"
         case .microphone: return "Слышать команды"
-        case .screenRecording: return "Смотреть на экран, когда кнопку не найти по имени"
+        case .screenRecording: return "Читать окно по команде и при включённом зрении"
         case .inputMonitoring: return "Остановка двойным Esc"
         case .automation(let id): return "Управлять приложением \(id)"
         }

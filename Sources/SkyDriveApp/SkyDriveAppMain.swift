@@ -24,9 +24,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var setupWindow: NSWindow?
     private let updates = UpdateController()
     private var journalWindow: NSWindow?
+    private var visionItem: NSMenuItem?
+    private var visionWatch: AnyCancellable?
+    private var visionActivity: AnyCancellable?
     private var dryRunItem: NSMenuItem?
     private var recordingItem: NSMenuItem?
     private var commandItem: NSMenuItem?
+    private let routinesMenu = NSMenu(title: "Мои сценарии")
     private var stopItem: NSMenuItem?
     private var spaceObserver: NSObjectProtocol?
     private var callWatch: AnyCancellable?
@@ -39,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var activateObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // «Без подтверждений» stays off unless the person turns it on in Settings: sending and deleting ask (MVP-1).
         ScriptHand.isolatesAppScripts = true         // scripts for other apps run in a watched process, never on the main thread
 
         // Two launches in a row that died within seconds: the settings that can cause it go to the safe state first,
@@ -49,10 +54,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             var s = ModelSettings.load()
             s.providerEnabled = false
             s.save()
+            UserDefaults.standard.set(false, forKey: LiveScreenController.defaultsKey)
             UserDefaults.standard.set(false, forKey: "skydrive.pushToTalk")
             UserDefaults.standard.set(false, forKey: "skydrive.dryRun")
             CrashGuard.markHealthy()
-            safeModeNote = ["Прошлые запуски закрылись сразу", "Внешняя модель выключена: включите её в Настройках"]
+            safeModeNote = ["Прошлые запуски закрылись сразу", "Модель и зрение отключены. Их можно включить в настройках."]
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + CrashGuard.probation) { CrashGuard.markHealthy() }
         // A Dock icon: the app can always be found, opened and quit like any other.
@@ -61,6 +67,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         AppActivationTracker.shared.start()
         setupMainMenu()
         setupStatusItem()
+        let vision = LiveScreenController.shared
+        vision.launch()
+        visionWatch = vision.$status.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.refreshStatusIcon()
+        }
+        visionActivity = viewModel.$session.combineLatest(viewModel.$interimTranscript)
+            .map { session, partial in
+                switch session {
+                case .routing, .executing: return true
+                case .listening: return !partial.isEmpty
+                default: return false
+                }
+            }.removeDuplicates().sink { active in vision.setWorking(active) }
         let p = NotchPill(viewModel: viewModel)
         p.onLayoutChange = { [weak self] in self?.overlay.layoutChanged() }
         p.onToggleMic = { [weak self] in self?.micPressed() }
@@ -83,10 +102,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             self.refreshStatusIcon()
             if state == .listening { self.pill?.phaseChanged(.listening) }
             self.soundResult(state)
-            if state == .error {
-                let raw = self.viewModel.traces.first.flatMap { $0.status == .failed ? $0.errorMessage : nil } ?? self.viewModel.statusMessage
-                self.overlay.showNote([UserMessage.error(raw)], seconds: 5)
-            }
         }
         connectRuntime()
         // Every finished command is counted once: on the Mac or through a service (numbers only, never the text).
@@ -95,6 +110,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 guard let self, let t = traces.first, t.id != self.countedTrace else { return }
                 self.countedTrace = t.id
                 UsageStats.record(t)
+                // Only the final trace reaches the UI, after local recovery and provider fallback.
+                if t.status == .failed, !self.overlay.justPinned {
+                    self.overlay.showNote([StatusLine.text(for: t)], seconds: 7)
+                }
             }
         }
         // A voice call has a beginning and an end you can hear.
@@ -173,6 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     /// A fixed, non-interactive probe: no windows, capture, prompts, model, persistent history or app launch.
     static func selftest(_ command: String) async -> Bool {
+        if command == "фокус" { return await AgentSelfTest.run() }
         guard command == "открой Brave" else { return false }
         let rt = await SkyDriveRuntime.bootstrap(databasePath: ":memory:", traceLogURL: nil,
                                                  stepLogURL: nil, includeUserCommands: false)
@@ -264,6 +284,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let stop = NSMenuItem(title: "Остановить", action: #selector(stopAll), keyEquivalent: "")
         stop.target = self
         stopItem = stop
+        let vision = NSMenuItem(title: "Зрение активного окна", action: #selector(toggleVision), keyEquivalent: "")
+        vision.target = self
+        visionItem = vision
         let dry = NSMenuItem(title: "Пробный запуск", action: #selector(toggleDryRun), keyEquivalent: "")
         dry.target = self
         dryRunItem = dry
@@ -288,12 +311,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let offline = NSMenuItem(title: "Только на этом Mac", action: #selector(toggleOffline), keyEquivalent: "")
         offline.target = self
         offlineItem = offline
-        [command, stop, .separator(), stats, offline, .separator(), dry, rec, sounds, journal, setup, settings, update, .separator(), quit].forEach { menu.addItem($0) }
+        let routines = NSMenuItem(title: "Мои сценарии", action: nil, keyEquivalent: "")
+        routines.submenu = routinesMenu
+        routinesMenu.autoenablesItems = false
+        [command, stop, routines, .separator(), stats, offline, vision, .separator(), dry, rec, sounds, journal, setup, settings, update, .separator(), quit].forEach { menu.addItem($0) }
         item.menu = menu
         statusItem = item
     }
 
+    private func refreshRoutines() {
+        routinesMenu.removeAllItems()
+        let available = viewModel.runtime?.availableRoutines ?? []
+        let ready = viewModel.uiState != .running && viewModel.agentPhase == .idle && !viewModel.isListening &&
+                    viewModel.runtime?.broker.pending == nil
+        for routine in available {
+            let name = RoutineCompiler.cleanPhrase(routine.phrase)
+            let item = NSMenuItem(title: name, action: #selector(runRoutine(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = routine.id
+            item.isEnabled = ready
+            item.image = statusSymbol("play.fill")
+            routinesMenu.addItem(item)
+        }
+        if !available.isEmpty { routinesMenu.addItem(.separator()) }
+        let edit = NSMenuItem(title: "Обучение и настройка…", action: #selector(openRoutines), keyEquivalent: "")
+        edit.target = self
+        edit.image = statusSymbol("slider.horizontal.3")
+        routinesMenu.addItem(edit)
+    }
+
+    @objc private func runRoutine(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? String, let runtime = viewModel.runtime,
+              let routine = runtime.availableRoutines.first(where: { $0.id == id }),
+              viewModel.uiState != .running, viewModel.agentPhase == .idle, runtime.broker.pending == nil else { return }
+        viewModel.execute(command: "запусти сценарий " + routine.phrase)
+    }
+
+    @objc private func openRoutines() {
+        showSettings()
+        settingsModel?.selectedTab = .routines
+    }
+
+    @objc private func toggleVision() {
+        let vision = LiveScreenController.shared
+        vision.setByUser(!vision.enabled)
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
+        let vision = LiveScreenController.shared
+        visionItem?.state = vision.enabled ? .on : .off
+        visionItem?.title = vision.enabled ? "Зрение · " + vision.status.label : "Зрение активного окна"
+        refreshRoutines()
         let spec = HotKeySpec.current
         let key = hotKey?.isRegistered == true ? spec.menuKey : ""
         commandItem?.keyEquivalent = key
@@ -329,9 +397,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         case .idle:
             if viewModel.isListening { name = "mic.fill" }
             else if viewModel.uiState == .error { name = "exclamationmark.triangle.fill" }
+            else if LiveScreenController.shared.status == .active { name = "eye" }
             else { name = "waveform" }
         }
         statusItem?.button?.image = statusSymbol(name)
+        let vision = LiveScreenController.shared
+        statusItem?.button?.toolTip = vision.enabled ? "SkyDrive · Зрение · " + vision.status.label : "SkyDrive"
     }
 
     /// Text fields in the settings window need ⌘V / ⌘C; an accessory app has no menu bar of its own, so this is only for the shortcuts.
@@ -405,7 +476,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         viewModel.capturePreviousFrontApp()
         viewModel.refreshPermissions()
         pill?.show()
-        viewModel.runtime?.warmUp()         // connection and prompt cache get ready while the user speaks
+        // A local voice command needs no provider request. The agent connects only after routing.
         if startVoice {
             if VoiceModels.isInstalled {
                 viewModel.requestListening()
@@ -471,7 +542,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             let host = NSHostingController(rootView: SettingsView(model: model))
             let w = NSWindow(contentViewController: host)
             w.title = "Настройки"
-            w.styleMask = [.titled, .closable]
+            w.appearance = NSAppearance(named: .aqua)
+            w.backgroundColor = .white
+            w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+            w.contentMinSize = NSSize(width: 800, height: 510)
+            w.titlebarAppearsTransparent = true
+            w.titleVisibility = .hidden
+            w.setContentSize(SettingsView.windowSize)
             w.isReleasedWhenClosed = false
             w.delegate = self
             w.center()
@@ -522,7 +599,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     /// A normal quit is never counted as an early death.
-    func applicationWillTerminate(_ notification: Notification) { CrashGuard.markHealthy() }
+    func applicationWillTerminate(_ notification: Notification) {
+        LiveScreenController.shared.shutdown()
+        CrashGuard.markHealthy()
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         // The Dock icon opens the app's own window: what is set up, what is missing, «Начать».

@@ -27,13 +27,15 @@ public enum SimpleCommand {
                                         "там", "туда", "его", "её", "ее", "их", "предыдущий", "предыдущую", "прошлый", "прошлую", "последний", "последнюю"]
     static let deicticOK: [String] = ["br.tab.", "win.", "media.", "clip.read", "clip.clear", "clip.open_url", "clip.search", "app.hide", "app.quit", "app.open", "keys.scroll", "vol.", "sys.",
                                        "power.", "info.", "time.", "timer.", "calc.", "bright.", "display.", "net.", "web.speedtest",
+                                       "weather.get", "schedule.read", "fs.recent", "fs.latest",
                                        "keys.select", "keys.copy", "keys.paste", "keys.cut", "keys.undo", "keys.redo"]
     static let conversational = SafeRegex.make(pattern: #"^(?:я|мы|ты)\s+(?:же\s+)?(?:говорил|говорила|имел|имела|хотел|хотела|сказал|сказала|просил|просила)\b"#, options: .caseInsensitive)
     /// «впиши привет в Gemini», «напечатай в поле…»: typing with a named destination is a task, not «type into whatever has focus».
     static let typedTarget = SafeRegex.make(pattern: #"\s(?:в|во)\s+\S+"#, options: .caseInsensitive)
     /// «создай папку тест и добавь дату»: a second instruction swallowed into a name.
     static let swallowedInstruction = SafeRegex.make(
-        pattern: #"\bи\s+(?:добавь|допиши|впиши|вставь|напиши|открой|сделай|переименуй|положи|перемести|создай|закрой|удали|включи|найди|отправь|скопируй|покажи|поставь|сохрани)\b"#,
+        // «выбери модель Helium и запусти генерацию»: a click name that swallowed the next step of the task.
+        pattern: #"(?:\bи|,|\bпотом|\bзатем)\s+(?:потом\s+|затем\s+)?(?:добавь|допиши|впиши|вставь|напиши|открой|сделай|переименуй|положи|перемести|создай|закрой|удали|включи|найди|отправь|скопируй|покажи|поставь|сохрани|запусти|нажми|выбери|кликни|жми|сгенерируй|генерируй|введи|напечатай|начни|перейди|загрузи|выключи|подтверди|прокрути|дождись|подожди)\b"#,
         options: .caseInsensitive)
     /// «найди в гугле <любой длинный запрос>»: the user named the search, so a long literal is still one plain command.
     static let explicitSearch = SafeRegex.make(
@@ -69,6 +71,12 @@ public enum SimpleCommand {
 
     public static func accepts(_ plan: ExecutionPlan, raw: String) -> Bool { rejection(plan, raw: raw) == nil }
 
+    /// Ops that work locally as a fallback when no model is configured, but should go to the model when one is available
+    /// so the model can reason over the screen / preferences / multi-step workspace state.
+    static let deferToModelWhenAvailable: Set<String> = [
+        "screen.ocr", "profile.wrap_up",
+    ]
+
     /// nil ⇒ the plan stays local; otherwise why the phrase goes to the model (for the probe and the trace).
     public static func rejection(_ plan: ExecutionPlan, raw: String) -> String? {
         if alwaysLocal(plan) { return nil }
@@ -82,6 +90,11 @@ public enum SimpleCommand {
         if conversational.firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)) != nil { return "conversational" }
         // «…и сравни результаты», «…и объясни слова»: a part that needs thinking, wherever it stands.
         if spoken.contains(where: thinkingVerbs.contains) { return "thinking verb" }
+        let intent = IntentClassifier.classify(raw)
+        if IntentClassifier.mismatchesIntent(plan: plan, raw: raw, intent: intent) { return "intent mismatch (\(intent.rawValue))" }
+        if plan.steps.contains(where: { if case .op(let c) = $0.action { return deferToModelWhenAvailable.contains(c.name) }; return false }) {
+            return "needs model analysis"
+        }
         let named = plan.steps.flatMap { args($0, ["name", "title"]) }
         if named.contains(where: { swallowedInstruction.firstMatch(in: $0, range: NSRange(location: 0, length: ($0 as NSString).length)) != nil }) {
             return "instruction in a name"

@@ -12,6 +12,8 @@ public struct ProviderCapabilities: Sendable, Equatable {
     public var stripsReasoningTags = false
     /// `reasoning_effort` is sent (OpenAI reasoning models only).
     public var supportsReasoningEffort = false
+    /// Opt in only for compatible endpoints. Some custom servers reject this field.
+    public var supportsCompletionBudget = false
     public var maxContextTokens = 128_000
     /// `stream_options.include_usage` is accepted (token counts for the cost panel). Hosts that are strict about unknown fields leave it out.
     public var streamsUsage = false

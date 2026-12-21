@@ -57,12 +57,24 @@ public final class UndoCenter: Sendable {
 
     /// Records one command. Its steps are taken back newest first; within a step its ops keep their order.
     @discardableResult
-    public func record(title: String? = nil, steps: [UndoRecord]) -> UndoEntry? {
+    public func record(title: String? = nil, steps: [UndoRecord], continuingLevel: Bool = false) -> UndoEntry? {
         let inverse = steps.reversed().flatMap(\.inverse)
         guard !inverse.isEmpty else { return nil }
         let name = title ?? Self.title(for: steps)
-        let entry = UndoEntry(title: name, inverse: inverse, createdAt: now())
-        let cb = push(entry)
+        let time = now()
+        let (entry, cb) = state.withLock { s in
+            var restore = inverse
+            if continuingLevel, inverse.count == 1, let previous = s.stack.last, previous.inverse.count == 1,
+               ["vol.set","bright.set"].contains(inverse[0].name), previous.inverse[0].name == inverse[0].name,
+               time.timeIntervalSince(previous.createdAt) <= min(90, lifetime) {
+                restore = previous.inverse
+                s.stack.removeLast()
+            }
+            let entry = UndoEntry(title: name, inverse: restore, createdAt: time)
+            s.stack.append(entry)
+            if s.stack.count > capacity { s.stack.removeFirst(s.stack.count - capacity) }
+            return (entry, s.onChange)
+        }
         cb?(entry)
         return entry
     }

@@ -97,7 +97,7 @@ struct UIOps: OperationHandler {
     func tier(of op: OpCall) -> HandTier { .accessibility }
 
     func preflight(_ op: OpCall, context ctx: ExecContext) async throws -> OpPreflight {
-        if op.name == "menu.click", let item = op.args["item"], let req = RiskTable.clickRequest(label: item) { return .confirm(req) }
+        if op.name == "menu.click", let item = op.args["item"], let req = RiskTable.clickRequest(label: item, axRole: "AXMenuItem") { return .confirm(req) }
         if op.name == "win.close_all" {
             guard let app = Self.targetApp(op, ctx) else { return .refuse("Нет активного приложения") }
             try AXMenuTools.requireTrust(for: app.processIdentifier)
@@ -112,8 +112,10 @@ struct UIOps: OperationHandler {
     }
 
     static func targetApp(_ op: OpCall, _ ctx: ExecContext) -> NSRunningApplication? {
-        if let id = op.args["app"], !id.isEmpty, id != "front",
-           let r = NSRunningApplication.runningApplications(withBundleIdentifier: id).first { return r }
+        if let id = op.args["app"], !id.isEmpty, id != "front", id != "auto" {
+            // An explicitly named target may have quit. Never move or close a different app's window.
+            return NSRunningApplication.runningApplications(withBundleIdentifier: id).first
+        }
         if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != getpid() { return front }
         if let id = AppActivationTracker.shared.last(), let r = NSRunningApplication.runningApplications(withBundleIdentifier: id).first { return r }
         return nil
@@ -159,6 +161,16 @@ struct UIOps: OperationHandler {
             }
             return HandActionResult(tier: .accessibility, summary: "Закрыто окон: \(n)")
         case "win.action":
+            if op["action"] == "restoreLayout" { return try restoreLayout(op, app: app, context: ctx) }
+            if op["layout"] == "pair" {
+                try AXMenuTools.requireTrust(for: pid)
+                // Activation often precedes the first window. Wait only for the named app.
+                let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+                while Self.windows(AXUIElementCreateApplication(pid)).isEmpty && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(75))
+                }
+                try Task.checkCancellation()
+            }
             return try windowAction(op, app, ctx)
         default:
             throw HandError.unsupported("Неизвестная операция \(op.name)")
@@ -203,6 +215,44 @@ struct UIOps: OperationHandler {
         return NSScreen.screens.firstIndex(where: { $0.frame.contains(center) }) ?? 0
     }
 
+    // Only a token enters UndoCenter. No window titles or coordinates are persisted in a plan.
+    // The retained AX reference identifies one window even if the user switches focus.
+    private struct Placement: @unchecked Sendable {
+        let token: String
+        let pid: pid_t
+        let window: AXUIElement
+        let before: CGRect
+        let after: CGRect
+    }
+    private static let placements = Guarded<[Placement]>([])
+
+    static func half(_ side: String, inside rect: CGRect) -> CGRect {
+        let mid = floor(rect.midX)
+        return CGRect(x: side == "left" ? rect.minX : mid, y: rect.minY,
+                      width: side == "left" ? mid - rect.minX : rect.maxX - mid, height: rect.height)
+    }
+
+    static func closeEnough(_ a: CGRect, _ b: CGRect, tolerance: CGFloat = 8) -> Bool {
+        max(abs(a.minX - b.minX), abs(a.minY - b.minY), abs(a.maxX - b.maxX), abs(a.maxY - b.maxY)) <= tolerance
+    }
+
+    private func restoreLayout(_ op: OpCall, app: NSRunningApplication, context: ExecContext) throws -> HandActionResult {
+        try AXMenuTools.requireTrust(for: app.processIdentifier)
+        guard let saved = Self.placements.withLock({ $0.first { $0.token == op["token"] } }),
+              saved.pid == app.processIdentifier,
+              let current = frame(saved.window), Self.closeEnough(current, saved.after) else {
+            // The user already moved or closed it. Leave that change intact and continue undoing other steps.
+            return HandActionResult(tier: .accessibility, summary: "Окно уже изменилось, оставил как есть")
+        }
+        context.markFirst()
+        setFrame(saved.window, saved.before)
+        guard let actual = frame(saved.window), Self.closeEnough(actual, saved.before) else {
+            throw HandError.actionFailed("Не удалось восстановить положение окна")
+        }
+        Self.placements.withLock { $0.removeAll { $0.token == saved.token } }
+        return HandActionResult(tier: .accessibility, summary: "Вернул положение окна", target: actual)
+    }
+
     private func windowAction(_ op: OpCall, _ app: NSRunningApplication, _ ctx: ExecContext) throws -> HandActionResult {
         try AXMenuTools.requireTrust(for: app.processIdentifier)
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
@@ -235,7 +285,10 @@ struct UIOps: OperationHandler {
             guard let cur = frame(w) else { throw HandError.actionFailed("Не удалось прочитать размеры окна") }
             let screens = NSScreen.screens
             guard !screens.isEmpty else { throw HandError.actionFailed("Нет экранов") }
-            var si = screenIndex(containing: cur)
+            guard (Self.attr(w, "AXFullScreen") as? Bool) != true else {
+                throw HandError.actionFailed("Выйди из полноэкранного режима, чтобы переместить окно.")
+            }
+            var si = op["layout"] == "pair" ? 0 : screenIndex(containing: cur)
             if action == "next_display" {
                 guard screens.count > 1 else { return HandActionResult(tier: .accessibility, summary: "Монитор один") }
                 si = (si + 1) % screens.count
@@ -243,8 +296,7 @@ struct UIOps: OperationHandler {
             let vis = axRect(fromCocoa: screens[si].visibleFrame)
             let target: CGRect
             switch action {
-            case "left": target = CGRect(x: vis.minX, y: vis.minY, width: vis.width / 2, height: vis.height)
-            case "right": target = CGRect(x: vis.midX, y: vis.minY, width: vis.width / 2, height: vis.height)
+            case "left", "right": target = Self.half(action, inside: vis)
             case "center":
                 let size = CGSize(width: min(cur.width, vis.width), height: min(cur.height, vis.height))
                 target = CGRect(x: vis.midX - size.width / 2, y: vis.midY - size.height / 2, width: size.width, height: size.height)
@@ -254,7 +306,21 @@ struct UIOps: OperationHandler {
                 target = CGRect(x: vis.minX + 40, y: vis.minY + 40, width: size.width, height: size.height)
             }
             setFrame(w, target)
-            return HandActionResult(tier: .accessibility, summary: "Окно перемещено (\(action))", target: target)
+            guard let actual = frame(w), Self.closeEnough(actual, target, tolerance: 16) else {
+                setFrame(w, cur)
+                throw HandError.actionFailed("Не получилось разместить окно. Проверь минимальный размер и режим экрана.")
+            }
+            var result = HandActionResult(tier: .accessibility, summary: "Окно перемещено", target: actual)
+            if !Self.closeEnough(cur, actual), let id = app.bundleIdentifier {
+                let saved = Placement(token: UUID().uuidString, pid: app.processIdentifier, window: w, before: cur, after: actual)
+                Self.placements.withLock { entries in
+                    entries.append(saved)
+                    if entries.count > 24 { entries.removeFirst(entries.count - 24) }
+                }
+                let op = OpCall("win.action", ["action":"restoreLayout", "token":saved.token, "app":id])
+                result.undo = UndoRecord(title: "Положение окна", inverse: [op])
+            }
+            return result
         default:
             throw HandError.unsupported("Неизвестное действие окна: \(action)")
         }

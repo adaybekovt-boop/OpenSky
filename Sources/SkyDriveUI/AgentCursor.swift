@@ -1,8 +1,9 @@
 import AppKit
 import QuartzCore
+import ImageIO
 import SkyDriveCore
 
-/// The agent's cursor: an original soft glass pointer with a light glow. Only Core Animation: the animations below run in the
+/// The agent's cursor uses the app's own mark with a vector fallback. The animations run in the
 /// render server, so the main thread does nothing while the cursor rests or flies.
 @MainActor
 public final class AgentCursor {
@@ -27,6 +28,18 @@ public final class AgentCursor {
     static let accent = NSColor(srgbRed: 0.07, green: 0.40, blue: 0.88, alpha: 1)
     static let accentSoft = NSColor(srgbRed: 0.25, green: 0.59, blue: 1.0, alpha: 1)
     private var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    // A single small texture shared by all monitors. The tip is the anchor,
+    // so breathing and banking do not displace the destination of a click.
+    private static let mascot: CGImage? = {
+        guard let url = Bundle.main.url(forResource: "LogoMark", withExtension: "png"),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 96,
+            kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary)
+    }()
 
     public init() {
         let box = Self.box
@@ -102,6 +115,19 @@ public final class AgentCursor {
         place(glyph)
         glyph.path = outline
         glyph.fillColor = Self.accent.cgColor
+        if let mark = Self.mascot {
+            border.isHidden = true
+            glyph.path = nil
+            glyph.contents = mark
+            glyph.contentsGravity = .resizeAspect
+            glyph.contentsScale = 3
+            glyph.bounds.size = CGSize(width: 32, height: 32)
+            glyph.anchorPoint = CGPoint(x: 3.0 / 32, y: 1.0 - 3.0 / 32)
+            glyph.shadowColor = NSColor.white.cgColor
+            glyph.shadowRadius = 1.6
+            glyph.shadowOffset = .zero
+            glyph.shadowOpacity = 0.95
+        }
         body.addSublayer(glyph)
         visuals.addSublayer(body)
 
@@ -226,6 +252,7 @@ public final class AgentCursor {
         let from = holder.presentation()?.position ?? holder.position
         let flight = CursorFlight(from: from, to: point, speed: speed)
         holder.removeAnimation(forKey: "fly")
+        visuals.removeAnimation(forKey: "bank")
         holder.position = point
         guard !reduced, flight.duration > 0, hypot(point.x - from.x, point.y - from.y) > 1 else { completion?(); return }
         let (pts, keys) = flight.samples()
@@ -236,6 +263,15 @@ public final class AgentCursor {
         k.keyTimes = keys.map { NSNumber(value: $0) }
         k.calculationMode = .linear
         k.duration = flight.duration
+        if Self.mascot != nil {
+            let direction = max(-1, min(1, (point.x - from.x) / 180))
+            let bank = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+            bank.values = [0, -0.14 * direction, 0.035 * direction, 0]
+            bank.keyTimes = [0, 0.42, 0.85, 1]
+            bank.duration = flight.duration
+            bank.calculationMode = .cubic
+            visuals.add(bank, forKey: "bank")
+        }
         holder.add(k, forKey: "fly")
         CATransaction.commit()
     }
@@ -244,6 +280,7 @@ public final class AgentCursor {
     public func cancelFlight() {
         let pos = holder.presentation()?.position ?? holder.position
         holder.removeAnimation(forKey: "fly")
+        visuals.removeAnimation(forKey: "bank")
         holder.position = pos
     }
 

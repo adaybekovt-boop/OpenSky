@@ -348,6 +348,7 @@ struct FreeFormTests {
         _ = try mock.captureActiveWindow(maxElements: 300)
         func run(_ text: String, say: Bool?) async -> (ExecutionOutcome, ScriptedConfirmation?) {
             let engine = ExecutionEngine(axHand: AccessibilityHand(snapshotEngine: mock), traceRecorder: TraceRecorder(logFileURL: nil))
+            await engine.useFixtureFront()
             var conf: ScriptedConfirmation?
             if let say { conf = ScriptedConfirmation(answer: say); await engine.configure(confirmation: .some(conf!)) }
             let plan = ExecutionPlan(inputText: text, routeName: "t", confidence: 1, steps: [

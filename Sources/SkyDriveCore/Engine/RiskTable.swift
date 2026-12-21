@@ -12,8 +12,9 @@ public enum RiskTable {
         case "wifi.set":
             return call.args["state"] == "off" ? .requiresConfirmation : .reversible
         case "text.paste":
-            // Pasting is reversible; pressing Return after it sends the text somewhere.
-            return call.args["submit"] == "1" ? .requiresConfirmation : .reversible
+            // A prompt into ChatGPT or a search box goes without a question. Into a messenger (a person reads it) the paste
+            // itself asks at run time (PasteOps.preflight), when it can see which app is in front.
+            return .reversible
         case "keys.press":
             return dangerousCombos.contains(normalizeCombo(call.args["combo"] ?? "")) ? .requiresConfirmation : .reversible
         case "fs.empty_trash", "fs.delete_permanently", "fs.format":
@@ -47,26 +48,102 @@ public enum RiskTable {
     }
 
     /// Buttons whose label means sending, paying, deleting or giving up unsaved work. Clicking one waits for «да».
-    /// Matched on word stems so «Отправить», «Отправка» and «Send message» all hit.
-    static let riskyLabelStems: [(stem: String, what: String)] = [
-        ("отправ", "Отправить"), ("send", "Отправить"), ("submit", "Отправить"), ("post", "Опубликовать"), ("publish", "Опубликовать"),
-        ("опублик", "Опубликовать"), ("запостит", "Опубликовать"), ("share", "Поделиться"), ("поделит", "Поделиться"),
-        ("оплат", "Оплатить"), ("pay", "Оплатить"), ("купит", "Купить"), ("buy", "Купить"), ("purchase", "Купить"),
-        ("checkout", "Оформить заказ"), ("place order", "Оформить заказ"), ("оформит", "Оформить заказ"), ("заказат", "Оформить заказ"),
-        ("перевест", "Перевести деньги"), ("transfer", "Перевести деньги"), ("подтверд", "Подтвердить"), ("confirm", "Подтвердить"),
-        ("удалит", "Удалить"), ("delete", "Удалить"), ("remove", "Удалить"), ("erase", "Стереть"), ("стерет", "Стереть"),
-        ("очистит", "Очистить"), ("empty trash", "Очистить корзину"), ("don't save", "Не сохранять"), ("не сохран", "Не сохранять"),
-        ("discard", "Не сохранять"), ("quit", "Выйти"), ("log out", "Выйти из аккаунта"), ("sign out", "Выйти из аккаунта"),
-        ("выйти из", "Выйти из аккаунта"), ("форматир", "Форматировать"), ("format", "Форматировать"),
+    /// Matched on whole words, not substrings: «Отправить» and «Send message» hit, «Отправленные», «Information»,
+    /// «Shared with me», «Posts» and «Payments» do not. Each entry is a run of words that must follow each other.
+    static let riskyWords: [(words: [String], what: String)] = {
+        func many(_ forms: [String], _ what: String) -> [([String], String)] {
+            forms.map { ($0.split(separator: " ").map(String.init), what) }
+        }
+        return many(["отправить", "отправь", "отправьте", "send", "submit"], "Отправить")
+            + many(["опубликовать", "опубликуй", "опубликуйте", "запостить", "запости", "post", "publish", "repost", "tweet"], "Опубликовать")
+            + many(["поделиться", "поделись", "поделитесь", "share"], "Поделиться")
+            + many(["оплатить", "оплати", "оплатите", "pay"], "Оплатить")
+            + many(["купить", "купи", "купите", "buy", "purchase"], "Купить")
+            + many(["оформить", "оформи", "заказать", "закажи", "закажите", "checkout", "check out", "place order", "order now"], "Оформить заказ")
+            + many(["transfer"], "Перевести деньги")
+            + many(["подтвердить", "подтверди", "подтвердите", "confirm"], "Подтвердить")
+            + many(["удалить", "удали", "удалите", "delete", "erase", "стереть", "сотри", "сотрите"], "Удалить")
+            + many(["empty trash", "очистить корзину"], "Очистить корзину")
+            + many(["не сохранять", "не сохраняй", "don't save", "dont save", "discard", "discard changes"], "Не сохранять")
+            + many(["quit", "log out", "logout", "sign out", "выйти из"], "Выйти")
+            + many(["форматировать", "отформатировать", "отформатируй"], "Форматировать")
+    }()
+
+    /// Words that are dangerous only without a harmless object: «Remove» deletes, «Remove filter» only clears a filter.
+    static let clearingWords: Set<String> = ["remove", "очистить", "очисти"]
+    static let harmlessObjects: Set<String> = [
+        "filter", "filters", "search", "tag", "tags", "highlight", "highlighting", "formatting", "query",
+        "фильтр", "фильтры", "фильтра", "поиск", "поиска", "тег", "теги", "метку", "метки", "форматирование", "запрос",
     ]
 
-    /// A click on a button with a risky label needs confirmation. Returns the request when it does.
-    public static func clickRequest(label: String) -> ConfirmationRequest? {
-        let l = label.lowercased()
-        guard !l.isEmpty else { return nil }
-        for (stem, what) in riskyLabelStems where l.contains(stem) {
-            return ConfirmationRequest(action: "\(what): «\(label)»")
+    /// «Перевести страницу», «перевести на английский» translate; any other «Перевести» (a bank's last button,
+    /// «Перевести Анне») may move money and asks.
+    static let translateWords: Set<String> = [
+        "страницу", "текст", "сайт", "язык", "английский", "русский", "казахский", "немецкий", "французский", "испанский",
+        "китайский", "турецкий", "английском", "русском", "translate", "translation",
+    ]
+    /// Words for money; kept for the card wording and older callers.
+    static let transferWords: Set<String> = ["перевести", "переведи", "переведите", "перевод", "перевода"]
+    static let moneyWords: Set<String> = [
+        "деньги", "денег", "средства", "средств", "сумму", "руб", "рублей", "рубля", "тенге", "доллар", "долларов", "евро",
+        "карту", "карты", "счет", "счета", "money", "funds", "bank", "card", "account",
+    ]
+    static let moneyMarks: [Character] = ["₽", "₸", "$", "€", "£"]
+
+    /// «Format» is the Format menu or a text style unless a disk is named.
+    static let diskWords: Set<String> = ["disk", "drive", "volume", "usb", "partition", "диск", "диска", "флешку", "флешка", "том"]
+
+    /// Roles that show or switch a view and never send anything: a tab called «Отправленные», a row in a list, a header.
+    /// Groups, plain text and images stay checked: web apps make buttons out of them.
+    static let viewRoles: Set<String> = [
+        "AXTab", "AXTabGroup", "AXRadioButton", "AXHeading", "AXRow", "AXOutline", "AXToolbar",
+        "AXTextField", "AXTextArea", "AXSearchField", "AXDisclosureTriangle",
+    ]
+
+    /// Lowercased words of a label: letters and digits, «ё» read as «е», apostrophes kept inside a word («don't»).
+    static func words(_ label: String) -> [String] {
+        var out: [String] = []
+        var cur = ""
+        for ch in label.lowercased().replacingOccurrences(of: "ё", with: "е").replacingOccurrences(of: "’", with: "'") {
+            if ch.isLetter || ch.isNumber || (ch == "'" && !cur.isEmpty) { cur.append(ch) } else if !cur.isEmpty { out.append(cur); cur = "" }
         }
+        if !cur.isEmpty { out.append(cur) }
+        return out.map { $0.hasSuffix("'") ? String($0.dropLast()) : $0 }
+    }
+
+    /// Everything after `verb` is a harmless thing to clear («Remove filter», «Очистить поиск»);
+    /// «Delete search history» has a real object after the harmless word and asks.
+    static func clearsOnly(_ verb: String, _ ws: [String]) -> Bool {
+        guard let i = ws.firstIndex(of: verb), i + 1 < ws.count else { return false }
+        let rest = ws[(i + 1)...]
+        // «Удалить всё», "Delete all" have no harmless object at all: they ask.
+        return rest.contains(where: harmlessObjects.contains)
+            && rest.allSatisfy { harmlessObjects.contains($0) || ["all", "все", "всё", "the"].contains($0) }
+    }
+
+    static func contains(_ seq: [String], in ws: [String]) -> Bool {
+        guard !seq.isEmpty, ws.count >= seq.count else { return false }
+        return (0...(ws.count - seq.count)).contains { Array(ws[$0..<($0 + seq.count)]) == seq }
+    }
+
+    /// A click on a button with a risky label needs confirmation. Returns the request when it does.
+    /// `axRole` is the element's role when it is known; a tab, a row or a heading never asks.
+    public static func clickRequest(label: String, axRole: String? = nil) -> ConfirmationRequest? {
+        if let axRole, viewRoles.contains(axRole) { return nil }
+        let ws = words(label)
+        guard !ws.isEmpty else { return nil }
+        func ask(_ what: String) -> ConfirmationRequest { ConfirmationRequest(action: "\(what): «\(label)»") }
+        for (seq, what) in riskyWords where contains(seq, in: ws) {
+            // «Удалить фильтр» clears a filter; «Удалить историю поиска» still deletes: only the word right after counts.
+            if seq.count == 1, ["удалить", "удали", "удалите", "delete"].contains(seq[0]), clearsOnly(seq[0], ws) { continue }
+            return ask(what)
+        }
+        if let verb = ws.first(where: clearingWords.contains), !clearsOnly(verb, ws) { return ask("Удалить") }
+        if ws.contains(where: transferWords.contains), !ws.contains(where: translateWords.contains)
+            || ws.contains(where: { moneyWords.contains($0) || $0.first?.isNumber == true }) || label.contains(where: moneyMarks.contains) {
+            return ask("Перевести деньги")
+        }
+        if ws.contains("format"), ws.contains(where: diskWords.contains) { return ask("Форматировать") }
         return nil
     }
 

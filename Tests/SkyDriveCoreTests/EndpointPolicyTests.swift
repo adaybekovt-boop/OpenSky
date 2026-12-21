@@ -12,13 +12,31 @@ struct EndpointPolicyTests {
         #expect(kind("пауза") == .fast)
         #expect(kind("громкость 30") == .fast)
         #expect(kind("открой папку и") == .incomplete)
+        #expect(kind("Открой папку и.") == .incomplete)
+        #expect(SpeechTextProcessor.isLikelyIncomplete("Открой заметки и."))
         #expect(kind("найди видео чтобы") == .incomplete)
         #expect(kind("открой настройки") == .extended)
         #expect(kind("напиши промпт для спокойной атмосферной песни") == .extended)
-        #expect(EndpointPolicy.silenceMs(.fast, base: 450) == 320)
+        #expect(EndpointPolicy.silenceMs(.fast, base: 450) == 256)
+        #expect(EndpointPolicy.silenceMs(.recognized, base: 450) == 352)
+        #expect(EndpointPolicy.silenceMs(.recognized, base: 240) == 240)
         #expect(EndpointPolicy.silenceMs(.normal, base: 450) == 450)
         #expect(EndpointPolicy.silenceMs(.extended, base: 450) == 850)
         #expect(EndpointPolicy.silenceMs(.incomplete, base: 450) == 1300)
+    }
+
+    @Test("A pause after an address or the first side of a layout is internal")
+    func internalPause() {
+        for address in ["Скай.", "Эй, Скай!", "скай дайв", "SKYNT", "Skydive"] {
+            #expect(EndpointPolicy.kind(text: address, plan: nil) == .incomplete)
+        }
+        for first in ["Открой Safari слева.", "Заметки справа"] {
+            #expect(EndpointPolicy.kind(text: first, plan: nil) == .extended)
+        }
+        #expect(EndpointPolicy.kind(text: "Safari слева, а Заметки справа", plan: nil) == .recognized)
+        #expect(EndpointPolicy.kind(text: "Скай, научись новой команде.", plan: nil) == .normal)
+        #expect(EndpointPolicy.kind(text: "Когда я говорю фокус, открой Заметки", plan: nil) == .incomplete)
+        #expect(EndpointPolicy.kind(text: "Открой Скай", plan: nil) != .incomplete)
     }
 
     @Test("long phrases are re-read less often")
@@ -31,10 +49,10 @@ struct EndpointPolicyTests {
 
     @Test("barge-in: a phrase made only of stop words stops the task, «напиши слово стоп» does not")
     func bargeStop() {
-        for s in ["стоп", "Стоп!", "хватит уже", "нет, отмена", "подожди", "стоп агент"] {
+        for s in ["стоп", "Стоп!", "хватит уже", "нет, отмена", "подожди", "стоп агент", "Скай, стоп.", "Скай Дайв, остановись!", "Хватит. Уже."] {
             #expect(VoiceSessionController.isBargeStop(s), "\(s)")
         }
-        for s in ["напиши слово стоп", "открой стопку документов", "отмени подписку на сервис", ""] {
+        for s in ["напиши слово стоп", "открой стопку документов", "отмени подписку на сервис", "Скай, напечатай стоп.", "не останавливай", ""] {
             #expect(!VoiceSessionController.isBargeStop(s), "\(s)")
         }
     }

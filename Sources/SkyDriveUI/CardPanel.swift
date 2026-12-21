@@ -62,7 +62,7 @@ final class CardPanel {
         if let who = r.recipient, !who.isEmpty { lines.append(who) }
         if let d = r.detail, !d.isEmpty { lines.append(d) }
         let first = r.action.split(whereSeparator: { $0.isWhitespace || $0 == ":" }).first.map(String.init) ?? ""
-        let verbs = ["Закрыть", "Удалить", "Отправить", "Открыть", "Показать", "Переместить", "Сохранить"]
+        let verbs = ["Закрыть", "Удалить", "Отправить", "Открыть", "Показать", "Переместить", "Сохранить", "Запомнить", "Заменить"]
         present(kind: .question, lines: lines, primary: verbs.contains(first) ? first : "Подтвердить",
                 secondary: "Отмена", autoHide: nil, items: r.items, expanded: expanded, selectable: r.selectable, action: r.action)
     }
@@ -98,6 +98,9 @@ final class CardPanel {
         if kind == .undo, hideWork != nil, Date().timeIntervalSince(undoShownAt) < 1.5 { return }
         present(kind: .note, lines: lines, primary: nil, secondary: nil, autoHide: seconds)
     }
+
+    /// Only a plain note goes (the answer being written); a question, a permission or «Отменить» stays.
+    func dismissNote() { if kind == .note, panel?.isVisible == true { dismiss() } }
 
     func dismiss() {
         hideWork?.cancel(); hideWork = nil
@@ -235,7 +238,7 @@ final class CardPanel {
 
     private func origin(for size: NSSize) -> NSPoint {
         guard let s = NotchLayout.screen else { return .zero }
-        return NSPoint(x: round(s.frame.midX - size.width / 2), y: round(NotchLayout.cardTop - size.height))
+        return NSPoint(x: NotchLayout.anchor.originX(width: size.width, in: s.visibleFrame), y: round(NotchLayout.cardTop - size.height))
     }
 
     func reposition() {

@@ -2,6 +2,14 @@ import Foundation
 import SkyDriveCore
 import Testing
 
+extension ExecutionEngine {
+    /// Tests with simulated clicks and keystrokes also need a simulated front
+    /// window. Locking the host Mac must not change their consent or routing.
+    func useFixtureFront(_ bundle: String = "com.brave.browser", name: String = "Brave") {
+        setFrontAppResolver { FrontApp(pid: .max, bundleID: bundle, name: name) }
+    }
+}
+
 final class MockSnapshotEngine: WindowSnapshotEngine, @unchecked Sendable {
     let engineName = "MockAX"
     var trusted = true
@@ -189,6 +197,7 @@ struct SkyDriveCoreTests {
         )
         let router = CommandRouter(catalog: makeTestCatalog())
 
+        await engine.useFixtureFront()
         let snapOutcome = await engine.execute(text: "снимок окна", using: router)
         #expect(snapOutcome.trace.status == .succeeded)
         #expect(snapOutcome.trace.offsetMs(for: .snapshotCollected) != nil)

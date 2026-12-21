@@ -23,12 +23,40 @@ public enum PillIdleMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// The expanded panel can be dragged by its icon to any of the three top positions.
+/// Use visible display coordinates so a side Dock never covers the controls or menu.
+enum PillAnchor: String, CaseIterable {
+    case left, center, right
+
+    static func nearest(to x: CGFloat, in frame: CGRect) -> PillAnchor {
+        let third = frame.width / 3
+        if x < frame.minX + third { return .left }
+        if x > frame.maxX - third { return .right }
+        return .center
+    }
+
+    func originX(width: CGFloat, in frame: CGRect) -> CGFloat {
+        let room = max(0, frame.width - width)
+        let inset = min(room / 2, 16)
+        switch self {
+        case .left: return (frame.minX + inset).rounded()
+        case .center: return (frame.minX + room / 2).rounded()
+        case .right: return (frame.minX + room - inset).rounded()
+        }
+    }
+}
+
 /// Geometry for the notch island and cards directly beneath it.
 @MainActor
 public enum NotchLayout {
+    private static let anchorKey = "skydrive.pillAnchor"
+    static var anchor = PillAnchor(rawValue: UserDefaults.standard.string(forKey: anchorKey) ?? "") ?? .center {
+        didSet { if oldValue != anchor { UserDefaults.standard.set(anchor.rawValue, forKey: anchorKey) } }
+    }
+
     static let compactSize = NSSize(width: 76, height: 26)
     static let compactHoverSize = NSSize(width: 92, height: 28)
-    static let pillSize = NSSize(width: 432, height: 52)
+    static let pillSize = NSSize(width: 380, height: 44)
     static let gap: CGFloat = 8
     static let compactGap: CGFloat = 6
 
@@ -86,7 +114,7 @@ public enum NotchLayout {
 
     static func origin(for size: NSSize, gap: CGFloat, on s: NSScreen? = nil) -> NSPoint {
         guard let s = s ?? screen else { return .zero }
-        return NSPoint(x: round(s.frame.midX - size.width / 2), y: round(belowBarTop(on: s) - gap - size.height))
+        return NSPoint(x: NotchLayout.anchor.originX(width: size.width, in: s.visibleFrame), y: round(belowBarTop(on: s) - gap - size.height))
     }
 
     static func pillOrigin() -> NSPoint { origin(for: pillSize, gap: gap) }
@@ -137,7 +165,20 @@ public final class NotchPill {
 
     private final class PillWindow: NSPanel {
         var onEscape: (() -> Void)?
+        var onToggleMic: (() -> Void)?
         var allowKey = false
+
+        // Only the active command panel owns ⌘D. A browser behind it keeps its own shortcut.
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if allowKey, isKeyWindow, event.type == .keyDown, event.keyCode == 2,
+               event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+               let onToggleMic {
+                if !event.isARepeat { onToggleMic() }
+                return true
+            }
+            return super.performKeyEquivalent(with: event)
+        }
+
         override var canBecomeKey: Bool { allowKey }
         override var canBecomeMain: Bool { false }
         override func cancelOperation(_ sender: Any?) { onEscape?() }
@@ -201,6 +242,30 @@ public final class NotchPill {
         }
     }
 
+    private var dragOffset: CGFloat?
+
+    private func movePanel(finished: Bool) {
+        guard state.isExpanded, let p = panel, let display = NotchLayout.screen else { dragOffset = nil; return }
+        let pointerX = NSEvent.mouseLocation.x
+        let bounds = display.visibleFrame
+        if finished {
+            dragOffset = nil
+            NotchLayout.anchor = .nearest(to: p.frame.midX, in: bounds)
+            let target = NotchLayout.origin(for: p.frame.size, gap: NotchLayout.gap, on: display)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.14
+                p.animator().setFrameOrigin(target)
+            }
+            suggestPanel.reposition()
+            onLayoutChange?()
+        } else {
+            let offset = dragOffset ?? (pointerX - p.frame.minX)
+            dragOffset = offset
+            let x = max(bounds.minX, min(pointerX - offset, bounds.maxX - p.frame.width))
+            p.setFrameOrigin(NSPoint(x: x.rounded(), y: p.frame.minY))
+        }
+    }
+
     public func reposition() {
         suggestPanel.reposition()
         guard let p = panel, p.isVisible else { return }
@@ -242,10 +307,10 @@ public final class NotchPill {
             p.setFrame(NSRect(origin: startOrigin, size: startSize), display: false)
             p.alphaValue = 0
             p.makeKeyAndOrderFront(nil)
-            animateFrame(p, to: targetFrame, cornerRadius: NotchLayout.pillSize.height / 2, alpha: 1, duration: 0.28)
+            animateFrame(p, to: targetFrame, cornerRadius: NotchLayout.pillSize.height / 2, alpha: 1, duration: 0.16)
         } else if !wasExpanded {
             p.makeKeyAndOrderFront(nil)
-            animateFrame(p, to: targetFrame, cornerRadius: NotchLayout.pillSize.height / 2, alpha: 1, duration: 0.28)
+            animateFrame(p, to: targetFrame, cornerRadius: NotchLayout.pillSize.height / 2, alpha: 1, duration: 0.16)
         } else {
             p.setFrame(targetFrame, display: true)
             p.alphaValue = 1
@@ -254,6 +319,7 @@ public final class NotchPill {
     }
 
     public func hide() {
+        dragOffset = nil
         hideWork?.cancel(); hideWork = nil
         hideSuggestions()
         guard state.isExpanded, let p = panel else { return }
@@ -271,7 +337,7 @@ public final class NotchPill {
             updateGlassAppearance(phase: .idle, listening: false)
             let target = NSRect(origin: NotchLayout.origin(for: NotchLayout.compactSize, gap: NotchLayout.compactGap), size: NotchLayout.compactSize)
             let id = presentationID
-            animateFrame(p, to: target, cornerRadius: NotchLayout.compactSize.height / 2, alpha: 0.84, duration: 0.24) { [weak self] in
+            animateFrame(p, to: target, cornerRadius: NotchLayout.compactSize.height / 2, alpha: 0.84, duration: 0.16) { [weak self] in
                 guard let self, !self.state.isExpanded, self.presentationID == id else { return }
                 self.viewModel.inputText = ""
             }
@@ -281,7 +347,8 @@ public final class NotchPill {
         }
     }
 
-    /// A run began or ended: after one that ended, the oval folds back to compact (or hides).
+    /// A run began or ended. The oval stays open after a run, ready for the next command
+    /// («теперь выбери модель…»); it folds only on Esc or the hotkey.
     public func phaseChanged(_ phase: AgentPhase) {
         updateGlassAppearance(phase: phase, listening: viewModel.isListening)
         guard state.isExpanded else { return }
@@ -295,17 +362,20 @@ public final class NotchPill {
             hideWork?.cancel(); hideWork = nil
         case .idle:
             guard hadWork else { return }
+            hadWork = false
             state.completed = true
+            // The command that ran leaves the field: the next one is typed into an empty line. A failed one stays to be fixed.
+            if viewModel.uiState != .error, !viewModel.isListening, !viewModel.voiceSessionActive { viewModel.inputText = "" }
             hideWork?.cancel()
+            // The check mark on the logo fades back to rest; the island itself stays open.
             let work = DispatchWorkItem { [weak self] in
                 MainActor.assumeIsolated {
-                    guard let self, !self.viewModel.isListening, !self.viewModel.isStartingVoice, !self.viewModel.voiceSessionActive,
-                          self.viewModel.agentPhase == .idle, self.viewModel.uiState != .running else { return }
-                    self.hide()
+                    guard let self, self.viewModel.agentPhase == .idle else { return }
+                    self.state.completed = false
                 }
             }
             hideWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.4, execute: work)
         }
     }
 
@@ -398,6 +468,13 @@ public final class NotchPill {
         p.hidesOnDeactivate = false
         RecordingVisibility.register(p)
         p.onEscape = { [weak self] in self?.hide() }
+        p.onToggleMic = { [weak self] in
+            guard let self else { return }
+            if self.viewModel.voiceSessionActive || self.viewModel.isListening ||
+                self.viewModel.isStartingVoice || self.viewModel.agentPhase == .idle {
+                self.onToggleMic?()
+            }
+        }
 
         let root = PillView(
             viewModel: viewModel,
@@ -408,7 +485,8 @@ public final class NotchPill {
             onExpand: { [weak self] in
                 if let cb = self?.onExpandFromIdle { cb() } else { self?.show() }
             },
-            onCompactHover: { [weak self] hovering in self?.setCompactHover(hovering) }
+            onCompactHover: { [weak self] hovering in self?.setCompactHover(hovering) },
+            onDragPanel: { [weak self] finished in self?.movePanel(finished: finished) }
         )
         let host = NSHostingView(rootView: root)
         host.frame = NSRect(origin: .zero, size: initialSize)
@@ -488,6 +566,7 @@ struct PillView: View {
     let onClose: () -> Void
     let onExpand: () -> Void
     let onCompactHover: (Bool) -> Void
+    var onDragPanel: (Bool) -> Void = { _ in }
 
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var focused: Bool
@@ -539,9 +618,8 @@ struct PillView: View {
     private var compactBody: some View {
         Button(action: onExpand) {
             HStack(spacing: 8) {
-                Image(systemName: "mic.fill")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(state.hoverCompact ? Color.primary : Color.secondary)
+                AgentOrb(mood: orbMood, reducedMotion: reducedMotion, size: 16)
+                    .frame(width: 22, height: 22)
                 if let end = viewModel.timerEnd {
                     // Only while a timer runs: one tick a second, nothing otherwise.
                     TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -552,10 +630,6 @@ struct PillView: View {
                             .minimumScaleFactor(0.7)
                     }
                     .accessibilityLabel("Таймер")
-                } else {
-                    Circle()
-                        .fill(compactDotColor)
-                        .frame(width: 5, height: 5)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -567,12 +641,6 @@ struct PillView: View {
             state.hoverCompact = h
             onCompactHover(h)
         }
-    }
-
-    private var compactDotColor: Color {
-        if viewModel.uiState == .error { return Color(nsColor: .systemOrange) }
-        if busy { return Color.accentColor }
-        return Color.primary.opacity(state.hoverCompact ? 0.55 : 0.28)
     }
 
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
@@ -594,7 +662,10 @@ struct PillView: View {
     private var orbMood: AgentOrb.Mood {
         if viewModel.agentPhase == .awaitingConfirmation { return .waiting }
         if viewModel.uiState == .error { return .error }
-        if busy { return viewModel.connectionSlow && viewModel.agentPhase == .thinking ? .slow : .working }
+        if busy {
+            if viewModel.agentPhase == .thinking { return viewModel.connectionSlow ? .slow : .thinking }
+            return .working
+        }
         if viewModel.isStartingVoice || viewModel.isListening { return .listening }
         if state.completed && viewModel.traces.first?.status == .succeeded { return .done }
         return .idle
@@ -602,16 +673,22 @@ struct PillView: View {
 
     private var expandedBody: some View {
         HStack(spacing: 6) {
-            AgentOrb(mood: orbMood, reducedMotion: reducedMotion)
-                .frame(width: 40, height: 40)
+            AgentOrb(mood: orbMood, reducedMotion: reducedMotion, size: 22)
+                .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                    .onChanged { _ in onDragPanel(false) }
+                    .onEnded { _ in onDragPanel(true) })
                 .accessibilityLabel(phaseLabel)
+                .help("Перетащите панель влево, по центру или вправо")
 
             if editable && !viewModel.isStartingVoice && !viewModel.isListening {
                 TextField("Введите команду", text: text)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 15.5, weight: .regular))
+                    .font(.system(size: 14, weight: .regular))
                     .accessibilityLabel("Команда")
                     .focused($focused)
+                    .onAppear { focused = true }
                     .onSubmit { submit() }
                     .onKeyPress(.downArrow) { suggestions.move(1) ? .handled : .ignored }
                     .onKeyPress(.upArrow) { suggestions.move(-1) ? .handled : .ignored }
@@ -629,7 +706,7 @@ struct PillView: View {
                     .onExitCommand(perform: onClose)
             } else {
                 Text(viewModel.isListening && !viewModel.interimTranscript.isEmpty ? viewModel.interimTranscript : phaseLabel)
-                    .font(.system(size: 15.5, weight: viewModel.isListening ? .regular : .medium))
+                    .font(.system(size: 14, weight: viewModel.isListening ? .regular : .medium))
                     .foregroundStyle(viewModel.isListening && !viewModel.interimTranscript.isEmpty ? Color.primary : Color.secondary)
                     .contentTransition(.opacity)
                     .animation(reducedMotion ? nil : .easeOut(duration: 0.18), value: phaseLabel)
@@ -646,84 +723,178 @@ struct PillView: View {
             if busy && !viewModel.voiceSessionActive {
                 // The orb already shows the work; the separate «Стоп» control stays visible throughout a run.
                 // In a call the mic button stays: it is how the call ends.
-                Color.clear.frame(width: 8, height: 40).accessibilityHidden(true)
+                Color.clear.frame(width: 8, height: 34).accessibilityHidden(true)
             } else if canSubmit && !viewModel.isStartingVoice {
                 Button(action: { viewModel.executeCurrentInput() }) {
                     Image(systemName: "arrow.up")
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: 12.5, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 26, height: 26)
                         .background(Circle().fill(Color.accentColor))
-                        .frame(width: 40, height: 40)
+                        .frame(width: 34, height: 34)
                 }
                 .buttonStyle(.plain).accessibilityLabel("Выполнить команду")
                 .transition(reducedMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
             } else {
                 Button(action: onMic) {
                     Image(systemName: inCall ? "mic.fill" : "mic")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(inCall ? Color.white : Color.primary.opacity(0.85))
-                        .frame(width: 30, height: 30)
+                        .frame(width: 26, height: 26)
                         .background(Circle().fill(inCall ? Color.accentColor : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06)))
-                        .frame(width: 40, height: 40).contentShape(Circle())
+                        .frame(width: 34, height: 34).contentShape(Circle())
                 }
                 .disabled(viewModel.isStartingVoice).buttonStyle(.plain)
                 .accessibilityLabel(inCall ? "Завершить разговор" : "Начать разговор")
+                .help(inCall ? "Перейти к тексту (⌘D)" : "Включить микрофон (⌘D)")
             }
+            Button(action: onClose) {
+                Image(systemName: "xmark").font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 30).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Свернуть панель (Esc)")
+            .accessibilityLabel("Свернуть панель")
         }
-        .padding(.horizontal, 6)
+        .padding(.leading, 6).padding(.trailing, 10)
         .onChange(of: editable) { _, now in if now && state.isExpanded { focused = true } }
         .onChange(of: state.focusTrigger) { _, _ in focused = true }
         .onAppear { if state.isExpanded { focused = true } }
     }
 }
 
-/// The agent itself: a small glassy orb whose colour and motion say what it is doing.
-/// Idle it is still (no timers); listening it breathes; working a ring runs around it in the render server.
+/// The fluffy cursor from the logo (Resources/LogoMark.png, without the icon's background).
+/// Without the bundle (swift run) the app icon stands in.
+@MainActor
+enum LogoMark {
+    static let image: NSImage = {
+        if let url = Bundle.main.url(forResource: "LogoMark", withExtension: "png"), let img = NSImage(contentsOf: url) { return img }
+        return NSApp?.applicationIconImage ?? NSImage(systemSymbolName: "cursorarrow", accessibilityDescription: nil) ?? NSImage()
+    }()
+}
+
+/// The agent itself: the fluffy cursor. How it moves says what it is doing.
+/// Idle it sways now and then; listening it leans in and breathes; thinking it looks around; acting it pokes forward
+/// like a click; waiting for «да» it tilts with a «?»; done it hops; an error shakes it. Reduce Motion keeps it still.
 struct AgentOrb: View {
-    enum Mood: Equatable { case idle, listening, working, slow, waiting, error, done }
+    enum Mood: Equatable { case idle, listening, thinking, working, slow, waiting, error, done }
     let mood: Mood
     let reducedMotion: Bool
+    var size: CGFloat = 24
 
-    private var colors: [Color] {
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// One pose of the cursor. Its tip is the top-left corner, so a poke moves up-left.
+    struct Pose: Equatable {
+        var dx: CGFloat = 0, dy: CGFloat = 0, angle: Double = 0, sx: CGFloat = 1, sy: CGFloat = 1
+        static let rest = Pose()
+    }
+
+    private struct Step: Equatable { let pose: Pose; let curve: String; let duration: Double; let delay: Double }
+
+    /// The loop for each mood (the last step leads back to the first).
+    private var steps: [Step] {
         switch mood {
-        case .waiting, .slow: return [Color(red: 1.0, green: 0.72, blue: 0.25), Color(red: 1.0, green: 0.45, blue: 0.20)]
-        case .error: return [Color(red: 1.0, green: 0.45, blue: 0.42), Color(red: 0.86, green: 0.18, blue: 0.25)]
-        case .done: return [Color(red: 0.45, green: 0.92, blue: 0.62), Color(red: 0.13, green: 0.70, blue: 0.42)]
-        default: return [Color(red: 0.42, green: 0.80, blue: 1.0), Color(red: 0.36, green: 0.42, blue: 1.0), Color(red: 0.66, green: 0.38, blue: 1.0)]
+        case .idle:
+            return [Step(pose: .rest, curve: "ease", duration: 0.5, delay: 3.2),
+                    Step(pose: Pose(angle: -7, sx: 1.02, sy: 0.98), curve: "ease", duration: 0.32, delay: 0),
+                    Step(pose: Pose(angle: 5), curve: "ease", duration: 0.34, delay: 0)]
+        case .listening:
+            return [Step(pose: Pose(dy: 0.5, sx: 1.05, sy: 0.95), curve: "ease", duration: 0.55, delay: 0),
+                    Step(pose: Pose(dy: -1, angle: -3, sx: 0.97, sy: 1.07), curve: "ease", duration: 0.55, delay: 0)]
+        case .thinking:
+            return [Step(pose: Pose(angle: -12), curve: "ease", duration: 0.42, delay: 0.1),
+                    Step(pose: Pose(angle: 9, sx: 1.03), curve: "ease", duration: 0.42, delay: 0.1)]
+        case .working, .slow:
+            let slow = mood == .slow
+            return [Step(pose: .rest, curve: "spring", duration: 0.3, delay: slow ? 0.5 : 0.18),
+                    Step(pose: Pose(dx: -2.6, dy: -2.6, sx: 0.9, sy: 0.9), curve: "in", duration: slow ? 0.22 : 0.14, delay: 0)]
+        case .waiting:
+            return [Step(pose: Pose(angle: 14), curve: "spring", duration: 0.45, delay: 1.2),
+                    Step(pose: Pose(angle: 8, sx: 1.04, sy: 0.96), curve: "ease", duration: 0.35, delay: 0)]
+        case .done:
+            return [Step(pose: .rest, curve: "spring", duration: 0.45, delay: 2.4),
+                    Step(pose: Pose(dy: -5, sx: 0.94, sy: 1.08), curve: "out", duration: 0.18, delay: 0)]
+        case .error:
+            return [Step(pose: .rest, curve: "ease", duration: 0.1, delay: 2.4),
+                    Step(pose: Pose(dx: -3, angle: -6), curve: "ease", duration: 0.07, delay: 0),
+                    Step(pose: Pose(dx: 3, angle: 6), curve: "ease", duration: 0.07, delay: 0),
+                    Step(pose: Pose(dx: -2, angle: -3), curve: "ease", duration: 0.07, delay: 0),
+                    Step(pose: Pose(dx: 1.5), curve: "ease", duration: 0.07, delay: 0)]
         }
     }
 
-    private var core: some View {
-        ZStack {
-            Circle().fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
-            // A soft highlight: reads as a sphere, not a flat dot.
-            Circle()
-                .fill(RadialGradient(colors: [.white.opacity(0.55), .white.opacity(0)], center: UnitPoint(x: 0.32, y: 0.28), startRadius: 0, endRadius: 9))
-            if mood == .done {
-                Image(systemName: "checkmark").font(.system(size: 9.5, weight: .heavy)).foregroundStyle(.white)
-            } else if mood == .error {
-                Image(systemName: "exclamationmark").font(.system(size: 9.5, weight: .heavy)).foregroundStyle(.white)
-            }
+    private func animation(for step: Step) -> Animation {
+        let a: Animation
+        switch step.curve {
+        case "spring": a = .spring(response: step.duration, dampingFraction: 0.55)
+        case "in": a = .easeIn(duration: step.duration)
+        case "out": a = .easeOut(duration: step.duration)
+        default: a = .easeInOut(duration: step.duration)
         }
-        .frame(width: 20, height: 20)
-        .shadow(color: (colors.last ?? .clear).opacity(mood == .idle ? 0.35 : 0.6), radius: mood == .idle ? 4 : 7)
+        return step.delay > 0 ? a.delay(step.delay) : a
+    }
+
+    private var badge: (symbol: String, color: Color)? {
+        switch mood {
+        case .done: return ("checkmark", Color(red: 0.16, green: 0.72, blue: 0.42))
+        case .error: return ("exclamationmark", Color(red: 0.90, green: 0.24, blue: 0.27))
+        case .waiting: return ("questionmark", Color(nsColor: .systemOrange))
+        default: return nil
+        }
+    }
+
+    private var mark: some View {
+        Image(nsImage: LogoMark.image)
+            .resizable()
+            .interpolation(.high)
+            .aspectRatio(contentMode: .fit)
+            .frame(width: size, height: size)
+            // Black fur: on dark glass a soft light rim keeps its outline.
+            .shadow(color: colorScheme == .dark ? .white.opacity(0.30) : .black.opacity(0.20),
+                    radius: colorScheme == .dark ? 1.6 : 1.2, y: colorScheme == .dark ? 0 : 0.6)
+    }
+
+    private func posed(_ p: Pose) -> some View {
+        mark
+            .scaleEffect(x: p.sx, y: p.sy, anchor: .bottom)
+            .rotationEffect(.degrees(p.angle), anchor: UnitPoint(x: 0.55, y: 0.65))
+            .offset(x: p.dx, y: p.dy)
     }
 
     var body: some View {
         ZStack {
-            if mood == .listening && !reducedMotion {
-                PhaseAnimator([1.0, 1.16]) { scale in
-                    core.scaleEffect(scale)
-                } animation: { _ in .easeInOut(duration: 0.65) }
-            } else {
-                core
-            }
             if (mood == .working || mood == .slow) && !reducedMotion {
-                SpinningRing(color: NSColor(colors.first ?? .clear)).frame(width: 30, height: 30)
+                SpinningRing(color: mood == .slow ? .systemOrange : .labelColor.withAlphaComponent(0.35))
+                    .frame(width: size + 10, height: size + 10)
+            }
+            if reducedMotion {
+                posed(.rest)
+            } else {
+                let s = steps
+                PhaseAnimator(s) { step in
+                    posed(step.pose)
+                } animation: { step in
+                    // The phase given is the one being moved to.
+                    animation(for: step)
+                }
+                .id(mood)   // a new mood starts its own loop from rest
             }
         }
-        .animation(reducedMotion ? nil : .spring(response: 0.35, dampingFraction: 0.8), value: mood)
+        .overlay(alignment: .bottomTrailing) {
+            if let badge {
+                Image(systemName: badge.symbol)
+                    .font(.system(size: 7, weight: .black))
+                    .foregroundStyle(.white)
+                    .frame(width: 12, height: 12)
+                    .background(Circle().fill(badge.color))
+                    .overlay(Circle().strokeBorder(.white.opacity(0.85), lineWidth: 1))
+                    .offset(x: 1, y: 1)
+                    .transition(.scale(scale: 0.4).combined(with: .opacity))
+            }
+        }
+        .animation(reducedMotion ? nil : .spring(response: 0.35, dampingFraction: 0.7), value: mood)
     }
 }
 
