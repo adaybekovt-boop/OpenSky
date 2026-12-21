@@ -140,10 +140,16 @@ public final class ScriptHand: @unchecked Sendable {
     public func runSource(_ raw: String, onFirstAction: (@Sendable () -> Void)? = nil) async throws -> String {
         try Task.checkCancellation()
         // An app that is not answering is named at once; the script is not sent to hold the main thread and the «Стоп» button.
-        if let hung = await Task.detached(priority: .userInitiated, operation: { AppResponsiveness.hungApp(for: raw) }).value {
-            throw HandError.actionFailed("«\(hung)» сейчас не отвечает. Попробуйте чуть позже")
+        let health = await Task.detached(priority: .userInitiated, operation: { AppResponsiveness.health(for: raw) }).value
+        if case .hung(let name) = health {
+            throw HandError.actionFailed("«\(name)» сейчас не отвечает. Попробуйте чуть позже")
         }
         let source = ScriptTimeout.guarded(raw)
+        if case .slow = health {
+            // A sluggish app: the script runs in a process that is ended if the app stops answering (the main thread stays free).
+            onFirstAction?()
+            return try await Self.runIsolated(source, probe: { AppResponsiveness.hungApp(for: raw, timeout: 0.5) })
+        }
         return try await MainActor.run {
             let script: NSAppleScript
             if let cached = self.compiledCache[source] {
