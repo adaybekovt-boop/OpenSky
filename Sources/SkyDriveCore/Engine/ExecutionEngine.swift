@@ -911,7 +911,11 @@ public actor ExecutionEngine {
            let reason = InputPolicy.refusal(op, bundle: front()?.bundleID, target: input) { throw EngineError.refused(reason) }
         // Untrusted Context Firewall: after reading third-party text, anything that carries data out asks first,
         // with the exact place and text on the card. The «да» covers this one step.
-        if runTaint.isTainted, !nativeMessage(step.action), let egress = UntrustedContextFirewall.egress(step.action, composed: runTaint.composedText) {
+        // A typed submission and a click are reviewed below, once we can name
+        // the focused window or the resolved control. Never approve just "@34".
+        if runTaint.isTainted, !nativeMessage(step.action), !step.action.isElementAction,
+           !InputPolicy.needsFocusedReview(step.action),
+           let egress = UntrustedContextFirewall.egress(step.action, composed: runTaint.composedText) {
             let card = egress.card(reason: runTaint.reasonLine)
             let request = ConfirmationRequest(action: card.action, recipient: card.recipient, detail: card.detail)
             let scope = consentScope(for: [step])
@@ -1256,6 +1260,14 @@ public actor ExecutionEngine {
             throw EngineError.refused(reason)
         }
         var focused = InputPolicy.review(call, app: before, target: ctx.inputTarget)
+        if let reason = runTaint.reasonLine, var card = focused {
+            card.action += "\n" + reason
+            if call.name == "keys.press", InputPolicy.isSubmission(call) {
+                card.detail = runTaint.composedText.map { "Проверь поле перед нажатием. Последний ввод\n" + $0 }
+                    ?? "Проверь, что сейчас в поле."
+            }
+            focused = card
+        }
         if call.name == "msg.send", let sender = handler as? any MessageAddressResolving {
             guard MessageAddress.requested(session.inputText), let to = call["to"], !to.isEmpty,
                   let text = call["text"], !text.isEmpty, text.count <= 1_000,
@@ -1281,7 +1293,7 @@ public actor ExecutionEngine {
         }
         // Already on the card the user said «да» to: exactly this step, these arguments, the same app in front.
         // A reviewed list (tabs, windows) is always shown again: the «да» is bound to the exact items on it.
-        let covered = ctx.reviewedAddress == nil && request?.reviewedTargets == nil && runConsent.consume(
+        let covered = focused == nil && request?.reviewedTargets == nil && runConsent.consume(
             stepID: step.id, action: call.name, args: call.args, front: front())
         if let asked = request, !covered {
             guard confirmation != nil else { throw EngineError.requiresConfirmation(asked.oneLine) }
@@ -1363,9 +1375,18 @@ public actor ExecutionEngine {
             throw EngineError.refused(InputPolicy.human)
         }
         let actual = RiskTable.clickRequest(label: label, axRole: target.axRole)
-        if let review = reviewedClicks.removeValue(forKey: step.id) {
+        let review = reviewedClicks.removeValue(forKey: step.id)
+        if let review {
             guard review.ref == ref, review.observation == observed else { throw EngineError.refused(ObservedWindow.changed) }
-        } else if let request = actual ?? RiskTable.clickRequest(label: query ?? "", axRole: target.axRole) {
+        }
+        if !focus, let reason = runTaint.reasonLine, let text = runTaint.composedText {
+            let place = [snap.appName, snap.windowTitle].filter { !$0.isEmpty }.joined(separator: " — ")
+            guard !label.isEmpty else { throw EngineError.refused(ObservedWindow.changed) }
+            let card = ConfirmationRequest(action: "Нажать «\(label)»\n" + reason, recipient: place,
+                                           detail: "Проверь поле перед нажатием. Последний ввод\n" + text)
+            guard confirmation != nil else { throw EngineError.requiresConfirmation(card.oneLine) }
+            guard await askConfirmation(card, session: session) else { throw EngineError.declined(card.oneLine) }
+        } else if review == nil, let request = actual ?? RiskTable.clickRequest(label: query ?? "", axRole: target.axRole) {
             let card = ConfirmationRequest(action: request.action, recipient: snap.appName, detail: label)
             guard confirmation != nil else { throw EngineError.requiresConfirmation(card.oneLine) }
             guard await askConfirmation(card, session: session) else { throw EngineError.declined(card.oneLine) }

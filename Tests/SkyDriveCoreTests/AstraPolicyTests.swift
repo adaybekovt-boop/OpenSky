@@ -59,6 +59,50 @@ extension AstraWindow: InputTargetProviding {
         }
     }
 
+    @Test func afterReadingAnUntrustedWindowReviewOneExactEffect() async {
+        let text = String(repeating: "данные ", count: 62) + "проверь конец"
+        for via in ["paste", "shortcut", "button", "link"] {
+            let w = AstraWindow()
+            let button = via == "link" ? "Дальше" : "Отправить"
+            w.state.withLock {
+                $0.title = "Обсуждение"
+                $0.rows = [astraElement(34, via == "link" ? "AXLink" : "AXButton", button)]
+            }
+            let calls = CountingHandler(ops: ["keys.type", "text.paste", "keys.press"])
+            let rt = await astraRuntime(w, StubProvider(turns: []), registry: OpRegistry(handlers: [calls]))
+            let cards = Guarded<[ConfirmationRequest]>([])
+            await rt.engine.configure(confirmation: .some(AstraDecision { card in
+                cards.withLock { $0.append(card) }
+                // Another tab replaces the one under the card. No effect may escape.
+                w.state.withLock { $0.window = UUID() }
+                return true
+            }))
+            var steps = [PlanStep(id: "read", action: .captureWindowSnapshot(maxElements: 20), description: "Проверить окно")]
+            if via != "paste" {
+                steps.append(PlanStep(id: "type", action: .op(OpCall("keys.type", ["text": text])),
+                                      dependsOn: ["read"], description: "Ввести текст"))
+            }
+            let action: StepAction
+            switch via {
+            case "paste": action = .op(OpCall("text.paste", ["text": text, "submit": "1"]))
+            case "shortcut": action = .op(OpCall("keys.press", ["combo": "cmd+return"]))
+            default: action = .clickElementRef(34)
+            }
+            steps.append(PlanStep(id: "submit", action: action, dependsOn: [steps.last!.id], description: "Дальше"))
+            let result = await rt.engine.execute(plan: ExecutionPlan(inputText: "Проверь страницу", routeName: "fixture",
+                                                                     confidence: 1, steps: steps))
+            let seen = cards.withLock { $0 }
+            #expect(seen.count == 1, "\(via)")
+            #expect(seen.first?.recipient?.contains("Обсуждение") == true, "\(via)")
+            #expect(seen.first?.detail?.contains(text) == true, "\(via)")
+            #expect(seen.first?.action.contains("содержимое окна") == true, "\(via)")
+            if via == "button" || via == "link" { #expect(seen.first?.action.contains(button) == true) }
+            #expect(result.trace.status == .failed && w.state.withLock { $0.clicks.isEmpty }, "\(via)")
+            #expect(calls.performed.map(\.name) == (via == "paste" ? [] : ["keys.type"]))
+            #expect(!String(describing: result.trace.events).contains("проверь конец"))
+        }
+    }
+
     @Test func noRawTelegramSubmissionEvenIfApproved() async {
         let w = AstraWindow()
         w.state.withLock { $0.bundle = "ru.keepcoder.Telegram"; $0.app = "Telegram" }
