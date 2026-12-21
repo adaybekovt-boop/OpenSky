@@ -113,6 +113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         // «Отменить» on the card does the same as saying «отмени»: the last command is taken back.
         overlay.onUndo = { [weak self] in self?.viewModel.execute(command: "отмени") }
+        // Items unticked on a list card are what the answer leaves out, whether «да» is pressed, said or typed.
+        overlay.onSelectionChanged = { [weak self] unticked in self?.viewModel.runtime?.broker.setUnticked(unticked) }
         overlay.onOpenPermission = { title in
             if let kind = PermissionKind.kind(forTitle: title) { PermissionCenter.shared.openSettings(kind) }
         }

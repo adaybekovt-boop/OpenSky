@@ -215,15 +215,18 @@ struct ChromiumOps: OperationHandler {
             let tabs = try await be.listTabs(bundleID: app.bundleID)
             let targets = try selectTargets(op, ctx, all: tabs)
             if targets.isEmpty { throw HandError.actionFailed("Нет подходящих вкладок") }
+            // With a list on the card, exactly the ticked tabs are closed (all of them still there), never one more.
+            var closing = targets
             if targets.count > 1 || ctx.reviewedTargets != nil {
-                guard ctx.confirmed, ctx.reviewedTargets == .tabs(app.bundleID, targets) else {
+                guard let confirmed = ctx.confirmedTabs(bundleID: app.bundleID, fresh: targets) else {
                     throw HandError.actionFailed("Список вкладок изменился. Ничего не закрыто; повторите команду.")
                 }
+                closing = confirmed
             }
-            try await be.closeTabs(bundleID: app.bundleID, tabs: targets)
-            ClosedTabStack.shared.push(targets)
-            return HandActionResult(tier: .appScript, summary: "Закрыто вкладок: \(targets.count)", detail: targets.map(\.title).joined(separator: " | "))
-                .withUndo(Self.reopenRecord(app, targets, title: "Закрыто вкладок: \(targets.count)"))
+            try await be.closeTabs(bundleID: app.bundleID, tabs: closing)
+            ClosedTabStack.shared.push(closing)
+            return HandActionResult(tier: .appScript, summary: "Закрыто вкладок: \(closing.count)", detail: closing.map(\.title).joined(separator: " | "))
+                .withUndo(Self.reopenRecord(app, closing, title: "Закрыто вкладок: \(closing.count)"))
 
         case "br.tab.goto":
             try requireRunning(app, ctx)
@@ -317,15 +320,15 @@ struct ChromiumOps: OperationHandler {
         case "br.window.close":
             try requireRunning(app, ctx)
             let tabs = visibleTabs(try await be.listTabs(bundleID: app.bundleID), ctx, frontOnly: true)
-            guard !tabs.isEmpty, ctx.confirmed, ctx.reviewedTargets == .tabs(app.bundleID, tabs) else {
+            guard !tabs.isEmpty, let confirmed = ctx.confirmedTabs(bundleID: app.bundleID, fresh: tabs) else {
                 throw HandError.actionFailed("Состав окна изменился. Ничего не закрыто; повторите команду.")
             }
             ctx.markFirst()
-            // Close only the displayed IDs, never a new tab that appeared after this final check.
-            try await be.closeTabs(bundleID: app.bundleID, tabs: tabs)
-            ClosedTabStack.shared.push(tabs)
-            return HandActionResult(tier: .appScript, summary: "Запрошено закрытие вкладок окна: \(tabs.count)")
-                .withUndo(Self.reopenRecord(app, tabs, title: "Закрыто окно: \(tabs.count) вкл."))
+            // Close only the displayed (and ticked) IDs, never a new tab that appeared after this final check.
+            try await be.closeTabs(bundleID: app.bundleID, tabs: confirmed)
+            ClosedTabStack.shared.push(confirmed)
+            return HandActionResult(tier: .appScript, summary: "Запрошено закрытие вкладок окна: \(confirmed.count)")
+                .withUndo(Self.reopenRecord(app, confirmed, title: "Закрыто окно: \(confirmed.count) вкл."))
 
         case "br.tabs.reopen":
             // Undo of a close: exactly the tabs that were closed open again, in their order.

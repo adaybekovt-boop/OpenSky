@@ -447,3 +447,19 @@ struct TimerFormatTests {
         #expect(TimerFormat.remaining(until: end, now: Date(timeIntervalSince1970: 1001)) == 0)
     }
 }
+
+@Suite("Card button with a list")
+struct ConfirmationLabelsTests {
+    @Test("the count and the noun agree, the verb comes from the action")
+    func labels() {
+        #expect(ConfirmationLabels.primary(action: "Закрыть вкладки: 9 (все)", selected: 8, total: 9) == "Закрыть 8 вкладок")
+        #expect(ConfirmationLabels.primary(action: "Закрыть вкладки: 9", selected: 1, total: 9) == "Закрыть 1 вкладку")
+        #expect(ConfirmationLabels.primary(action: "Закрыть вкладки: 9", selected: 3, total: 9) == "Закрыть 3 вкладки")
+        #expect(ConfirmationLabels.primary(action: "Закрыть вкладки: 20", selected: 11, total: 20) == "Закрыть 11 вкладок")
+        #expect(ConfirmationLabels.primary(action: "Закрыть вкладки: 30", selected: 21, total: 30) == "Закрыть 21 вкладку")
+        #expect(ConfirmationLabels.primary(action: "Закрыть все окна приложения", selected: 2, total: 5) == "Закрыть 2 окна")
+        #expect(ConfirmationLabels.primary(action: "Закрыть окно с вкладками: 4", selected: 4, total: 4) == "Закрыть 4 вкладки")
+        #expect(ConfirmationLabels.primary(action: "Переместить файлы", selected: 2, total: 2) == "Переместить")
+        #expect(ConfirmationLabels.primary(action: "Что-то странное", selected: 1, total: 3) == "Подтвердить: 1 из 3")
+    }
+}

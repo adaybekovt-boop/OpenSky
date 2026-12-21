@@ -156,4 +156,64 @@ struct ReportFixTests {
         let units = library.tables.units.filter { $0.kind == "currency" }
         #expect(units.count >= 20 && units.allSatisfy { $0.factor == 0 })
     }
+
+    @Test("tabs unticked on the card stay open; exactly the ticked ones are closed")
+    func untickedTabsStay() async throws {
+        let bundle = "example.browser"
+        let all = (1...6).map { i in TabInfo(windowID: "w", windowIndex: 1, tabID: "t\(i)", index: i, title: "Вкладка \(i)", url: "https://example.invalid/\(i)", active: i == 1) }
+        let backend = TickBrowser(tabs: all)
+        var opts = RunOptions()
+        opts.chromiumBackend = backend
+        let app = AppEntry(bundleID: bundle, englishName: "Example", localizedName: "Example", aliases: [],
+                           appURL: URL(fileURLWithPath: "/fixture.app"), urlSchemes: [], hasScriptingDictionary: false)
+        var ctx = ExecContext(catalog: AppCatalog(entries: [app]),
+                              hands: HandSet(url: URLWorkspaceHand(), script: ScriptHand(), ax: AccessibilityHand()), options: opts)
+        let op = OpCall("br.tabs.close", ["scope": "all", "browser": bundle])
+        let handler = ChromiumOps()
+        guard case .confirm(let review) = try await handler.preflight(op, context: ctx) else { Issue.record("no list shown"); return }
+        #expect(review.selectable && review.items.count == 6)
+        guard let kept = review.removing([0, 3]) else { Issue.record("nothing left"); return }
+        #expect(kept.items == ["Вкладка 2", "Вкладка 3", "Вкладка 5", "Вкладка 6"])
+        ctx.confirmed = true
+        ctx.reviewedTargets = kept.reviewedTargets
+        _ = try await handler.perform(op, context: ctx)
+        let closed = await backend.closed
+        #expect(closed == ["t2", "t3", "t5", "t6"])
+        // everything unticked: nothing is left to say «да» to
+        #expect(review.removing(Set(0..<6)) == nil)
+        #expect(review.removing([]) == review)
+    }
+
+    @Test("the «да» covers what is ticked at that moment, whichever channel it comes from")
+    func brokerCarriesTheTicks() async {
+        let broker = ConfirmationBroker(timeout: 5)
+        let request = ConfirmationRequest(action: "Закрыть вкладки: 3", items: ["a", "b", "c"])
+        async let decision = broker.decide(request)
+        for _ in 0..<100 where broker.pending == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        broker.setUnticked([1])
+        broker.answer(yes: true)
+        let d = await decision
+        #expect(d == ConfirmationDecision(approved: true, excluded: [1]))
+        // the next question starts with nothing unticked, and a «нет» carries no ticks
+        async let second = broker.decide(request)
+        for _ in 0..<100 where broker.pending == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        broker.setUnticked([0, 2])
+        broker.answer(yes: false)
+        let secondDecision = await second
+        #expect(secondDecision == ConfirmationDecision(approved: false, excluded: []))
+    }
+}
+
+private actor TickBrowser: ChromiumBackend {
+    nonisolated let name = "fixture"
+    private var tabs: [TabInfo]
+    var closed: [String] = []
+    init(tabs: [TabInfo]) { self.tabs = tabs }
+    func listTabs(bundleID: String) async throws -> [TabInfo] { tabs }
+    func closeTabs(bundleID: String, tabs: [TabInfo]) async throws { closed += tabs.map(\.tabID) }
+    func openTab(bundleID: String, url: String?, windowID: String?) async throws { throw HandError.unsupported("fixture") }
+    func activate(bundleID: String, tab: TabInfo) async throws { throw HandError.unsupported("fixture") }
+    func newWindow(bundleID: String, url: String?, incognito: Bool) async throws { throw HandError.unsupported("fixture") }
+    func closeWindow(bundleID: String, windowID: String) async throws { throw HandError.unsupported("fixture") }
+    func navigate(bundleID: String, tab: TabInfo, action: TabNavigation) async throws { throw HandError.unsupported("fixture") }
 }

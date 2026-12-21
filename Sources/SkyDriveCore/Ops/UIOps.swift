@@ -148,13 +148,12 @@ struct UIOps: OperationHandler {
         case "win.close_all":
             try AXMenuTools.requireTrust(for: pid)
             let fresh = Self.windows(AXUIElementCreateApplication(pid))
-            let review = WindowActionReview(pid: pid, elements: fresh, titles: fresh.map(Self.title))
-            guard ctx.confirmed, ctx.reviewedTargets == .windows(review) else {
+            guard let confirmedWindows = ctx.confirmedWindows(pid: pid, fresh: fresh) else {
                 throw HandError.actionFailed("Список окон изменился. Ничего не закрыто; повторите команду.")
             }
             ctx.markFirst()
             var n = 0
-            for w in fresh {
+            for w in confirmedWindows {
                 try Task.checkCancellation()
                 if let b = Self.element(w, kAXCloseButtonAttribute as String), AXUIElementPerformAction(b, kAXPressAction as CFString) == .success { n += 1 }
             }

@@ -101,6 +101,10 @@ public final class OverlayController {
     public var onOpenPermission: (@MainActor (String) -> Void)? {
         didSet { card.onOpenPermission = onOpenPermission }
     }
+    /// The person ticked or unticked an item of a list on the question card.
+    public var onSelectionChanged: (@MainActor (Set<Int>) -> Void)? {
+        didSet { card.onSelectionChanged = onSelectionChanged }
+    }
     /// «Отменить» pressed on the card after a reversible command.
     public var onUndo: (@MainActor () -> Void)? {
         didSet { card.onUndo = onUndo }

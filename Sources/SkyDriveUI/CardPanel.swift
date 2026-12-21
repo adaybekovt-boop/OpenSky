@@ -3,6 +3,14 @@ import QuartzCore
 import SkyDriveCore
 import SwiftUI
 
+/// The items of a list the person has unticked. Lives as long as the card panel, so expanding the list keeps the ticks.
+@MainActor
+final class CardSelection: ObservableObject {
+    @Published var unticked: Set<Int> = []
+    func toggle(_ index: Int) { if unticked.contains(index) { unticked.remove(index) } else { unticked.insert(index) } }
+    func selectedCount(of total: Int) -> Int { max(0, total - unticked.filter { $0 < total }.count) }
+}
+
 /// Glass card under the notch island: asks («Да» / «Нет»), shows a missing permission, a reply or a dry-run plan.
 /// Return = primary, Esc = secondary. Return within the first 0.45 s is ignored so stray typing cannot confirm.
 @MainActor
@@ -11,6 +19,10 @@ final class CardPanel {
 
     var onAnswer: (@MainActor (Bool) -> Void)?
     var onOpenPermission: (@MainActor (String) -> Void)?
+    /// The ticks of a list changed (positions of the unticked items): the answer, by whatever channel, covers what is ticked.
+    var onSelectionChanged: (@MainActor (Set<Int>) -> Void)?
+    let selection = CardSelection()
+    var unticked: Set<Int> { selection.unticked }
     /// «Отменить» pressed on the card that follows a reversible command.
     var onUndo: (@MainActor () -> Void)?
 
@@ -42,15 +54,16 @@ final class CardPanel {
 
     // MARK: kinds
 
-    func showQuestion(_ r: ConfirmationRequest, expanded: Bool = false) {
+    func showQuestion(_ r: ConfirmationRequest, expanded: Bool = false, fresh: Bool = true) {
         question = r
+        if fresh, !selection.unticked.isEmpty || r.selectable { selection.unticked = []; onSelectionChanged?([]) }
         var lines = [r.action]
         if let who = r.recipient, !who.isEmpty { lines.append(who) }
         if let d = r.detail, !d.isEmpty { lines.append(d) }
         let first = r.action.split(whereSeparator: { $0.isWhitespace || $0 == ":" }).first.map(String.init) ?? ""
         let verbs = ["Закрыть", "Удалить", "Отправить", "Открыть", "Показать", "Переместить", "Сохранить"]
         present(kind: .question, lines: lines, primary: verbs.contains(first) ? first : "Подтвердить",
-                secondary: "Отмена", autoHide: nil, items: r.items, expanded: expanded)
+                secondary: "Отмена", autoHide: nil, items: r.items, expanded: expanded, selectable: r.selectable, action: r.action)
     }
 
     func showPermission(title: String, reason: String) {
@@ -98,7 +111,7 @@ final class CardPanel {
 
     // MARK: building
 
-    private func present(kind: Kind, lines: [String], primary: String?, secondary: String?, autoHide: TimeInterval?, items: [String] = [], expanded: Bool = false) {
+    private func present(kind: Kind, lines: [String], primary: String?, secondary: String?, autoHide: TimeInterval?, items: [String] = [], expanded: Bool = false, selectable: Bool = false, action: String = "") {
         hideWork?.cancel(); hideWork = nil
         presentationID += 1
         self.kind = kind
@@ -107,9 +120,9 @@ final class CardPanel {
 
         let targetWidth = preferredWidth(kind: kind, lines: lines)
         let id = presentationID
-        let host = makeContentView(kind: kind, lines: lines, primary: primary, secondary: secondary, width: targetWidth, items: items, expanded: expanded, onToggle: { [weak self] in
+        let host = makeContentView(kind: kind, lines: lines, primary: primary, secondary: secondary, width: targetWidth, items: items, expanded: expanded, selectable: selectable, action: action, onToggle: { [weak self] in
             guard let self, self.presentationID == id, let request = self.question, self.isShowingQuestion else { return }
-            self.showQuestion(request, expanded: !expanded)
+            self.showQuestion(request, expanded: !expanded, fresh: false)
         })
         let size = measuredSize(for: host, width: targetWidth)
         host.frame = NSRect(origin: .zero, size: size)
@@ -169,13 +182,19 @@ final class CardPanel {
         Self.width
     }
 
-    func makeContentView(kind: Kind, lines: [String], primary: String?, secondary: String?, width: CGFloat, items: [String] = [], expanded: Bool = false, onToggle: @escaping () -> Void = {}) -> NSView {
+    func makeContentView(kind: Kind, lines: [String], primary: String?, secondary: String?, width: CGFloat, items: [String] = [], expanded: Bool = false, selectable: Bool = false, action: String = "", onToggle: @escaping () -> Void = {}) -> NSView {
         let view = CardContentView(
             kind: kind,
             lines: lines,
             primary: primary,
             secondary: secondary,
             width: width, items: items, expanded: expanded, onToggle: onToggle,
+            selectable: selectable, actionText: action, selection: selection,
+            onTick: { [weak self] index in
+                guard let self else { return }
+                self.selection.toggle(index)
+                self.onSelectionChanged?(self.selection.unticked)
+            },
             onPrimary: { [weak self] in self?.handlePrimary(fromKeyboard: false) },
             onSecondary: { [weak self] in self?.handleSecondary() }
         )
@@ -227,6 +246,8 @@ final class CardPanel {
         if fromKeyboard && Date() < armedAt { return }
         switch kind {
         case .question:
+            // A list with every item unticked is not a «да» to anything.
+            if let q = question, q.selectable, selection.selectedCount(of: q.items.count) == 0 { return }
             finishQuestion(yes: true)
         case .permission:
             let t = permissionTitle
@@ -268,6 +289,10 @@ private struct CardContentView: View {
     let items: [String]
     let expanded: Bool
     let onToggle: () -> Void
+    let selectable: Bool
+    let actionText: String
+    @ObservedObject var selection: CardSelection
+    let onTick: (Int) -> Void
     let onPrimary: () -> Void
     let onSecondary: () -> Void
 
@@ -334,18 +359,35 @@ private struct CardContentView: View {
 
             if !items.isEmpty {
                 let count = expanded ? items.count : min(items.count, 5)
-                Text("Объектов: \(items.count)").font(.caption).foregroundStyle(.secondary).padding(.top, 10)
+                let selected = selection.selectedCount(of: items.count)
+                Text(selectable ? "Выбрано: \(selected) из \(items.count)" : "Объектов: \(items.count)").font(.caption).foregroundStyle(.secondary).padding(.top, 10)
                 ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(0..<count, id: \.self) { index in
                             let title = items[index].isEmpty ? "(без названия)" : items[index]
-                            HStack(spacing: 8) {
-                                Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
-                                Text(title).lineLimit(1).truncationMode(.middle)
+                            let ticked = !selection.unticked.contains(index)
+                            if selectable {
+                                Button { onTick(index) } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: ticked ? "checkmark.square.fill" : "square")
+                                            .foregroundStyle(ticked ? Color.accentColor : Color.secondary)
+                                        Text(title).lineLimit(1).truncationMode(.middle).opacity(ticked ? 1 : 0.5)
+                                    }
+                                    .font(.system(size: 12, design: .monospaced)).frame(height: 32).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help(title)
+                                .accessibilityLabel("\(index + 1) из \(items.count): \(title)")
+                                .accessibilityValue(ticked ? "выбрано" : "не выбрано")
+                            } else {
+                                HStack(spacing: 8) {
+                                    Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
+                                    Text(title).lineLimit(1).truncationMode(.middle)
+                                }
+                                .font(.system(size: 12, design: .monospaced)).frame(height: 32)
+                                .help(title).accessibilityElement(children: .ignore)
+                                .accessibilityLabel("\(index + 1) из \(items.count): \(title)")
                             }
-                            .font(.system(size: 12, design: .monospaced)).frame(height: 32)
-                            .help(title).accessibilityElement(children: .ignore)
-                            .accessibilityLabel("\(index + 1) из \(items.count): \(title)")
                         }
                     }
                 }
@@ -362,7 +404,8 @@ private struct CardContentView: View {
                     if let secondary, !secondary.isEmpty {
                         CardPillButton(title: secondary, prominent: false, action: onSecondary)
                     }
-                    CardPillButton(title: primary, prominent: true, action: onPrimary)
+                    CardPillButton(title: selectable ? ConfirmationLabels.primary(action: actionText, selected: selection.selectedCount(of: items.count), total: items.count) : primary,
+                                   prominent: true, disabled: selectable && selection.selectedCount(of: items.count) == 0, action: onPrimary)
                 }
                 .padding(.top, 14)
             }

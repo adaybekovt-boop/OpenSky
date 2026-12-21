@@ -73,6 +73,9 @@ public final class ConfirmationBroker: ConfirmationProvider, @unchecked Sendable
     public var onResolved: (@Sendable (Answer) -> Void)?
     /// Last answer, for tests and the log.
     public private(set) var lastAnswer: Answer?
+    /// Items of the open question the person has unticked (their positions in `ConfirmationRequest.items`).
+    /// Whichever way the «да» comes (button, Return, voice), this is what it covers.
+    private var unticked: Set<Int> = []
 
     public init(timeout: TimeInterval = 60) { self.timeout = timeout }
 
@@ -83,6 +86,7 @@ public final class ConfirmationBroker: ConfirmationProvider, @unchecked Sendable
     public func confirm(_ request: ConfirmationRequest) async -> Bool {
         await acquire()
         defer { release() }
+        lock.withLock { unticked = [] }
         let answer = await withTaskCancellationHandler {
             await withCheckedContinuation { (cont: CheckedContinuation<Answer, Never>) in
                 let id: Int = lock.withLock { nextID += 1; return nextID }
@@ -97,6 +101,15 @@ public final class ConfirmationBroker: ConfirmationProvider, @unchecked Sendable
         lock.withLock { lastAnswer = answer }
         onResolved?(answer)
         return answer == .yes
+    }
+
+    /// The card reports every change of the ticks; they belong to the question that is open now.
+    public func setUnticked(_ items: Set<Int>) { lock.withLock { if current != nil { unticked = items } } }
+
+    public func decide(_ request: ConfirmationRequest) async -> ConfirmationDecision {
+        let ok = await confirm(request)
+        let items: Set<Int> = lock.withLock { let u = unticked; unticked = []; return u }
+        return ConfirmationDecision(approved: ok, excluded: ok ? items : [])
     }
 
     // MARK: answers

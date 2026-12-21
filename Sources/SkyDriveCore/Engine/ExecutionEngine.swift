@@ -651,20 +651,26 @@ public actor ExecutionEngine {
     }
 
     private func askConfirmation(_ request: ConfirmationRequest, session: TraceSession, scope: ConsentScope? = nil) async -> Bool {
-        guard let provider = confirmation else { return false }
+        await askDecision(request, session: session, scope: scope).approved
+    }
+
+    /// The question, and with it the items the person unticked on a list of tabs or windows.
+    private func askDecision(_ request: ConfirmationRequest, session: TraceSession, scope: ConsentScope? = nil) async -> ConfirmationDecision {
+        guard let provider = confirmation else { return ConfirmationDecision(approved: false) }
         // The trace keeps what the «да» is bound to as fingerprints only, never the arguments.
         let bound = scope.map { " consent=\($0.digests.joined(separator: ","))" } ?? ""
         session.mark(.confirmationAsked, detail: request.oneLine + bound)
         events?.emit(.phase(.awaitingConfirmation))
         events?.emit(.confirmation(request))
-        let ok = await provider.confirm(request)
-        session.mark(.confirmationResult, detail: ok ? "yes" : "no")
+        let decision = await provider.decide(request)
+        let ok = decision.approved
+        session.mark(.confirmationResult, detail: ok ? (decision.excluded.isEmpty ? "yes" : "yes, \(decision.excluded.count) unticked") : "no")
         let safeConfirm = StepRecord.safeText(request.oneLine, op: session.routeName)
         await stepLog?.record(StepRecord(session: session.id.uuidString, phrase: StepRecord.safeText(session.inputText, op: session.routeName), route: session.routeName, tier: 0,
                                          step: safeConfirm, op: "confirm", args: [:], risk: "requires_confirmation",
                                          result: ok ? "yes" : "no", summary: safeConfirm, ms: 0))
         events?.emit(.phase(.acting))
-        return ok && !stopRequested
+        return ConfirmationDecision(approved: ok && !stopRequested, excluded: ok ? decision.excluded : [])
     }
 
     private func executeWave(
@@ -978,10 +984,16 @@ public actor ExecutionEngine {
         // A reviewed list (tabs, windows) is always shown again: the «да» is bound to the exact items on it.
         let covered = request?.reviewedTargets == nil
             && (runApprovedSteps.contains(step.id) || runConsent.covers(stepID: step.id, action: call.name, args: call.args, front: front()))
-        if let request, !covered {
-            guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
-            guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
+        if let asked = request, !covered {
+            guard confirmation != nil else { throw EngineError.requiresConfirmation(asked.oneLine) }
+            let decision = await askDecision(asked, session: session)
+            guard decision.approved else { throw EngineError.declined(asked.oneLine) }
             try checkStop()
+            // Items unticked on the card stay as they are: the op gets only what was left ticked.
+            if !decision.excluded.isEmpty {
+                guard let remaining = asked.removing(decision.excluded) else { throw EngineError.declined(asked.oneLine) }
+                request = remaining
+            }
         }
         ctx.confirmed = true
         ctx.reviewedTargets = request?.reviewedTargets
