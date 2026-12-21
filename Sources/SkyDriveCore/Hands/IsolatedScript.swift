@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 
 /// An AppleScript run in its own `osascript` process, watched from outside. In-process scripts hold the main thread (and the
 /// «Стоп» button) while the target app answers; a process can simply be stopped. This path is for apps that already answer
@@ -14,6 +17,7 @@ extension ScriptHand {
         probeEvery: TimeInterval = 0.4,
         probe: @escaping @Sendable () -> String?
     ) async throws -> String {
+        try Task.checkCancellation()
         let fm = FileManager.default
         let stem = fm.temporaryDirectory.appendingPathComponent("skydrive-as-\(UUID().uuidString)")
         let outURL = stem.appendingPathExtension("out"), errURL = stem.appendingPathExtension("err")
@@ -28,13 +32,26 @@ extension ScriptHand {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", source]
-        process.standardInput = FileHandle.nullDevice
+        // Message text, names and addresses must not appear in process listings.
+        let input = Pipe()
+        let writer = input.fileHandleForWriting
+        defer { try? writer.close() }
+        #if canImport(Darwin)
+        guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+            throw HandError.scriptFailed("Не удалось подготовить канал для скрипта")
+        }
+        #endif
+        process.arguments = ["-"]
+        process.standardInput = input
         process.standardOutput = out
         process.standardError = err
+        try Task.checkCancellation()
         try process.run()
         defer { if process.isRunning { process.terminate() } }       // a cancelled task or a thrown error ends the script too
 
+        try Task.checkCancellation()
+        try writer.write(contentsOf: Data(source.utf8))
+        try writer.close()
         let clock = ContinuousClock()
         let started = clock.now
         var lastProbe = started
@@ -49,6 +66,7 @@ extension ScriptHand {
             if lastProbe.duration(to: now) >= .seconds(probeEvery) {
                 lastProbe = now
                 let hung = await Task.detached(priority: .userInitiated) { probe() }.value
+                try Task.checkCancellation()
                 if let hung {
                     let since = hungSince ?? now
                     hungSince = since
@@ -62,10 +80,16 @@ extension ScriptHand {
             }
         }
         process.waitUntilExit()
+        try Task.checkCancellation()
         let text = (try? String(contentsOf: outURL, encoding: .utf8)) ?? ""
         let errorText = ((try? String(contentsOf: errURL, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard process.terminationStatus == 0 else { throw failure(errorText, status: process.terminationStatus) }
         return text.hasSuffix("\n") ? String(text.dropLast()) : text
+    }
+
+    // -1712 is an unknown outcome, including when the target already performed a write.
+    static var lostResponse: HandError {
+        .actionFailed("Приложение не ответило за \(ScriptTimeout.seconds) с. Результат неизвестен. Проверь приложение.")
     }
 
     /// osascript writes «script:1:2: execution error: … (-1743)» to stderr: the same codes NSAppleScript reports.
@@ -82,7 +106,7 @@ extension ScriptHand {
             return HandError.permissionRequired("Автоматизация: macOS не разрешила управлять приложением (\(message))")
         }
         if number == -1712 {
-            return HandError.permissionRequired("Автоматизация: приложение не ответило за \(ScriptTimeout.seconds) с — оно занято или ждёт ответа на запрос macOS")
+            return lostResponse
         }
         return HandError.scriptFailed(message.isEmpty ? "osascript: код \(status)" : message)
     }

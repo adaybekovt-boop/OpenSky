@@ -46,7 +46,7 @@ public struct SafariBackend: ChromiumBackend {
           return out
         end tell
         """
-        return Self.parse(try await script.runSource(src))
+        return Self.parse(try await script.readSource(src))
     }
 
     /// Records: window index, window id, tab index, tab id (= index), active, title, URL.

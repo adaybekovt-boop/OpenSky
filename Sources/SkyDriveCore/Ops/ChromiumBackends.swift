@@ -85,7 +85,7 @@ public struct AppleScriptChromiumBackend: ChromiumBackend {
           return out
         end tell
         """
-        let raw = try await script.runSource(src)
+        let raw = try await script.readSource(src)
         var tabs: [TabInfo] = []
         for rec in raw.split(separator: Self.rs) {
             let f = rec.split(separator: Self.us, omittingEmptySubsequences: false).map(String.init)

@@ -8,8 +8,10 @@ struct IsolatedScriptTests {
     func errorsKeepTheirNumbers() {
         #expect(ScriptHand.failure("0:30: execution error: Not authorized to send Apple events to Finder. (-1743)", status: 1)
             == .permissionRequired("Автоматизация: macOS не разрешила управлять приложением (Not authorized to send Apple events to Finder.)"))
-        if case .permissionRequired = ScriptHand.failure("1:2: execution error: AppleEvent timed out. (-1712)", status: 1) {} else {
-            Issue.record("-1712 must become a permission/answer error")
+        if case .actionFailed(let message) = ScriptHand.failure("1:2: execution error: AppleEvent timed out. (-1712)", status: 1) {
+            #expect(message.contains("Результат неизвестен"))
+        } else {
+            Issue.record("A timed-out write may already have happened. Never send it down the permission fallback.")
         }
         #expect(ScriptHand.failure("1:2: execution error: boom", status: 1) == .scriptFailed("boom"))
         #expect(ScriptHand.failure("", status: 3) == .scriptFailed("osascript: код 3"))
@@ -22,6 +24,29 @@ struct IsolatedScriptTests {
         #expect(!ScriptHand.talksToApps("set volume output volume 30"))
         #expect(!ScriptHand.talksToApps("output volume of (get volume settings)"))
         #expect(!ScriptHand.isolatesAppScripts)          // off in tests and tools: they have no real apps
+    }
+
+    @Test("No replay for unknown scripts or writes. Stop suppresses even a late answer from the OS.")
+    func noReplay() async {
+        #expect(!ScriptTemplate.finderNewWindow.isReadOnly)
+        #expect(!ScriptTemplate.custom(source: "return 1", description: "").isReadOnly)
+        #expect(ScriptTemplate.finderFrontFolderPath.isReadOnly)
+        let hand = ScriptHand()
+        let calls = Guarded(0)
+        hand.interceptor = { _ in
+            calls.withLock { $0 += 1 }
+            withUnsafeCurrentTask { $0?.cancel() }
+            return "late"
+        }
+        let running = Task { try await hand.runSource("write") }
+        if case .failure(let error) = await running.result { #expect(error is CancellationError) }
+        else { Issue.record("A late reply was reported as success") }
+        let stopped = Task {
+            try await hand.runSource("write", onFirstAction: { withUnsafeCurrentTask { $0?.cancel() } })
+        }
+        if case .failure(let error) = await stopped.result { #expect(error is CancellationError) }
+        else { Issue.record("A cancelled write started") }
+        #expect(calls.withLock { $0 } == 1)
     }
 
     @Test("a script that answers returns its text without the closing line break")

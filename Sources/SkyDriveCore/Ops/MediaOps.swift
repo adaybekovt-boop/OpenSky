@@ -226,7 +226,7 @@ struct PIMOps: MessageAddressResolving {
     /// A phone number or e-mail as given, or the handle of a Messages participant whose name matches `to`.
     static func knownHandle(for to: String, ctx: ExecContext) async throws -> String? {
         if let handle = MessageAddress.explicit(to) { return handle }
-        let out = try await ctx.hands.script.runSource("""
+        let out = try await ctx.hands.script.readSource("""
         tell application "Messages"
           if (count of participants) > 500 then return ""
           set resultLines to ""
@@ -235,7 +235,7 @@ struct PIMOps: MessageAddressResolving {
           end repeat
           return resultLines
         end tell
-        """, onFirstAction: nil)
+        """)
         try Task.checkCancellation()
         return MessageAddress.unique(to, among: out)
     }

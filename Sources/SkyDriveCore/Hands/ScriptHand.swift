@@ -65,6 +65,14 @@ public enum ScriptTemplate: Sendable, Equatable {
         }
     }
 
+    // Only these built-in reads can be repeated after a child process permission failure.
+    var isReadOnly: Bool {
+        switch self {
+        case .finderFrontFolderPath, .finderStartupDiskName, .getFrontmostAppName, .getSystemVolume: true
+        case .finderOpenFolder, .finderNewWindow, .custom: false
+        }
+    }
+
     private static func escapeAppleScriptString(_ s: String) -> String {
         s.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
@@ -73,7 +81,7 @@ public enum ScriptTemplate: Sendable, Equatable {
 
 /// Tier 2: AppleScript. In the app every script that talks to another app runs in its own `osascript` process under watch
 /// (`isolatesAppScripts`, see `runIsolated`): a hung app or «Стоп» ends it and the main thread is never held; if macOS does not let
-/// that child process automate the app, the same script runs in this process. Before a script goes to an app, the app is asked a
+/// that child process automate the app, a known read may run in this process. Before a script goes to an app, the app is asked a
 /// trivial Accessibility question: one that does not answer is named and not sent to. In this process: precompiled `NSAppleScript`
 /// on the main actor (AppleEvent replies need the main run loop; background queues can deadlock on Finder replies).
 /// Also provides a subprocess `osascript` benchmark helper to measure process spawn overhead.
@@ -83,6 +91,14 @@ public final class ScriptHand: @unchecked Sendable {
     private var compiledCache: [String: NSAppleScript] = [:]
 
     public init() {}
+
+    // An instance-local OS boundary. An injected runner always consumes the call, even on failure.
+    typealias Runner = @Sendable (String) async throws -> String
+    private let runner = Guarded<Runner?>(nil)
+    var interceptor: Runner? {
+        get { runner.withLock { $0 } }
+        set { runner.withLock { $0 = newValue } }
+    }
 
     private static let appScriptIsolation = Guarded(false)
     /// The app turns this on at launch: every script that talks to another app then runs in its own watched `osascript` process
@@ -117,6 +133,14 @@ public final class ScriptHand: @unchecked Sendable {
         let source = ScriptTimeout.guarded(template.source)
         let label = template.label
 
+        if let interceptor {
+            onFirstAction?()
+            try Task.checkCancellation()
+            let output = try await interceptor(template.source)
+            try Task.checkCancellation()
+            return HandActionResult(tier: .appScript, summary: output.isEmpty ? label : "\(label) → \(output)", detail: "intercepted")
+        }
+
         if Self.isolatesAppScripts, Self.talksToApps(template.source) {
             onFirstAction?()
             do {
@@ -125,11 +149,12 @@ public final class ScriptHand: @unchecked Sendable {
                                         detail: "osascript_isolated")
             } catch let error as HandError {
                 // The child process may not carry the app's «Автоматизация» permission: then the same script runs in this process.
-                guard case .permissionRequired = error else { throw error }
+                guard template.isReadOnly, case .permissionRequired = error else { throw error }
             }
         }
 
         return try await MainActor.run {
+            try Task.checkCancellation()
             let script: NSAppleScript
             if let cached = self.compiledCache[source] {
                 script = cached
@@ -145,8 +170,10 @@ public final class ScriptHand: @unchecked Sendable {
             }
 
             onFirstAction?()
+            try Task.checkCancellation()
             var errDict: NSDictionary?
             let descriptor = script.executeAndReturnError(&errDict)
+            try Task.checkCancellation()
             if let errDict {
                 let msg = (errDict[NSAppleScript.errorMessage] as? String)
                     ?? (errDict[NSAppleScript.errorBriefMessage] as? String)
@@ -167,8 +194,26 @@ public final class ScriptHand: @unchecked Sendable {
     /// Runs AppleScript source and returns its textual result (compiled scripts are cached).
     public func runSource(_ raw: String, onFirstAction: (@Sendable () -> Void)? = nil) async throws -> String {
         try Task.checkCancellation()
+        return try await run(raw, readOnly: false, onFirstAction: onFirstAction)
+    }
+
+    /// Only call with an audited, read-only source. An arbitrary AppleScript can fail *after* a successful write.
+    func readSource(_ raw: String) async throws -> String {
+        try await run(raw, readOnly: true, onFirstAction: nil)
+    }
+
+    private func run(_ raw: String, readOnly: Bool, onFirstAction: (@Sendable () -> Void)?) async throws -> String {
+        try Task.checkCancellation()
+        if let interceptor {
+            onFirstAction?()
+            try Task.checkCancellation()
+            let output = try await interceptor(raw)
+            try Task.checkCancellation()
+            return output
+        }
         // An app that is not answering is named at once; the script is not sent to hold the main thread and the «Стоп» button.
         let health = await Task.detached(priority: .userInitiated, operation: { AppResponsiveness.health(for: raw) }).value
+        try Task.checkCancellation()
         if case .hung(let name) = health {
             throw HandError.actionFailed("«\(name)» сейчас не отвечает. Попробуйте чуть позже")
         }
@@ -183,10 +228,11 @@ public final class ScriptHand: @unchecked Sendable {
                 return try await Self.runIsolated(source, probe: { AppResponsiveness.hungApp(for: raw, timeout: 0.5) })
             } catch let error as HandError {
                 // The child process may not carry the app's «Автоматизация» permission: then the same script runs in this process.
-                guard case .permissionRequired = error, !sluggish else { throw error }
+                guard readOnly, case .permissionRequired = error, !sluggish else { throw error }
             }
         }
         return try await MainActor.run {
+            try Task.checkCancellation()
             let script: NSAppleScript
             if let cached = self.compiledCache[source] {
                 script = cached
@@ -203,8 +249,10 @@ public final class ScriptHand: @unchecked Sendable {
                 script = fresh
             }
             onFirstAction?()
+            try Task.checkCancellation()
             var errDict: NSDictionary?
             let descriptor = script.executeAndReturnError(&errDict)
+            try Task.checkCancellation()
             if let errDict {
                 let msg = (errDict[NSAppleScript.errorMessage] as? String)
                     ?? (errDict[NSAppleScript.errorBriefMessage] as? String)
@@ -214,7 +262,7 @@ public final class ScriptHand: @unchecked Sendable {
                     throw HandError.permissionRequired("Автоматизация: macOS не разрешила управлять приложением (\(msg))")
                 }
                 if number == -1712 {
-                    throw HandError.permissionRequired("Автоматизация: приложение не ответило за \(ScriptTimeout.seconds) с — оно занято или ждёт ответа на запрос macOS")
+                    throw Self.lostResponse
                 }
                 throw HandError.scriptFailed(msg)
             }
