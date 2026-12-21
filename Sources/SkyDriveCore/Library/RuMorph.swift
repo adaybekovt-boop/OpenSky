@@ -152,6 +152,8 @@ public enum NumberWords {
         return out
     }()
 
+    static func ordinal(_ token: Token) -> Int? { ordinals[token.norm] }
+
     /// «пятнацать» → «пятнадцать»: a long number word with one slip is still that number word.
     private static func canonicalNumberWord(_ w: String) -> String {
         if units[w] != nil || tens[w] != nil || hundreds[w] != nil || thousands.contains(w) { return w }

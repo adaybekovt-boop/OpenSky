@@ -5,7 +5,7 @@ import Testing
 // MVP-3: after an answer that only acted, the agent reads the window once and the model sees what happened.
 // A fake browser window stands in for the screen: opening a link and pressing a link change it.
 
-private final class FakeBrowserWindow: WindowSnapshotEngine, @unchecked Sendable {
+private final class FakeBrowserWindow: BrowserObservationSource, @unchecked Sendable {
     let engineName = "FakeBrowser"
     private let lock = NSLock()
     private var page: String
@@ -45,6 +45,17 @@ private final class FakeBrowserWindow: WindowSnapshotEngine, @unchecked Sendable
         }()
         return WindowSnapshot(appName: "Safari", bundleID: "com.apple.Safari", windowTitle: title, elements: elements,
                               durationMs: 1, visitedNodeCount: elements.count, truncated: false, engineName: engineName)
+    }
+
+    func browserObservation() -> BrowserObservation? {
+        lock.withLock {
+            switch page {
+            case "results": return BrowserObservation(document: "https://www.youtube.com/results?search_query=квантовая+физика",
+                videos: [2: "lecture0001", 3: "lecture0002", 4: "lecture0003"])
+            case "video": return BrowserObservation(document: "https://www.youtube.com/watch?v=lecture0002")
+            default: return nil
+            }
+        }
     }
 
     func isAccessibilityTrusted() -> Bool { true }

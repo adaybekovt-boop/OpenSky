@@ -197,11 +197,13 @@ public enum SpeculativePlanner {
 
     /// «открой Safari и найди рецепт» → «открой Safari».
     static func leadingClause(_ text: String) -> String? {
-        let lower = text.lowercased()
-        for sep in [" и ", " а потом ", " потом ", " затем ", ", "] {
-            if let r = lower.range(of: sep) {
-                let head = String(text[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
-                return head.split(separator: " ").count >= 2 ? head : nil
+        let u = Utterance(text)
+        let raw = text as NSString
+        for i in u.words.indices.dropFirst() where i >= 2 && !u.words[i].quoted {
+            let prev = u.words[i - 1], word = u.words[i]
+            let gap = raw.substring(with: NSRange(location: prev.end, length: word.start - prev.end))
+            if CommandLibrary.clauseJoiners.contains(word.token.norm) || gap.contains(",") {
+                return u.rawSpan(0, i)
             }
         }
         return nil

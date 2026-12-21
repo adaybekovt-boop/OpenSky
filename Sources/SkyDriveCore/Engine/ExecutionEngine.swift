@@ -153,6 +153,7 @@ public actor ExecutionEngine {
         runIsUndo = isUndo
         runApprovedSteps = []
         reviewedClicks = [:]
+        playbackResults = nil
     }
 
     public private(set) var catalog: AppCatalog
@@ -174,6 +175,7 @@ public actor ExecutionEngine {
     }
 
     private var activeTask: Task<ExecutionOutcome, Never>?
+    private var playbackResults: PlaybackResults?
     private var activeSession: TraceSession?
     private var stopRequested = false
     /// Counts every stop; whoever started waiting before a stop must not carry on after it (a recognised phrase, a queued run).
@@ -272,6 +274,7 @@ public actor ExecutionEngine {
 
     /// Instant stop: no new step starts after this returns, the running one is cancelled.
     public func stop() {
+        playbackResults = nil
         stopRequested = true
         stopEpoch += 1
         activeSession?.mark(.stopRequested)
@@ -413,7 +416,8 @@ public actor ExecutionEngine {
             if case .op(let c) = step.action { return ["agent.repeat", "agent.stop", "agent.help", "reply"].contains(c.name) }
             return false
         }
-        if outcome.trace.status == .succeeded, !isMeta, !wasDryRun { repeatablePlan = plan }
+        if outcome.trace.status == .succeeded, !isMeta, !wasDryRun,
+           !plan.steps.contains(where: { $0.playbackTarget != nil || $0.searchGoal != nil }) { repeatablePlan = plan }
         events?.emit(.phase(.idle))
         return outcome
     }
@@ -433,6 +437,7 @@ public actor ExecutionEngine {
         _ session: TraceSession, plan: ExecutionPlan?, status: TraceStatus, summary: String? = nil, error: String? = nil,
         results: [HandActionResult] = [], snapshot: WindowSnapshot? = nil
     ) async -> ExecutionOutcome {
+        if session.id == activeSession?.id { playbackResults = nil }
         let status: TraceStatus = Task.isCancelled ? .cancelled : status
         let trace = session.finish(status: status, summary: status == .cancelled ? nil : summary, error: error)
         await persist(trace)
@@ -934,6 +939,10 @@ public actor ExecutionEngine {
 
         switch step.action {
         case .openApp(let app):
+            if let current = front(), current.bundleID == app.bundleID {
+                return HandActionResult(tier: .urlAndWorkspace, summary: "\(app.displayName) уже на переднем плане",
+                                        visualEvidence: .targetActive)
+            }
             // Dock or Spotlight first, checked; anything that did not work falls back to a direct launch.
             if let show = visibleActions,
                let r = try await VisibleOpener.openApp(app, presenter: show, markFirst: { markFirst?() }) { return r }
@@ -1067,6 +1076,14 @@ public actor ExecutionEngine {
             return HandActionResult(tier: .urlAndWorkspace, summary: "Повторено: " + prev.routeName, reply: results.last(where: { $0.reply != nil })?.reply)
         case "ax.snapshot":
             return try await perform(PlanStep(id: step.id, action: .captureWindowSnapshot(maxElements: Int(call.args["max"] ?? "") ?? 300), description: step.description), session: session)
+        case "ax.play_result":
+            guard let goal = step.searchGoal, let item = playbackPick(goal.ordinal), let snap = latestWindow() else {
+                throw EngineError.refused("Нужна свежая выдача поиска.")
+            }
+            var selection = step
+            selection.observation = item.observation
+            selection.playbackTarget = item
+            return try await press(item.ref, in: snap, step: selection, ctx: ctx, session: session)
         case "ax.observe":
             return try await observeAfterAction(call, step: step, session: session)
         case "ax.click_ref":
@@ -1167,8 +1184,34 @@ public actor ExecutionEngine {
         _ = try axHand.captureActiveWindow(maxElements: observed.limit)
         try checkStop()
         guard currentObservation() == observed else { throw EngineError.refused(ObservedWindow.changed) }
+        if let desired = step.playbackTarget {
+            guard !focus, desired.ref == ref, desired.observation == observed,
+                  target.axRole == "AXLink", currentPage()?.videos[ref] == desired.id,
+                  currentPage()?.promoted.contains(ref) == false else { throw EngineError.refused(ObservedWindow.changed) }
+            playbackResults = nil
+        }
         let result = try focus ? axHand.focus(ref: ref, onFirstAction: ctx.onFirstAction)
                                : axHand.click(ref: ref, onFirstAction: ctx.onFirstAction)
+        if let desired = step.playbackTarget {
+            for delay in [0, 50, 120, 250, 500] {
+                if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+                try checkStop()
+                guard front()?.pid == observed.pid, shieldRefusal(for: step.action) == nil,
+                      let after = try axHand.captureActiveWindow(maxElements: 160).snapshot,
+                      after.bundleID == observed.bundle, observed.identity?.window == currentObservation()?.identity?.window
+                else { throw EngineError.refused(ObservedWindow.changed) }
+                let page = currentPage()
+                if desired.isPlaying(after, page: page, current: currentObservation()) {
+                    try checkStop()
+                    let summary = "Играет ролик №\(desired.ordinal)."
+                    events?.emit(.caption(summary))
+                    return HandActionResult(tier: result.tier, summary: summary, visualEvidence: .targetActive,
+                                            detail: "player_verified", target: result.target)
+                }
+                if let document = page?.document, let id = PlaybackGoal.videoID(document), id != desired.id { break }
+            }
+            throw EngineError.refused("Не удалось подтвердить воспроизведение выбранного ролика.")
+        }
         // A model turn will verify the intended goal from its observation. For local
         // navigation check the specific control or a transition in this window here.
         if step.observesAfterTurn && !focus { return result }
@@ -1229,6 +1272,58 @@ public actor ExecutionEngine {
         throw HandError.elementNotFound(query)
     }
 
+    private func currentPage() -> BrowserObservation? {
+        (axHand.snapshotEngine as? any BrowserObservationSource)?.browserObservation()
+    }
+
+    func playbackPick(_ ordinal: Int) -> PlaybackTarget? {
+        guard activeSession != nil, !stopRequested, let item = playbackResults?.pick(ordinal),
+              item.observation == currentObservation() else { return nil }
+        return item
+    }
+
+    func playbackCorrection(_ text: String) -> ExecutionPlan? {
+        guard let n = PlaybackIntent.ordinal(text), n.correction, let item = playbackPick(n.index) else { return nil }
+        var step = PlanStep(action: .clickElementRef(item.ref), description: "Включаю ролик №\(n.index)")
+        step.observation = item.observation
+        step.playbackTarget = item
+        return ExecutionPlan(inputText: text, routeName: "playback.correction", confidence: 1, steps: [step])
+    }
+
+    func missingSelection(_ text: String) async -> ExecutionOutcome {
+        let session = TraceSession(inputText: text)
+        let question = "Какую выдачу использовать для выбора ролика?"
+        events?.emit(.caption(question))
+        let trace = session.finish(status: .failed, error: question)
+        await persist(trace)
+        return ExecutionOutcome(trace: trace, plan: nil, stepResults: [], snapshot: nil, reply: question)
+    }
+
+    private func readResults(_ goal: PlaybackGoal, session: TraceSession) async throws -> HandActionResult {
+        let pid = front()?.pid
+        var window: UUID?
+        for delay in [0, 40, 100, 220, 450] {
+            if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+            try checkStop()
+            guard front()?.pid == pid, shieldRefusal(for: .captureWindowSnapshot(maxElements: 1)) == nil,
+                  let snap = try axHand.captureActiveWindow(maxElements: 300).snapshot,
+                  let stamp = currentObservation(), goal.app == nil || snap.bundleID == goal.app?.bundleID,
+                  window == nil || stamp.identity?.window == window else { throw EngineError.refused(ObservedWindow.changed) }
+            window = stamp.identity?.window
+            let page = currentPage()
+            if let results = PlaybackResults(goal: goal, snapshot: snap, page: page, stamp: stamp),
+               let item = results.pick(goal.ordinal) {
+                try checkStop()
+                playbackResults = results
+                session.mark(.snapshotCollected, detail: "video results=\(results.items.count)")
+                return HandActionResult(tier: .accessibility, summary: "Найдены ролики", visualEvidence: .targetActive,
+                                        detail: "result @\(item.ref)", snapshot: snap)
+            }
+            if let doc = page?.document, let url = URL(string: doc), url.host != nil, !goal.matches(doc) { break }
+        }
+        throw EngineError.refused("Не удалось однозначно выбрать ролик в этой выдаче.")
+    }
+
     /// MVP-3: the window after the model's steps, read once so the model sees what they did. A page that is loading is
     /// waited for; other windows get up to 300 ms to redraw (less when they say they changed). The snapshot becomes the
     /// live one, so the model's next `click(@N)` hits these refs. An AX tree with nothing in it is said so; reading the screen
@@ -1240,6 +1335,7 @@ public actor ExecutionEngine {
             HandActionResult(tier: .accessibility, summary: "Окно не прочитано", visibleConfirmed: false, detail: "unread: " + why)
         }
         if runOptions.dryRun { return unread("dry-run") }
+        if let goal = step.searchGoal { return try await readResults(goal, session: session) }
         if call.args["after"] == "url", urlHand.interceptor == nil {
             await PageLoad.waitIfBrowser(script: scriptHand)
         } else if call.args["wait"] != "0" {

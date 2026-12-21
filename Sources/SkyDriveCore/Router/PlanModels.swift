@@ -49,6 +49,8 @@ public struct PlanStep: Sendable, Identifiable, Equatable {
     // Runtime-only, never serialised or restored from command data or tool arguments.
     var observation: ObservedWindow?
     var observesAfterTurn = false
+    var searchGoal: PlaybackGoal?
+    var playbackTarget: PlaybackTarget?
 
     public init(
         id: String = UUID().uuidString,

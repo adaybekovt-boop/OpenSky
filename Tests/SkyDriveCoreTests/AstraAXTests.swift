@@ -12,7 +12,7 @@ struct AstraDecision: ConfirmationProvider {
 }
 
 /// The current UI and the last observation are deliberately different objects.
-final class AstraWindow: AXIdentityProviding, Sendable {
+final class AstraWindow: AXIdentityProviding, BrowserObservationSource, Sendable {
     struct State: Sendable {
         var app = "Brave"
         var bundle = "com.brave.Browser"
@@ -24,6 +24,7 @@ final class AstraWindow: AXIdentityProviding, Sendable {
         var reads = 0
         var permission = true
         var last: WindowSnapshot?
+        var page: BrowserObservation?
         var key: AXWindowIdentity?
         var onRead: (@Sendable (inout State) -> Void)?
         var onClick: (@Sendable (inout State, Int) -> Void)?
@@ -36,6 +37,7 @@ final class AstraWindow: AXIdentityProviding, Sendable {
     func isAccessibilityTrusted() -> Bool { state.withLock { $0.permission } }
     func latestSnapshot() -> WindowSnapshot? { state.withLock { $0.last } }
     func currentIdentity() -> AXWindowIdentity? { state.withLock { $0.key } }
+    func browserObservation() -> BrowserObservation? { state.withLock { $0.page } }
     func captureActiveWindow(maxElements: Int) throws -> WindowSnapshot {
         try Task.checkCancellation()
         return try state.withLock { s in

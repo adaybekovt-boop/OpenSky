@@ -534,7 +534,16 @@ public final class ModelAgent: Sendable {
         var protectedReason: String?
         var unresolvedChoice = false
         var stalls = 0
-        let turnLimit = screenQuestion ? 1 : maxTurns
+        let selection = answerOnly || dryRun ? nil : PlaybackIntent.selection(text)
+        let goal = selection?.goal(catalog: catalog, library: library)
+        let turnLimit = screenQuestion ? 1 : (goal == nil ? maxTurns : min(8, maxTurns))
+        var launched = false
+        var searched = false
+        var played = false
+        if selection != nil && (goal == nil || !observing) {
+            cont.finish(throwing: EngineError.refused("Не могу проверить выдачу и воспроизведение. Открой результаты поиска."))
+            return await engineTask.value
+        }
         // «открой Gemini и сгенерируй трек»: with no automatic look (no Accessibility), a request with steps left still goes on.
         let multiStep = ModelPrompt.isMultiStep(text)
 
@@ -554,6 +563,7 @@ public final class ModelAgent: Sendable {
             var spoken = ""
             var replyShown = ""
             var mutated = false
+            var searching = false
             // No first byte after 3.5 s: the island says the connection is slow, and clears it on the first event.
             let slowWatch = Task { [events] in
                 try await Task.sleep(for: .seconds(3.5))
@@ -600,6 +610,37 @@ public final class ModelAgent: Sendable {
                                 submittedWrites.formUnion(writes)
                             }
                         }
+                        if let goal, mapped.error == nil {
+                            guard let st = mapped.steps.first, mapped.steps.count == 1 else {
+                                failure = EngineError.refused("Нужен один проверяемый шаг.")
+                                break turns
+                            }
+                            switch st.action {
+                            case .openApp(let app) where !launched && !searched && goal.app?.bundleID == app.bundleID:
+                                launched = true
+                            case .openURL(let url, let browser) where !searched && goal.matches(url.absoluteString):
+                                guard browser == nil || goal.app == nil || browser?.bundleID == goal.app?.bundleID else {
+                                    failure = EngineError.refused("Выбран другой браузер.")
+                                    break turns
+                                }
+                                // Bind the site to the app from the user's request and preserve ordering even
+                                // when the provider emits both tools in a single streamed batch.
+                                mapped.steps = [PlanStep(id: st.id, action: .openURL(goal.url, inApp: goal.app ?? browser),
+                                                         dependsOn: st.dependsOn, description: st.description)]
+                                searching = true
+                                searched = true
+                            case .clickElementRef(let ref) where searched && !played && !mutated:
+                                guard let chosen = await engine.playbackPick(goal.ordinal), chosen.ref == ref else {
+                                    failure = EngineError.refused("Ссылка не совпала с выбранным роликом.")
+                                    break turns
+                                }
+                                mapped.steps[0].playbackTarget = chosen
+                            case .op(let op) where op.name == "reply": break
+                            default:
+                                failure = EngineError.refused("Действие не соответствует выбранному ролику.")
+                                break turns
+                            }
+                        }
                         if !dryRun, protectedReason != nil, call.name != "reply" {
                             failure = EngineError.refused("Окно недоступно для проверки.")
                             break turns
@@ -616,11 +657,15 @@ public final class ModelAgent: Sendable {
                             var after: [String] = []
                             switch mapped.kind {
                             case .interactive: after = emittedIDs
-                            case .starter: if let l = lastInteractive { after = [l] }
+                            case .starter:
+                                if goal != nil { after = emittedIDs }
+                                else if let l = lastInteractive { after = [l] }
                             case .reply: after = emittedIDs
                             }
-                            mapped.steps = mapped.steps.enumerated().map { i, st in
-                                i == 0 ? PlanStep(id: st.id, action: st.action, dependsOn: st.dependsOn + after, description: st.description) : st
+                            if let first = mapped.steps.first, !after.isEmpty {
+                                var next = PlanStep(id: first.id, action: first.action, dependsOn: first.dependsOn + after, description: first.description)
+                                next.playbackTarget = first.playbackTarget
+                                mapped.steps[0] = next
                             }
                             for var st in mapped.steps {
                                 if st.action.isElementAction && !mutated { st.observation = binding }
@@ -677,6 +722,7 @@ public final class ModelAgent: Sendable {
                     switch box.outcome(st.id) {
                     case .done(let r)?:
                         if Self.denied(st, r) { failure = CancellationError(); break turns }
+                        if st.playbackTarget != nil, r.detail == "player_verified" { played = true }
                         if ExecutionEngine.leftChoiceOpen(r) { unresolvedChoice = true }
                         else if st.action.isElementAction { unresolvedChoice = false }
                         if PostActionObserver.changesScreen(item.call),
@@ -714,8 +760,10 @@ public final class ModelAgent: Sendable {
             if observing, acted, !unresolvedChoice, (!replied || pendingEvidence), !Task.isCancelled {
                 let afterURL = tracked.contains { $0.call.name == "open_url" || ($0.call.name == "browser_control" && $0.mapped.error == nil) }
                 let id = "observe-\(turn)"
-                cont.yield(PlanStep(id: id, action: .op(OpCall("ax.observe", ["after": afterURL ? "url" : "ui"])), dependsOn: emittedIDs,
-                                    description: "Смотрю, что получилось"))
+                var read = PlanStep(id: id, action: .op(OpCall("ax.observe", ["after": afterURL ? "url" : "ui"])),
+                                    dependsOn: emittedIDs, description: "Смотрю, что получилось")
+                if searching { read.searchGoal = goal }
+                cont.yield(read)
                 observeID = id
                 needsAnswer = true
             }
@@ -808,11 +856,16 @@ public final class ModelAgent: Sendable {
                             session.mark(.visibleResult, detail: "ax_observed_change")
                         }
                         var body = PostActionObserver.describe(snap, previous: lastSeen)
+                        if searching, let goal, let target = await engine.playbackPick(goal.ordinal) {
+                            pendingEvidence = false
+                            body += "\nПроверенный результат №\(goal.ordinal) — @\(target.ref)."
+                        }
                         if let d = r.detail, d.hasPrefix("ocr\n") { body += "\nТекст на экране:\n" + d.dropFirst(4) }
                         seen.append(.text(PostActionObserver.message(body, stalled: stalls >= 2)))
                         lastSeen = snap
                     }
-                default: break
+                case .failed(let why)?: failure = EngineError.refused(why); break turns
+                default: failure = CancellationError(); break turns
                 }
             }
             if replied {
@@ -834,6 +887,8 @@ public final class ModelAgent: Sendable {
                 let msg = (failure as? LocalizedError)?.errorDescription ?? failure.localizedDescription
                 cont.finish(throwing: ModelError.transport(Secrets.redact(msg)))
             }
+        } else if goal != nil && !played {
+            cont.finish(throwing: EngineError.refused("Не удалось подтвердить воспроизведение выбранного ролика."))
         } else if let protectedReason, !dryRun {
             cont.finish(throwing: EngineError.refused("Окно не прочитано. " + protectedReason))
         } else if (pendingEvidence || unresolvedChoice) && !dryRun {

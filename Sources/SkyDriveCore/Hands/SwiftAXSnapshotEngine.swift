@@ -7,7 +7,7 @@ import Foundation
 /// surgical Chromium/Electron accessibility activation with automatic restoration,
 /// privacy-safe text field masking, 300-line cap, and live AXUIElement press-by-ref.
 // Not Sendable on its own: its table of live refs holds AXUIElement references (Core Foundation objects), kept behind its own lock.
-public final class SwiftAXSnapshotEngine: AXIdentityProviding, @unchecked Sendable {
+public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservationSource, @unchecked Sendable {
     public let engineName = "SwiftAX"
 
     private let lock = NSLock()
@@ -18,6 +18,12 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, @unchecked Sendab
     private var identity: AXWindowIdentity?
 
     func currentIdentity() -> AXWindowIdentity? { lock.withLock { identity } }
+    func browserObservation() -> BrowserObservation? { lock.withLock { liveWindow?.page } }
+
+    private func address(_ element: AXUIElement) -> String? {
+        let raw = AXQuick.attr(element, "AXURL")
+        return (raw as? URL)?.absoluteString ?? raw as? String
+    }
 
     // Called with the table locked, both for normal reads and for adopted speculative ones.
     private func publish(_ snapshot: WindowSnapshot, handles: [Int: (element: AXUIElement, meta: SnapshotElement)],
@@ -43,6 +49,7 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, @unchecked Sendab
         let window: AXUIElement
         let title: String
         let document: String?
+        let page: BrowserObservation
     }
 
     private static let batchAttributeNames: [String] = [
@@ -179,7 +186,9 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, @unchecked Sendab
         handleMap.reserveCapacity(min(limit, 128))
 
         // BFS traversal so top-level / primary visible controls are discovered before deep nested lists.
-        var queue: [AXUIElement] = [windowElement]
+        var queue: [(AXUIElement, Bool)] = [(windowElement, false)]
+        var page = BrowserObservation(document: document)
+        var videoPage = document.flatMap(PlaybackGoal.youtube) != nil
         var head = 0
         var visited = 0
         let maxVisited = 2500
@@ -191,13 +200,22 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, @unchecked Sendab
                 break
             }
             if visited.isMultiple(of: 32) { try Task.checkCancellation() }
-            let current = queue[head]
+            let (current, parentAd) = queue[head]
             head += 1
             visited += 1
 
             let attrs = readBatchAttributes(current)
             let role = attrs.role ?? ""
             let subrole = attrs.subrole
+            if role == "AXWebArea", let url = address(current), page.document == nil || page.document?.isEmpty == true {
+                page.document = url
+                videoPage = PlaybackGoal.youtube(url) != nil
+            }
+            let description = videoPage ? String(((attrs.title ?? "") + " " + (attrs.description ?? "")).prefix(180)).lowercased() : ""
+            let promoted = parentAd || RiskTable.words(description).contains(where: { ["реклама", "рекламный", "sponsored", "ad"].contains($0) })
+            if role == "AXButton", description.contains("пропустить рекламу") || description.contains("skip ad") {
+                page.playerAd = true
+            }
 
             // Prune zero-sized invisible containers (except root window / web area / scroll area).
             if let size = attrs.size,
@@ -226,6 +244,10 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, @unchecked Sendab
                 )
                 collected.append(item)
                 handleMap[ref] = (current, item)
+                if promoted { page.promoted.insert(ref) }
+                if videoPage, role == "AXLink", let url = address(current), let id = PlaybackGoal.videoID(url) {
+                    page.videos[ref] = id
+                }
                 if collected.count >= limit {
                     truncated = head < queue.count || !(attrs.children?.isEmpty ?? true)
                     break
@@ -234,7 +256,8 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, @unchecked Sendab
 
             if let children = attrs.children, !children.isEmpty {
                 for child in children {
-                    queue.append(child)
+                    if queue.count == maxVisited { truncated = true; break }
+                    queue.append((child, promoted))
                 }
             }
         }
@@ -254,7 +277,7 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, @unchecked Sendab
             enhancedFlagToggled: toggledAttr
         )
 
-        return (snapshot, handleMap.mapValues { (element: $0.0, meta: $0.1) }, WindowIdentity(pid: pid, window: windowElement, title: windowTitle, document: document))
+        return (snapshot, handleMap.mapValues { (element: $0.0, meta: $0.1) }, WindowIdentity(pid: pid, window: windowElement, title: windowTitle, document: document, page: page))
     }
 
     private func validate(_ entry: (element: AXUIElement, meta: SnapshotElement), window: WindowIdentity?) throws {

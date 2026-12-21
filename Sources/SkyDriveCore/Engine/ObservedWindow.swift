@@ -32,6 +32,11 @@ struct ObservedWindow: Sendable, Equatable {
             h.combine(e.title)
             h.combine(e.states)
         }
+        if let page = (engine as? any BrowserObservationSource)?.browserObservation() {
+            h.combine(page.document)
+            h.combine(page.videos)
+            h.combine(page.promoted)
+        }
         fingerprint = h.finalize()
     }
 

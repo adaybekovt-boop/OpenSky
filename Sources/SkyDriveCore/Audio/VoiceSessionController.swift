@@ -853,10 +853,18 @@ public actor VoiceSessionController {
                 await runtime.stop()
                 return false
             }
-            guard !pushToTalk, !ignoreVoice(t.normalizedText), runtime.broker.pending == nil,
-                  let plan = Self.redirectPlan(t.normalizedText, runtime: runtime),
-                  await runtime.engine.stopEpoch == epoch,
-                  bargeActive, id == bargeID, runtime.broker.pending == nil else { continue }
+            guard !pushToTalk, !ignoreVoice(t.normalizedText) else { continue }
+            let ordinal = PlaybackIntent.ordinal(t.normalizedText)?.correction == true
+            let replacement = ordinal ? await runtime.engine.playbackCorrection(t.normalizedText)
+                                      : Self.redirectPlan(t.normalizedText, runtime: runtime)
+            guard await runtime.engine.stopEpoch == epoch, bargeActive, id == bargeID else { return false }
+            if ordinal && replacement == nil {
+                endBargeIn()
+                await runtime.stop()
+                onStatusCallback?("Выдача изменилась. Повтори поиск.")
+                return false
+            }
+            guard let plan = replacement, ordinal || runtime.broker.pending == nil else { continue }
             let pause = events.compactMap { event -> Double? in
                 if case .speechEnded(let last, let end, _) = event { return Double(end - last) / 16 }
                 return nil

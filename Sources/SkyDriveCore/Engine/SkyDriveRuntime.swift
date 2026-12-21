@@ -241,6 +241,14 @@ public final class SkyDriveRuntime: Sendable {
         if voice != nil, YesNo.ignoreVoice(text, awaitingAnswer: false) {
             return await runCommand(text, voice: voice, speculation: speculation)
         }
+        if let ordinal = PlaybackIntent.ordinal(text) {
+            let epoch = await engine.stopEpoch
+            let plan = ordinal.correction ? await engine.playbackCorrection(text) : nil
+            if ordinal.correction { await stop() }
+            if let plan, let outcome = await engine.executeRedirect(plan, afterStop: epoch + 1,
+                vadMs: voice?.vadPauseMs ?? 0, asrMs: voice?.asrMs ?? 0) { return outcome }
+            return await engine.missingSelection(text)
+        }
         let id = UUID()
         let task = state.withLock { s in
             let earlier = s.active?.task
@@ -376,9 +384,16 @@ public final class SkyDriveRuntime: Sendable {
             return await agent.run(text: command, snapshot: agent.screenSnapshotIfRelevant(for: command, axHand: axHand),
                                    alreadyDone: "Элемент не найден. Ничего не нажато.", session: retry, events: eventSink)
         }
+        let selection = PlaybackIntent.selection(command)
+        if modelAgent == nil, let library, let goal = selection?.goal(catalog: catalog, library: library),
+           await engine.canObserveWindow() {
+            let plan = goal.plan(for: command)
+            await reconcile(spec, with: plan, session: session)
+            return await engine.execute(plan: plan, session: session)
+        }
         // A plan the model made earlier for this very phrase and that worked: no model call.
         // Not for a request left to judgement: «что-нибудь посмотреть» should not replay yesterday's pick.
-        if !judgement, let memory, let plan = await memory.recall(command, catalog: catalog) {
+        if selection == nil, !judgement, let memory, let plan = await memory.recall(command, catalog: catalog) {
             session.setRoute(name: "memory", handTier: plan.primaryTier)
             session.mark(.planSelected, detail: "memory (steps=\(plan.steps.count))")
             await reconcile(spec, with: plan, session: session)
@@ -421,7 +436,7 @@ public final class SkyDriveRuntime: Sendable {
         let readTabs = valid.contains { if case .listTabs = $0.kind { return true } else { return false } }
         let outcome = await agent.run(text: command, snapshot: snapshot, alreadyDone: note, untrusted: readTabs ? ["страницу браузера"] : [],
                                       session: session, events: eventSink)
-        if !judgement, let memory, !(await engine.runOptions.dryRun) { await memory.remember(command, plan: outcome.plan, outcome: outcome) }
+        if selection == nil, !judgement, let memory, !(await engine.runOptions.dryRun) { await memory.remember(command, plan: outcome.plan, outcome: outcome) }
         return outcome
     }
 
