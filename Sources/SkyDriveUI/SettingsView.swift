@@ -93,6 +93,8 @@ public final class SettingsModel: ObservableObject {
     @Published public var secondaryEnabled: Bool { didSet { saveModel() } }
     /// Hold the hotkey to talk, release to run (no waiting for a pause).
     @Published public var pushToTalk: Bool { didSet { UserDefaults.standard.set(pushToTalk, forKey: "skydrive.pushToTalk") } }
+    /// Apps and window titles SkyDrive never reads (one per line), on top of the built-in password managers.
+    @Published public var shieldText: String { didSet { if !loading { ShieldList.store(shieldText) } } }
     @Published public var showPlans = false
     /// The person's own phrases that run several actions at once.
     @Published public var routines: [UserRoutine] = []
@@ -133,6 +135,7 @@ public final class SettingsModel: ObservableObject {
         pushToTalk = UserDefaults.standard.bool(forKey: "skydrive.pushToTalk")
         dryRun = UserDefaults.standard.bool(forKey: "skydrive.dryRun")
         routines = routineStore.load()
+        shieldText = ShieldList.stored()
         loading = false
         primary.onChange = { [weak self] in self?.saveModel() }
         secondary.onChange = { [weak self] in self?.saveModel() }
@@ -390,6 +393,15 @@ public struct SettingsView: View {
                 Toggle("Показывать действия", isOn: $model.showActions)
                 Toggle("Видно на записи экрана", isOn: $model.visibleInRecordings)
                 Toggle("Пробный запуск", isOn: $model.dryRun)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Не читать эти окна")
+                    TextEditor(text: $model.shieldText)
+                        .font(.system(size: 12.5))
+                        .frame(height: 58)
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                    Text("По строке: название окна («Мой банк») или идентификатор приложения. Менеджеры паролей закрыты всегда.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 LabeledContent("История и журналы") {
                     HStack(spacing: 10) {
                         if model.historyCleared { Text("Очищено").foregroundStyle(.secondary) }

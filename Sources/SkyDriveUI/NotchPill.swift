@@ -577,6 +577,12 @@ struct PillView: View {
                     .onSubmit { submit() }
                     .onKeyPress(.downArrow) { suggestions.move(1) ? .handled : .ignored }
                     .onKeyPress(.upArrow) { suggestions.move(-1) ? .handled : .ignored }
+                    .onKeyPress(characters: CharacterSet(charactersIn: "zZяЯ"), phases: .down) { press in
+                        // ⌘Z with nothing typed is «отмени»; with text in the field it stays the field's own undo.
+                        guard press.modifiers == .command, viewModel.inputText.isEmpty, viewModel.undoTitle != nil else { return .ignored }
+                        viewModel.undoLast()
+                        return .handled
+                    }
                     .onKeyPress(.tab) {
                         guard let s = suggestions.pick(orFirst: true) else { return .ignored }
                         viewModel.inputText = s.text

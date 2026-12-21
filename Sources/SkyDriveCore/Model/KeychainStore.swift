@@ -58,6 +58,7 @@ public struct ModelSlot: Sendable, Equatable {
     /// Keychain first; the environment variable is a test convenience and is never stored anywhere.
     public func apiKey() -> String? {
         if let k = KeychainStore.load(account: keyAccount), !k.isEmpty { return k }
+        guard ProviderCatalog.mayUseEnvironmentKey(provider: providerID, baseURL: baseURL) else { return nil }
         let env = ProcessInfo.processInfo.environment
         for name in ProviderCatalog.preset(providerID).envVars {
             if let k = env[name], !k.isEmpty { return k }

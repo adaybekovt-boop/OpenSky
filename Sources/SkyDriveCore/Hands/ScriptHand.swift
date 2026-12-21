@@ -139,6 +139,10 @@ public final class ScriptHand: @unchecked Sendable {
     /// Runs AppleScript source and returns its textual result (compiled scripts are cached).
     public func runSource(_ raw: String, onFirstAction: (@Sendable () -> Void)? = nil) async throws -> String {
         try Task.checkCancellation()
+        // An app that is not answering is named at once; the script is not sent to hold the main thread and the «Стоп» button.
+        if let hung = await Task.detached(priority: .userInitiated, operation: { AppResponsiveness.hungApp(for: raw) }).value {
+            throw HandError.actionFailed("«\(hung)» сейчас не отвечает. Попробуйте чуть позже")
+        }
         let source = ScriptTimeout.guarded(raw)
         return try await MainActor.run {
             let script: NSAppleScript

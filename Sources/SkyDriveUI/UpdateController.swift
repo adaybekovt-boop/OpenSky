@@ -16,6 +16,9 @@ public final class UpdateController {
     private var timer: Timer?
     private var busy = false
     private var ready: (app: URL, version: AppVersion)?
+    /// Notes of the downloaded release, and the version whose changes were already shown.
+    private var readyNotes = ""
+    private var announced: String?
 
     public init() {}
 
@@ -50,6 +53,7 @@ public final class UpdateController {
                 if manual { onNote("Скачиваю \(release.version)…") }
                 let app = try await AppUpdater.prepare(release)
                 ready = (app, release.version)
+                readyNotes = release.notes
                 if manual { installNowOrLater(app, release.version) } else { installIfQuiet() }
             } catch {
                 if manual { onNote(error.localizedDescription) }
@@ -60,11 +64,22 @@ public final class UpdateController {
     /// «Проверить обновления» by hand: restarts at once only when nothing is running; otherwise the update waits
     /// for the quiet moment (the timer above installs it) instead of cutting a command off.
     private func installNowOrLater(_ app: URL, _ version: AppVersion) {
-        if canRestartNow() { install(app, version) } else { onNote("Обновление \(version) готово. Установлю, когда агент закончит") }
+        guard canRestartNow() else { onNote("Обновление \(version) готово. Установлю, когда агент закончит"); return }
+        // The changes are shown first; the restart follows a few seconds later, and only if the agent is still idle.
+        onNote(ReleaseNotes.announcement(version: version.description, notes: readyNotes))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            MainActor.assumeIsolated { if self?.canRestartNow() == true { self?.install(app, version) } }
+        }
     }
 
+    /// The quiet moment comes twice: the first time the changes are shown, the next one (30 s later) restarts.
     private func installIfQuiet() {
         guard let ready, canRestartNow() else { return }
+        if announced != ready.version.description {
+            announced = ready.version.description
+            onNote(ReleaseNotes.announcement(version: ready.version.description, notes: readyNotes))
+            return
+        }
         install(ready.app, ready.version)
     }
 

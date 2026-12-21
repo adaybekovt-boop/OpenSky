@@ -338,3 +338,59 @@ struct UserRoutineTests {
         #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("commands/routines.json").path))
     }
 }
+
+@Suite("Shield list, release notes, environment keys")
+struct SmallSafetyTests {
+    @Test("a line with dots and no spaces is an app, anything else a piece of a window title")
+    func shieldParse() {
+        let p = ShieldList.parse("com.bank.app\nМой банк, Tinkoff\n\n  com.bank.app  \n.bad\nsite.example.\n")
+        #expect(p.bundles == ["com.bank.app"])
+        #expect(p.titles == ["Мой банк", "Tinkoff", ".bad", "site.example."])
+        #expect(ShieldList.parse("").bundles.isEmpty && ShieldList.parse("   \n ").titles.isEmpty)
+        #expect(ShieldList.parse(String(repeating: "я", count: 200)).titles.isEmpty)
+    }
+
+    @Test("stored where the shield looks, and read back")
+    func shieldStore() {
+        let name = "skydrive.test.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        defer { d.removePersistentDomain(forName: name) }
+        ShieldList.store("com.bank.app\nМой банк", in: d)
+        #expect(d.stringArray(forKey: "skydrive.shield.bundles") == ["com.bank.app"])
+        #expect(d.stringArray(forKey: "skydrive.shield.titles") == ["Мой банк"])
+        #expect(ShieldList.stored(in: d) == "com.bank.app\nМой банк")
+        ShieldList.store("", in: d)
+        #expect(d.stringArray(forKey: "skydrive.shield.bundles") == nil && d.stringArray(forKey: "skydrive.shield.titles") == nil)
+    }
+
+    @Test("the first changes of a release, without list marks, headings and checksums")
+    func notes() {
+        let text = "## Что нового\n- Поправил громкость\n* Добавил сценарии\n\nsha256: abcdef\nhttps://example.com\n- Быстрее старт\n- Четвёртое"
+        #expect(ReleaseNotes.changes(text) == ["Поправил громкость", "Добавил сценарии", "Быстрее старт"])
+        #expect(ReleaseNotes.announcement(version: "0.2.0", notes: text) == "Обновление 0.2.0: Поправил громкость; Добавил сценарии; Быстрее старт")
+        #expect(ReleaseNotes.announcement(version: "0.2.0", notes: "") == "Обновление 0.2.0 готово")
+        #expect(ReleaseNotes.changes(String(repeating: "я", count: 200), limit: 1).first?.count == 91)
+    }
+
+    @Test("a key from the environment is only for the service's own address")
+    func environmentKey() {
+        #expect(ProviderCatalog.mayUseEnvironmentKey(provider: .groq, baseURL: "https://api.groq.com/openai/v1"))
+        #expect(!ProviderCatalog.mayUseEnvironmentKey(provider: .groq, baseURL: "https://evil.example/v1"))
+        #expect(!ProviderCatalog.mayUseEnvironmentKey(provider: .custom, baseURL: "https://api.openai.com/v1"))
+        #expect(!ProviderCatalog.mayUseEnvironmentKey(provider: .local, baseURL: "http://localhost:11434/v1"))
+        #expect(!ProviderCatalog.mayUseEnvironmentKey(provider: .openAI, baseURL: "не адрес"))
+    }
+}
+
+@Suite("Script targets")
+struct ScriptTargetsTests {
+    @Test("the apps a script talks to are read from its text")
+    func targets() {
+        #expect(ScriptTargets.names(in: #"tell application "Finder" to activate"#) == ["Finder"])
+        #expect(ScriptTargets.names(in: "tell application \"Safari\"\nend tell\ntell application \"Notes\" to activate\ntell application \"Safari\" to quit") == ["Safari", "Notes"])
+        #expect(ScriptTargets.names(in: #"tell application id "com.apple.Music" to play"#) == ["com.apple.Music"])
+        #expect(ScriptTargets.names(in: #"tell application "System Events" to keystroke "v""#) == ["System Events"])
+        #expect(ScriptTargets.names(in: "set volume output volume 20").isEmpty)
+        #expect(ScriptTargets.names(in: "").isEmpty)
+    }
+}

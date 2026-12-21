@@ -145,6 +145,14 @@ public enum ProviderCatalog {
 
     // MARK: keys
 
+    /// A key from the environment (a test convenience) belongs to the service's own address: with another address typed in,
+    /// it must not be sent there.
+    public static func mayUseEnvironmentKey(provider: ProviderID, baseURL: String) -> Bool {
+        guard provider != .custom, provider != .local else { return false }
+        guard let mine = host(of: baseURL), let official = host(of: preset(provider).baseURL) else { return false }
+        return mine == official
+    }
+
     /// One Keychain slot per (service, host): changing the address never sends an old key to a new server.
     public static func keyAccount(provider: ProviderID, baseURL: String) -> String {
         let host = host(of: baseURL) ?? host(of: preset(provider).baseURL) ?? "unknown"
