@@ -131,6 +131,37 @@ private final class SpeechRig: Sendable {
 
 @Suite("Локальный голос, захват и шум", .serialized)
 struct AstraAudioTests {
+    /// Called by the serialized URLProtocol suite. A false acoustic start would
+    /// reach a real provider implementation with a retry and fallback armed.
+    static func rejectedInput(using provider: any ModelProvider) async throws {
+        let rig = await SpeechRig()
+        rig.rt.useModel(provider: provider, speed: .fast, observesAfterActions: true)
+        await rig.rt.modelAgent?.warmUp()
+        rig.text.withLock { $0 = "Расскажи про звёзды" }
+        let epoch = await rig.rt.engine.stopEpoch
+        let negatives = try AstraPCM.rejected()
+        for (_, samples) in negatives {
+            try await rig.vc.startListening(pushToTalk: true, using: rig.mic.start)
+            rig.mic.feed(samples)
+            await rig.vc.finishNow()
+        }
+        #expect(rig.decodes.withLock { $0.isEmpty })
+        let stray = [".", "Д.", "О.", "O.", "Да.", "Эм.", "Ну, так."]
+        for fragment in stray {
+            rig.text.withLock { $0 = fragment }
+            try await rig.vc.startListening(pushToTalk: true, using: rig.mic.start)
+            rig.mic.feed(AstraPCM.voice(4_096))
+            await rig.vc.finishNow()
+        }
+        #expect(rig.decodes.withLock { $0.count } == stray.count)
+        let outcomes = rig.outcomes.withLock { $0 }
+        #expect(outcomes.count == negatives.count + stray.count)
+        #expect(outcomes.allSatisfy { $0.execution == nil && !$0.triggeredEarly && !$0.answeredConfirmation })
+        #expect(await rig.rt.engine.stopEpoch == epoch)
+        #expect(rig.effects == 0 && rig.questions.withLock { $0 } == 0)
+        await rig.vc.stopListening()
+    }
+
     @Test func acousticRejections() async throws {
         let rig = await SpeechRig()
         // Intentional startup gets its own count. No negative input may touch either transport afterwards.

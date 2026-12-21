@@ -209,6 +209,37 @@ struct ProviderWireReplayTests {
         #expect(ScriptedHTTP.seen.count == 3)
     }
 
+    @Test("Astra — шум и короткие фрагменты до настоящего транспорта не доходят")
+    func countAstraNoiseAtTransport() async throws {
+        let cap = try #require(ModelAttemptBudget(calls: 8, cents: 8, reserveCents: 1))
+        let http = session()
+        defer { http.invalidateAndCancel() }
+        ScriptedHTTP.reset([
+            .init(status: 200, body: "{}"),
+            .init(status: 400, body: #"{"error":{"message":"tool_choice required is not supported for this model"}}"#),
+            .init(status: 429, body: "{}"), .init(status: 200, body: replyStream)
+        ])
+        let first = OpenAICompatibleProvider(apiKey: "fixture", model: "m", baseURL: "https://a.invalid/v1",
+                                             providerID: .custom, session: http)
+        let second = OpenAICompatibleProvider(apiKey: "fixture", model: "m", baseURL: "https://b.invalid/v1",
+                                              providerID: .custom, session: http)
+        first.attemptBudget.withLock { $0 = cap }
+        second.attemptBudget.withLock { $0 = cap }
+        let pair = FallbackProvider(primary: first, secondary: second)
+        let switches = Guarded(0)
+        pair.onSwitch = { _, _ in switches.withLock { $0 += 1 } }
+        try await AstraAudioTests.rejectedInput(using: pair)
+        #expect(ScriptedHTTP.seen.map(\.method) == ["GET"])
+        #expect(cap.counts.attempts == 1 && cap.counts.warmups == 1 && cap.counts.retries == 0)
+        #expect(switches.withLock { $0 } == 0)
+
+        // Positive control. The very next request consumes the armed retry and fallback.
+        #expect(replyText(try await ask(pair)) == "Привет, мир")
+        #expect(ScriptedHTTP.seen.map(\.method) == ["GET", "POST", "POST", "POST"])
+        #expect(ScriptedHTTP.seen.last?.url == "https://b.invalid/v1/chat/completions")
+        #expect(cap.counts.attempts == 4 && cap.counts.retries == 1 && switches.withLock { $0 } == 1)
+    }
+
     @Test("a shared ceiling is atomic under concurrent streams")
     func atomicLimit() async throws {
         #expect(ModelAttemptBudget(calls: 0, cents: 10, reserveCents: 1) == nil)
