@@ -534,6 +534,8 @@ public final class CommandLibrary: Sendable {
                 continue
             }
             switch spec.type {
+            case "url" where !OpenTargetSafety.isAllowed(raw):
+                return .failure("Такую ссылку не открываю: \(raw.prefix(60))")
             case "text", "query", "word", "url", "expr":
                 bindings[name] = SlotBinding(value: raw, display: raw, raw: raw)
             case "app" where catalog.app(bundleID: raw) != nil:
