@@ -93,6 +93,11 @@ public final class SettingsModel: ObservableObject {
         }
     }
     @Published public var cursorSpeed: CursorSpeed { didSet { CursorSpeed.stored = cursorSpeed } }
+    /// The same preference the menu item flips; turning it off silences at once.
+    @Published public var soundsEnabled: Bool { didSet { if soundsEnabled != oldValue { Sounds.enabled = soundsEnabled } } }
+    /// Refused access that costs a feature, and whether Esc Esc can be heard (the first page).
+    @Published private(set) var missingAccess: [PermissionKind] = []
+    @Published private(set) var escStops = true
     @Published public var visibleInRecordings: Bool { didSet { RecordingVisibility.stored = visibleInRecordings } }
     @Published public var showActions: Bool { didSet { ShowActions.stored = showActions } }
     @Published public var providerEnabled: Bool { didSet { saveModel() } }
@@ -179,6 +184,7 @@ public final class SettingsModel: ObservableObject {
         pillIdleMode = PillIdleMode.stored
         micWarm = MicWarmPolicy.stored
         cursorSpeed = CursorSpeed.stored
+        soundsEnabled = Sounds.enabled
         visibleInRecordings = RecordingVisibility.stored
         showActions = ShowActions.stored
         providerEnabled = m.providerEnabled
@@ -366,6 +372,12 @@ public final class SettingsModel: ObservableObject {
             primary.refreshKey()
             secondary.refreshKey()
         }
+        if selectedTab == .general {
+            let missing = [PermissionKind.microphone, .accessibility].filter { PermissionCenter.shared.status($0) == .denied }
+            if missing != missingAccess { missingAccess = missing }
+            let heard = PermissionCenter.shared.status(.inputMonitoring) == .granted
+            if heard != escStops { escStops = heard }
+        }
         if selectedTab == .permissions {
             let current = [PermissionKind.microphone, .accessibility, .inputMonitoring, .screenRecording]
                 .map { ($0, PermissionCenter.shared.status($0)) }
@@ -464,23 +476,25 @@ public struct SettingsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public static let windowSize = CGSize(width: 860, height: 620)
+    /// Behind the content while the window resizes.
+    public static var windowBackground: NSColor { SettingsInk.nsColor((0.992, 0.988, 0.980), (0.110, 0.108, 0.104)) }
     public init(model: SettingsModel) { self.model = model }
 
     public var body: some View {
         HStack(spacing: 0) {
             sidebar
-                .frame(width: 222)
+                .frame(width: 196)
                 .background(SettingsInk.sidebar)
             SettingsInk.border.frame(width: 1)
             VStack(alignment: .leading, spacing: 0) {
                 Text(model.selectedTab.title)
-                    .font(.system(size: 25, weight: .semibold))
+                    .font(.system(size: 22, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
                     .padding(.top, 41)
-                    .padding(.bottom, 23)
-                    .padding(.horizontal, 36)
+                    .padding(.bottom, 20)
+                    .padding(.horizontal, 32)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 25) {
+                    VStack(alignment: .leading, spacing: 22) {
                         switch model.selectedTab {
                         case .general: generalTab
                         case .vision: VisionSettings(model: model)
@@ -492,8 +506,8 @@ public struct SettingsView: View {
                         case .permissions: permissionsTab
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 36)
+                    .frame(maxWidth: 640, alignment: .leading)
+                    .padding(.horizontal, 32)
                     .padding(.bottom, 32)
                 }
                 .id(model.selectedTab)
@@ -502,18 +516,21 @@ public struct SettingsView: View {
         }
         .frame(minWidth: 800, idealWidth: Self.windowSize.width, maxWidth: .infinity,
                minHeight: 510, idealHeight: Self.windowSize.height, maxHeight: .infinity)
-        .background(Color.white)
+        .background(SettingsInk.canvas)
         .ignoresSafeArea(.container, edges: .top)
         .foregroundStyle(SettingsInk.text)
-        .tint(SettingsInk.text)
-        .environment(\.colorScheme, .light)
+        .tint(SettingsInk.accent)
         .onAppear { model.startWatching() }
+        // Back from System Settings: what was missing may be granted now.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refresh(includeKeychain: false)
+        }
         .onChange(of: model.selectedTab) { _, _ in model.startWatching() }
         .onChange(of: model.providerEnabled) { _, enabled in
             if enabled && model.selectedTab == .model { model.refresh() }
         }
         .onDisappear { model.stopWatching() }
-        .sheet(isPresented: $model.showPlans) { PlansSheet(model: model).preferredColorScheme(.light) }
+        .sheet(isPresented: $model.showPlans) { PlansSheet(model: model) }
         .alert("Очистить историю?", isPresented: $model.confirmClear) {
             Button("Отмена", role: .cancel) {}
             Button("Очистить", role: .destructive, action: model.clearHistory)
@@ -523,20 +540,23 @@ public struct SettingsView: View {
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2) {
             Text("Настройки")
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(SettingsInk.muted)
                 .padding(.top, 46)
-                .padding(.bottom, 16)
-                .padding(.leading, 13)
-            ForEach(SettingsTab.allCases) { tab in
-                if tab == .privacy { Divider().padding(.vertical, 10).padding(.horizontal, 10) }
+                .padding(.bottom, 12)
+                .padding(.leading, 10)
+            ForEach(Array(SettingsTab.allCases.enumerated()), id: \.element) { index, tab in
+                if tab == .privacy { Divider().padding(.vertical, 8).padding(.horizontal, 8) }
                 SettingsNavigationRow(tab: tab, selected: model.selectedTab == tab) {
                     guard tab != model.selectedTab else { return }
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
                         model.selectedTab = tab
                     }
                 }
+                .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                .help("⌘\(index + 1)")
             }
             Spacer()
             HStack(spacing: 9) {
@@ -551,13 +571,14 @@ public struct SettingsView: View {
                     }
                 }
             }
-            .padding(.horizontal, 11)
-            .padding(.bottom, 21)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 18)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
     }
 
     @ViewBuilder private var generalTab: some View {
+        SettingsAttention(model: model)
         SettingsBlock("Запуск") {
             SettingsLine("Открыть SkyDrive", model.hotkeyProblem ?? "Вызвать или свернуть панель") {
                 HStack(spacing: 9) {
@@ -602,16 +623,38 @@ public struct SettingsView: View {
                 }.labelsHidden().frame(width: 143)
             }
         }
+        SettingsBlock("Звуки") {
+            SettingsLine("Звуки SkyDrive", "Команда принята, готово, нужен ответ, не вышло") {
+                HStack(spacing: 10) {
+                    Menu("Прослушать") {
+                        ForEach(Self.cues, id: \.0) { cue, name in
+                            Button(name) { Sounds.director.preview(cue) }
+                        }
+                    }
+                    .fixedSize()
+                    .disabled(!model.soundsEnabled)
+                    Toggle("Звуки SkyDrive", isOn: $model.soundsEnabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+            }
+        }
         SettingsBlock("Быстрые клавиши") {
             SettingsLine("Переключить голос и текст в панели") {
                 HStack(spacing: 4) { SettingsKey("⌘"); SettingsKey("D") }
             }
             Divider()
-            SettingsLine("Остановить задачу") {
+            SettingsLine("Остановить задачу", model.escStops ? nil
+                         : "Для Esc Esc нужен «Мониторинг ввода». «Стоп» в островке и меню работает и без него.") {
                 HStack(spacing: 4) { SettingsKey("esc"); SettingsKey("esc") }
             }
         }
     }
+
+    private static let cues: [(SoundCue, String)] = [
+        (.heard, "Команда принята"), (.done, "Готово"), (.question, "Нужен ответ"), (.error, "Не вышло"),
+        (.sticker, "Заметка на экране"), (.callStart, "Начало разговора"), (.callEnd, "Конец разговора"),
+    ]
 
     @ViewBuilder private var actionsTab: some View {
         SettingsBlock("На экране") {
@@ -697,9 +740,11 @@ public struct SettingsView: View {
                     if item.status == .granted {
                         Label("Разрешено", systemImage: "checkmark.circle.fill")
                             .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(Color(red: 0.09, green: 0.47, blue: 0.31))
+                            .foregroundStyle(SettingsInk.good)
                     } else {
-                        Button("Разрешить…") { model.open(item.kind) }
+                        // A refused microphone can only be switched back in System Settings; the rest asks there too.
+                        let refused = item.kind == .microphone && item.status == .denied
+                        Button(refused ? "Открыть настройки macOS" : "Разрешить…") { model.open(item.kind) }
                             .buttonStyle(SettingsActionStyle(primary: true))
                             .accessibilityLabel("Разрешить — \(item.kind.title)")
                     }
@@ -713,6 +758,10 @@ public struct SettingsView: View {
             SettingsSwitch("Внешняя модель", model.providerEnabled
                            ? "Для запросов, которые не удалось выполнить локально"
                            : "Сейчас работают только локальные команды", $model.providerEnabled)
+            Divider()
+            SettingsLine("Что уходит с Mac", model.providerEnabled
+                         ? "Модели: текст команды, недавний диалог, названия приложений, а для вопросов об экране — текст или снимок активного окна; профиль, если он включён. Голос распознаётся на этом Mac."
+                         : "Ваши команды и голос остаются на этом Mac.") { EmptyView() }
             if model.providerEnabled {
                 Divider()
                 SettingsLine("Режим ответа") {

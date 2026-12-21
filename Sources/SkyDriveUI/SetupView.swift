@@ -188,27 +188,36 @@ public struct SetupView: View {
         live = !appeared
     }
 
+    /// The whole list on a tall screen, less on a short one.
+    private static var height: CGFloat { min(744, max(520, (NSScreen.main?.visibleFrame.height ?? 752) - 8)) }
+
     public var body: some View {
         ZStack {
             VisualEffectBackdrop(material: .underWindowBackground).ignoresSafeArea()
             VStack(spacing: 0) {
-                header
-                    .padding(.top, 34)
-                    .padding(.bottom, 18)
-                tryField
-                    .padding(.bottom, 14)
-                VStack(spacing: 14) {
-                    group(SetupItem.allCases.filter(\.isRecommended), offset: 0)
-                    group(SetupItem.allCases.filter { !$0.isRecommended }, offset: 3)
+                // On a short screen the list scrolls; the way forward stays in sight.
+                ScrollView(.vertical) {
+                    VStack(spacing: 0) {
+                        header
+                            .padding(.top, 34)
+                            .padding(.bottom, 18)
+                        tryField
+                            .padding(.bottom, 14)
+                        VStack(spacing: 14) {
+                            group(SetupItem.allCases.filter(\.isRecommended), offset: 0)
+                            group(SetupItem.allCases.filter { !$0.isRecommended }, offset: 3)
+                        }
+                    }
                 }
-                Spacer(minLength: 16)
+                .scrollBounceBehavior(.basedOnSize)
                 CardPillButton(title: model.recommendedReady ? "Начать" : "Попробовать сейчас", prominent: true, minWidth: 220, height: 38) { model.finish() }
+                    .padding(.top, 16)
                     .padding(.bottom, 26)
                     .animation(.easeOut(duration: 0.2), value: model.recommendedReady)
             }
             .padding(.horizontal, 28)
         }
-        .frame(width: 560, height: 744)
+        .frame(width: 560, height: Self.height)
         .onAppear {
             guard live else { return }
             model.startWatching()

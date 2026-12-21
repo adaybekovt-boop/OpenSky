@@ -1,13 +1,30 @@
+import AppKit
 import SwiftUI
 
-/// Shared controls for the white settings window. Keep AppKit switches, pickers
-/// and text fields for keyboard interaction and VoiceOver.
+/// Shared controls for the settings window: warm white first, the same roles stay legible on a dark Mac.
+/// Keep AppKit switches, pickers and text fields for keyboard interaction and VoiceOver.
 enum SettingsInk {
-    static let text = Color(white: 0.115)
-    static let muted = Color(white: 0.395)
-    static let border = Color(white: 0.895)
-    static let sidebar = Color(white: 0.968)
-    static let selected = Color(white: 0.902)
+    typealias RGB = (CGFloat, CGFloat, CGFloat)
+
+    static let canvas = color((0.992, 0.988, 0.980), (0.110, 0.108, 0.104))
+    static let sidebar = color((0.961, 0.953, 0.938), (0.145, 0.141, 0.134))
+    static let card = color((1, 1, 1), (0.152, 0.149, 0.143))
+    static let text = color((0.115, 0.110, 0.102), (0.925, 0.918, 0.902))
+    static let muted = color((0.400, 0.388, 0.368), (0.665, 0.652, 0.628))
+    static let border = color((0.898, 0.886, 0.866), (0.262, 0.256, 0.244))
+    static let selected = color((0.912, 0.898, 0.874), (0.232, 0.226, 0.214))
+    /// The one accent: switches, links, the selected page.
+    static let accent = color((0.160, 0.360, 0.680), (0.540, 0.690, 0.960))
+    static let good = color((0.090, 0.450, 0.300), (0.450, 0.800, 0.600))
+
+    static func nsColor(_ light: RGB, _ dark: RGB) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let v = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: v.0, green: v.1, blue: v.2, alpha: 1)
+        }
+    }
+
+    private static func color(_ light: RGB, _ dark: RGB) -> Color { Color(nsColor: nsColor(light, dark)) }
 }
 
 struct SettingsNavigationRow: View {
@@ -19,20 +36,22 @@ struct SettingsNavigationRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 11) {
+            HStack(spacing: 9) {
                 Image(systemName: tab.symbol)
-                    .font(.system(size: 15, weight: .regular))
-                    .frame(width: 19)
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(selected ? SettingsInk.accent : SettingsInk.muted)
+                    .frame(width: 18)
                     .accessibilityHidden(true)
                 Text(tab.title)
-                    .font(.system(size: 13.5, weight: selected ? .medium : .regular))
+                    .font(.system(size: 13, weight: selected ? .medium : .regular))
+                    .lineLimit(1).minimumScaleFactor(0.85)
                 Spacer(minLength: 0)
             }
             .foregroundStyle(SettingsInk.text)
-            .padding(.horizontal, 12)
-            .frame(height: 37)
-            .background(selected ? SettingsInk.selected : hover.active ? Color.black.opacity(0.04) : .clear,
-                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .background(selected ? SettingsInk.selected : hover.active ? SettingsInk.selected.opacity(0.5) : .clear,
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -58,8 +77,8 @@ struct SettingsBlock<Content: View>: View {
             VStack(alignment: .leading, spacing: 0) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 17)
-                .background(.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .background(SettingsInk.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(SettingsInk.border, lineWidth: 1).allowsHitTesting(false))
         }
     }
@@ -80,6 +99,7 @@ struct SettingsLine<Control: View>: View {
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.system(size: 13.5, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
                 if let detail {
                     Text(detail)
                         .font(.system(size: 12))
@@ -126,10 +146,10 @@ struct SettingsActionStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(primary ? Color.white : SettingsInk.text)
+            .foregroundStyle(primary ? SettingsInk.canvas : SettingsInk.text)
             .padding(.horizontal, 12)
             .frame(minHeight: 28)
-            .background(primary ? SettingsInk.text : Color.white,
+            .background(primary ? SettingsInk.text : SettingsInk.card,
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(primary ? Color.clear : SettingsInk.border))

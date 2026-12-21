@@ -485,7 +485,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if let settingsModel { settingsModel.visibleInRecordings = on } else { RecordingVisibility.stored = on }
     }
 
-    @objc private func toggleSounds() { Sounds.enabled.toggle() }
+    @objc private func toggleSounds() {
+        if let settingsModel { settingsModel.soundsEnabled.toggle() } else { Sounds.enabled.toggle() }
+    }
 
     /// One click between «модель разрешена» and «только то, что умеет сам Mac»: nothing leaves the computer.
     @objc private func toggleOffline() {
@@ -522,8 +524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             let host = NSHostingController(rootView: SettingsView(model: model))
             let w = NSWindow(contentViewController: host)
             w.title = "Настройки"
-            w.appearance = NSAppearance(named: .aqua)
-            w.backgroundColor = .white
+            w.backgroundColor = SettingsView.windowBackground
             w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             w.contentMinSize = NSSize(width: 800, height: 510)
             w.titlebarAppearsTransparent = true

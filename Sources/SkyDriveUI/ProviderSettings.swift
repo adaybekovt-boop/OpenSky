@@ -223,8 +223,8 @@ private struct Badge: View {
             .font(.system(size: 10.5, weight: .medium))
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
-            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-            .foregroundStyle(Color.accentColor)
+            .background(Capsule().fill(SettingsInk.accent.opacity(0.14)))
+            .foregroundStyle(SettingsInk.accent)
     }
 }
 
