@@ -99,3 +99,15 @@ if [[ "${SKYDRIVE_ZIP:-0}" == "1" ]]; then
     /usr/bin/ditto -c -k --keepParent "$APP_DIR" "$ZIP"
     echo "Release archive: $ZIP"
 fi
+
+# A disk image for people who download by hand: SkyDrive-<version>.dmg (the app and a link to Applications).
+if [[ "${SKYDRIVE_ZIP:-0}" == "1" ]]; then
+    DMG="$ROOT_DIR/build/SkyDrive-$VERSION.dmg"
+    STAGE="$(mktemp -d)"
+    cp -R "$APP_DIR" "$STAGE/"
+    ln -s /Applications "$STAGE/Applications"
+    rm -f "$DMG"
+    /usr/bin/hdiutil create -volname "SkyDrive $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" > /dev/null
+    rm -rf "$STAGE"
+    echo "Disk image: $DMG"
+fi
