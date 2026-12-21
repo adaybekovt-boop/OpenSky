@@ -57,6 +57,15 @@ public enum SettingsTab: String, CaseIterable, Identifiable {
         case .permissions: return "lock.shield"
         }
     }
+    /// The colour of the tile behind the symbol in the sidebar, as in System Settings.
+    var tint: Color {
+        switch self {
+        case .general: return Color(red: 0.45, green: 0.47, blue: 0.52)
+        case .model: return Color(red: 0.55, green: 0.36, blue: 0.96)
+        case .routines: return Color(red: 1.0, green: 0.58, blue: 0.0)
+        case .permissions: return Color(red: 0.20, green: 0.68, blue: 0.35)
+        }
+    }
 }
 
 /// The values behind the settings window. Every change is applied at once; the key only goes to the Keychain.
@@ -371,32 +380,55 @@ public struct SettingsView: View {
     public init(model: SettingsModel) { self.model = model }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            Picker("", selection: $model.selectedTab) {
-                ForEach(SettingsTab.allCases) { tab in
-                    Label(tab.title, systemImage: tab.symbol).tag(tab)
+        HStack(spacing: 0) {
+            sidebar
+            Divider()
+            VStack(alignment: .leading, spacing: 0) {
+                Text(model.selectedTab.title)
+                    .font(.system(size: 20, weight: .semibold))
+                    .padding(.horizontal, 24)
+                    .padding(.top, 40)
+                    .padding(.bottom, 2)
+                Group {
+                    switch model.selectedTab {
+                    case .general: generalTab
+                    case .model: modelTab
+                    case .routines: routinesTab
+                    case .permissions: permissionsTab
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 20)
-            .padding(.top, 14)
-            .padding(.bottom, 6)
-
-            Group {
-                switch model.selectedTab {
-                case .general: generalTab
-                case .model: modelTab
-                case .routines: routinesTab
-                case .permissions: permissionsTab
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 560, height: 728)
+        .ignoresSafeArea(.container, edges: .top)
+        .frame(width: 780, height: 700)
         .onAppear { model.startWatching() }
         .onDisappear { model.stopWatching() }
         .sheet(isPresented: $model.showPlans) { PlansSheet(model: model) }
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable().interpolation(.high)
+                    .frame(width: 34, height: 34)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("SkyDrive").font(.system(size: 14, weight: .semibold))
+                    Text(AppVersion.current?.description ?? "").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 44)              // under the window buttons
+            .padding(.bottom, 14)
+            ForEach(SettingsTab.allCases) { tab in
+                SidebarRow(tab: tab, selected: model.selectedTab == tab) { model.selectedTab = tab }
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 10)
+        .frame(width: 200)
+        .background(VisualEffectBackdrop(material: .sidebar).ignoresSafeArea())
     }
 
     private var generalTab: some View {
@@ -707,5 +739,33 @@ struct RoutineStepRow: View {
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("Убрать действие")
         }
+    }
+}
+
+
+/// One line of the settings sidebar: a coloured tile with the symbol and the name; the chosen one is highlighted.
+private struct SidebarRow: View {
+    let tab: SettingsTab
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: tab.symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 24, height: 24)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(tab.tint.gradient))
+                Text(tab.title).font(.system(size: 13, weight: selected ? .semibold : .regular))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(selected ? Color.accentColor.opacity(0.18) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

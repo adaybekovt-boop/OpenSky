@@ -281,7 +281,7 @@ public final class NotchPill {
         }
     }
 
-    /// A run began or ended: after one that ended, the oval folds back to compact (or hides).
+    /// A run began or ended: after one that ended the oval stays open and ready for the next command.
     public func phaseChanged(_ phase: AgentPhase) {
         updateGlassAppearance(phase: phase, listening: viewModel.isListening)
         guard state.isExpanded else { return }
@@ -294,18 +294,11 @@ public final class NotchPill {
         case .listening:
             hideWork?.cancel(); hideWork = nil
         case .idle:
+            // The capsule stays open after a command: the next one is typed or said right away. Esc or the hotkey closes it.
             guard hadWork else { return }
             state.completed = true
-            hideWork?.cancel()
-            let work = DispatchWorkItem { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, !self.viewModel.isListening, !self.viewModel.isStartingVoice, !self.viewModel.voiceSessionActive,
-                          self.viewModel.agentPhase == .idle, self.viewModel.uiState != .running else { return }
-                    self.hide()
-                }
-            }
-            hideWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: work)
+            hideWork?.cancel(); hideWork = nil
+            if !viewModel.isListening { viewModel.inputText = "" }
         }
     }
 
@@ -678,7 +671,7 @@ struct PillView: View {
     }
 }
 
-/// The agent itself: a small glassy orb whose colour and motion say what it is doing.
+/// The agent itself: our logo, whose glow and motion say what it is doing.
 /// Idle it is still (no timers); listening it breathes; working a ring runs around it in the render server.
 struct AgentOrb: View {
     enum Mood: Equatable { case idle, listening, working, slow, waiting, error, done }
@@ -694,20 +687,26 @@ struct AgentOrb: View {
         }
     }
 
+    /// Our own logo (the app icon), with the mood as a glow behind it and a small badge for «done» and «error».
     private var core: some View {
-        ZStack {
-            Circle().fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
-            // A soft highlight: reads as a sphere, not a flat dot.
-            Circle()
-                .fill(RadialGradient(colors: [.white.opacity(0.55), .white.opacity(0)], center: UnitPoint(x: 0.32, y: 0.28), startRadius: 0, endRadius: 9))
-            if mood == .done {
-                Image(systemName: "checkmark").font(.system(size: 9.5, weight: .heavy)).foregroundStyle(.white)
-            } else if mood == .error {
-                Image(systemName: "exclamationmark").font(.system(size: 9.5, weight: .heavy)).foregroundStyle(.white)
+        ZStack(alignment: .bottomTrailing) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 22, height: 22)
+                .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+            if mood == .done || mood == .error {
+                Image(systemName: mood == .done ? "checkmark" : "exclamationmark")
+                    .font(.system(size: 7, weight: .heavy))
+                    .foregroundStyle(.white)
+                    .frame(width: 11, height: 11)
+                    .background(Circle().fill(colors.last ?? .gray))
+                    .offset(x: 3, y: 3)
             }
         }
-        .frame(width: 20, height: 20)
-        .shadow(color: (colors.last ?? .clear).opacity(mood == .idle ? 0.35 : 0.6), radius: mood == .idle ? 4 : 7)
+        .frame(width: 22, height: 22)
+        .shadow(color: (colors.last ?? .clear).opacity(mood == .idle ? 0.30 : 0.65), radius: mood == .idle ? 3 : 7)
     }
 
     var body: some View {

@@ -471,7 +471,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             let host = NSHostingController(rootView: SettingsView(model: model))
             let w = NSWindow(contentViewController: host)
             w.title = "Настройки"
-            w.styleMask = [.titled, .closable]
+            // The sidebar runs up under a transparent title bar, as in System Settings.
+            w.styleMask = [.titled, .closable, .fullSizeContentView]
+            w.titlebarAppearsTransparent = true
+            w.titleVisibility = .hidden
             w.isReleasedWhenClosed = false
             w.delegate = self
             w.center()

@@ -52,7 +52,7 @@ public enum UIFrames {
 
             // Windows.
             let settings = SettingsView(model: SettingsModel(viewModel: vm))
-            out += try saveWindow(AnyView(settings), "settings_\(suffix)", dark: dark, size: CGSize(width: 560, height: 728), to: directory)
+            out += try saveWindow(AnyView(settings), "settings_\(suffix)", dark: dark, size: CGSize(width: 780, height: 700), to: directory)
             vm.scanDone = 214; vm.scanTotal = 361
             out += try saveWindow(AnyView(StickerView(text: "Сегодня −12°, ветер. Надень шапку и тёплую куртку", tilt: -3)),
                                   "sticker_\(suffix)", dark: dark, size: CGSize(width: 260, height: 130), to: directory)

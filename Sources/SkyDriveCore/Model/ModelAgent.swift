@@ -353,7 +353,7 @@ public final class ModelAgent: Sendable {
         var current: (id: Int, task: Task<ExecutionOutcome, Never>)?
         var runCounter = 0
         var speed: ModelSpeed
-        var maxTurns = 4
+        var maxTurns = 8
         var maxTokens = 2048
     }
     private let state: Guarded<State>
@@ -434,6 +434,8 @@ public final class ModelAgent: Sendable {
         var lastInteractive: String?
         var emittedIDs: [String] = []
         var failure: Error?
+        /// This turn only asks «what next?» after steps that all worked: if it fails, what was done stands and the run is not a failure.
+        var followUp = false
 
         turns: for turn in 1...max(1, maxTurns) {
             if Task.isCancelled { break }
@@ -492,7 +494,7 @@ public final class ModelAgent: Sendable {
                 break turns
             } catch {
                 slowWatch.cancel(); events?.emit(.connection(slow: false))
-                failure = error
+                if !followUp { failure = error }
                 break turns
             }
             session.mark(.modelResponse, detail: "turn \(turn) stop=\(stop.rawValue) tools=\(tracked.count) in=\(usage.inputTokens) out=\(usage.outputTokens) cache_read=\(usage.cacheReadTokens) cache_write=\(usage.cacheWriteTokens)")
@@ -525,7 +527,13 @@ public final class ModelAgent: Sendable {
                     }
                 }
             }
-            if !needsAnswer || turn == maxTurns { break }
+            // A longer task goes on: steps that did something and no reply yet mean the model has not finished. It hears what
+            // happened and continues from the new state, until it replies (done) or the turns run out.
+            let finished = tracked.contains { $0.call.name == "reply" }
+            let acted = tracked.contains { $0.call.name != "reply" && $0.mapped.error == nil }
+            let goesOn = needsAnswer || (acted && !finished)
+            if !goesOn || turn == maxTurns { break }
+            followUp = !needsAnswer
 
             // The model asked to see something (snapshot, the user's answer) or a call was invalid: answer and continue.
             let ids = Set(tracked.compactMap { $0.mapped.error == nil ? $0.mapped.resultStepID : nil })
@@ -566,7 +574,8 @@ public final class ModelAgent: Sendable {
                 }
             }
             messages.append(ModelMessage(role: .assistant, blocks: assistant))
-            messages.append(ModelMessage(role: .user, blocks: results + pictures))
+            let nudge: [ModelBlock] = needsAnswer ? [] : [.text("Done so far. If the user's request is complete, call reply with a few words; otherwise do the next step (window_snapshot shows the window as it is now).")]
+            messages.append(ModelMessage(role: .user, blocks: results + pictures + nudge))
         }
 
         if let failure, !(failure is CancellationError) {

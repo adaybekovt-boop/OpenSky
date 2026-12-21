@@ -48,7 +48,9 @@ struct AgentToolsEngineTests {
         let out = await a.run(text: "нажми поиск")
         #expect(out.trace.status == .succeeded)
         #expect(mock.clickedRefs == [2])
-        #expect(stub.requests.count == 1)
+        // The click is not followed by a reply, so the model is asked once more what is next (the stub has nothing more:
+        // that ask fails quietly and the click stands).
+        #expect(stub.requests.count == 2)
     }
 
     @Test("several equal matches go back to the model as refs, and its click lands on the one it chose")
@@ -59,8 +61,8 @@ struct AgentToolsEngineTests {
         ], elements: [SnapshotElement(ref: 4, axRole: "AXButton", russianRole: "кнопка", title: "Подробнее"),
                       SnapshotElement(ref: 9, axRole: "AXButton", russianRole: "кнопка", title: "Подробнее")])
         _ = await a.run(text: "нажми подробнее у второго")
-        #expect(stub.requests.count == 2)
-        let answer = try #require(stub.requests.last?.messages.last)
+        #expect(stub.requests.count == 3)          // the list, the chosen click, then «what next?»
+        let answer = try #require(stub.requests[1].messages.last)
         let text = answer.blocks.compactMap { b -> String? in if case .toolResult(_, let c, _) = b { return c } else { return nil } }.joined()
         #expect(text.contains("ambiguous") && text.contains("@4") && text.contains("@9") && text.contains("tool_data"))
         #expect(mock.clickedRefs == [9])
