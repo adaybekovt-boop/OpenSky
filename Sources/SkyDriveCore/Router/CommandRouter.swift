@@ -222,9 +222,9 @@ public struct CommandRouter: Sendable {
             let own = Self.patternWords(m.pattern)
             for b in m.bindings.values where RuMorph.tokenize(b.raw).contains(where: { Self.hedges.contains($0.norm) && !own.contains($0.norm) }) { return true }
         }
-        // Tab commands drive Chromium browsers only.
+        // Tab commands drive the Chromium browsers and Safari (it has its own backend); Firefox has none.
         if m.command.steps.contains(where: { $0.op.hasPrefix("br.") }),
-           ["safari", "firefox", "файрфокс", "фаерфокс"].contains(where: { normalized.contains($0) }) { return true }
+           ["firefox", "файрфокс", "фаерфокс"].contains(where: { normalized.contains($0) }) { return true }
         return false
     }
 

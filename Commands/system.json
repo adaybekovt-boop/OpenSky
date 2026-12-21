@@ -298,7 +298,9 @@
         "(sound|audio|volume|speakers) (off|muted|mute)",
         "(silence|silent mode|quiet mode|no sound|mute mode)",
         "(выруби|вырубай|вырубить|заглуши) весь звук [на маке|на компе|на ноуте]",
-        "(выруби|вырубай|вырубить) звук"
+        "(выруби|вырубай|вырубить) звук",
+        "(мьютни|замьютни|мьють|мьюти|замуть) [звук|звуки|всё|все|мак|компьютер|колонки]",
+        "(сделай|поставь|включи|вруби|врубай) (мьют|мют|мут)"
       ],
       "steps": [
         {
@@ -328,7 +330,9 @@
         "(turn|switch|put) [the] (sound|audio|volume|speakers) (back on|on|back)",
         "(turn on|switch on|enable|restore|bring back|put back) [the] (sound|audio|volume|speakers)",
         "(sound|audio|volume|speakers) (on|back on|back|enabled)",
-        "(unmute|un mute) [the] [sound|audio|volume|speakers|mac|computer|macbook|laptop|system|it]"
+        "(unmute|un mute) [the] [sound|audio|volume|speakers|mac|computer|macbook|laptop|system|it]",
+        "(размьють|размьюти|размьютни|анмьют|анмьютни|анмьють|размуть) [звук|звуки|всё|все|мак|компьютер|колонки]",
+        "(выключи|отключи|убери|сними) (мьют|мют|мут)"
       ],
       "steps": [
         {
@@ -595,7 +599,8 @@
         "(go|switch|turn) dark",
         "(set|switch|change) [the] (theme|appearance|mode) to (dark|night)",
         "make (it|everything|the mac|the screen|the system|the interface) dark",
-        "(dark|night) (mode|theme) (on|enable|enabled)"
+        "(dark|night) (mode|theme) (on|enable|enabled)",
+        "(включи|врубай|вруби|включай|переключи на|переключись на|поставь|сделай|давай|активируй) [мне] (дарк|дарк мод|дарк мода|дарк тему|дарк тема|дарк режим|даркмод|dark mode|dark)"
       ],
       "steps": [
         {
@@ -633,7 +638,8 @@
         "(go|switch|turn) light",
         "(set|switch|change) [the] (theme|appearance|mode) to (light|day)",
         "make (it|everything|the mac|the screen|the system|the interface) light",
-        "(light|day) (mode|theme) (on|enable|enabled)"
+        "(light|day) (mode|theme) (on|enable|enabled)",
+        "(включи|врубай|вруби|включай|переключи на|переключись на|поставь|сделай|давай|активируй) [мне] (лайт|лайт мод|лайт мода|лайт тему|лайт тема|лайт режим|лайтмод|light mode|light)"
       ],
       "steps": [
         {
@@ -1031,7 +1037,8 @@
         "(screenshot|screen shot|screen capture|screengrab|screen grab|screencap|print screen|printscreen) [now]",
         "(capture|grab|snap|shoot|photograph|take a picture of|take a photo of) [the|my|this] (screen|display|monitor|desktop)",
         "(screenshot|screen capture) (the screen|my screen|the display|full screen|full|whole screen|entire screen|everything)",
-        "(take|make|grab|capture) [a|the] (full|entire|whole|complete) (screenshot|screen|screen capture)"
+        "(take|make|grab|capture) [a|the] (full|entire|whole|complete) (screenshot|screen|screen capture)",
+        "(скринни|скриншотни|скринь|заскриншоть|скринить|скриншотнуть) [экран|весь экран|всё|все]"
       ],
       "steps": [
         {
@@ -1061,7 +1068,8 @@
         "(partial|selective|area|region|selection|custom|selected|cropped|part|portion) (screenshot|screen capture|screengrab|screencap|snip)",
         "(screenshot|screen capture|screengrab|screencap|snip|screen shot) (of|for) [a|an|the] (area|selection|region|part|portion|section|piece|selected area|selected region|selected part|part of the screen|portion of the screen|area of the screen|region of the screen|section of the screen)",
         "(capture|snip|crop|grab|snap|select) [a|an|the] (area|selection|region|part|portion|section|piece|rectangle|part of the screen|portion of the screen|area of the screen|region of the screen|section of the screen)",
-        "(screenshot|screen capture|snip) (area|selection|region|part|portion|section|part of the screen|a selection|an area|a region|a part|a section)"
+        "(screenshot|screen capture|snip) (area|selection|region|part|portion|section|part of the screen|a selection|an area|a region|a part|a section)",
+        "(скринни|скриншотни|скринь|заскриншоть|скринить|скриншотнуть) (область|часть|кусок|фрагмент|регион|выделение) [экрана]"
       ],
       "steps": [
         {
@@ -1089,7 +1097,8 @@
         "(take|make|grab|capture|get|do|snap|snag) [a|the] (screenshot|screen shot|screen capture|screengrab|screencap) of [the|this|my|that] [current|active|front|frontmost|top|open] (window|app|application|program)",
         "(screenshot|screen capture|screengrab|screencap|window screenshot|window capture) [of] [the|this|my|that] [current|active|front|frontmost|top|open] (window|app|application|program)",
         "(capture|grab|snap|screenshot|snip) [the|this|my|that] [current|active|front|frontmost|top|open] (window|app|application|program)",
-        "window (screenshot|capture|screen capture|screengrab|screencap|snapshot)"
+        "window (screenshot|capture|screen capture|screengrab|screencap|snapshot)",
+        "(скринни|скриншотни|скринь|заскриншоть|скринить|скриншотнуть) (окно|это окно|текущее окно|приложение)"
       ],
       "steps": [
         {
@@ -1677,6 +1686,81 @@
         }
       ],
       "origin": "curated"
+    },
+    {
+      "id": "screenshot.to_app",
+      "category": "system",
+      "title": "Скриншот в приложение",
+      "priority": 2,
+      "slots": {
+        "app": {
+          "type": "app"
+        }
+      },
+      "phrases": [
+        "(отправь|отправить|закинь|закинуть|кинь|кинуть|скинь|скинуть|перекинь|сбрось|сбросить|пришли|прислать|залей|залить|зашли|пошли|перешли|передай|send|share|put|drop|throw|push) [мне] (скриншот|скрин|скриншоты|скрины|снимок экрана|снимок|скрин шот|screenshot|screenshots|screen shot) [экрана|всего экрана|экран] (в|во|на|для|to|into|in|on) {app}",
+        "(в|во|на|to|into|in|on) {app} (отправь|закинь|кинь|скинь|перекинь|сбрось|пришли|залей|зашли|пошли|перешли|send|drop|throw|push) [мне] (скриншот|скрин|снимок экрана|снимок|screenshot)",
+        "(сделай|сделать|сними|сфоткай|заскринь|скриншотни|скринни|скринь|take) (скриншот|скрин|screenshot) [экрана] и (отправь|закинь|кинь|скинь|перекинь|сбрось|пришли|залей|зашли|пошли|перешли|send|drop|throw|push) [его|ее|её|это|it] (в|во|на|для|to|into|in|on) {app}"
+      ],
+      "steps": [
+        {
+          "id": "shot",
+          "op": "screenshot.take",
+          "args": {
+            "mode": "clipboard"
+          },
+          "caption": "Скриншот в буфер"
+        },
+        {
+          "id": "open",
+          "op": "app.open",
+          "args": {
+            "app": "{app}"
+          },
+          "after": [
+            "shot"
+          ],
+          "caption": "Открыть {app.display}"
+        }
+      ],
+      "say": "Скриншот в буфере, {app.display} открыт: вставь его (⌘V) и отправь"
+    },
+    {
+      "id": "screenshot.area_to_app",
+      "category": "system",
+      "title": "Область экрана в приложение",
+      "priority": 2,
+      "slots": {
+        "app": {
+          "type": "app"
+        }
+      },
+      "phrases": [
+        "(отправь|отправить|закинь|закинуть|кинь|кинуть|скинь|скинуть|перекинь|сбрось|сбросить|пришли|прислать|залей|залить|зашли|пошли|перешли|передай|send|share|put|drop|throw|push) [мне] (скриншот|скрин|снимок|кусок экрана|часть экрана|фрагмент экрана|screenshot) (области|части экрана|куска экрана|выделенной области|выбранной области|of an area|of a selection) (в|во|на|для|to|into|in|on) {app}",
+        "(отправь|закинь|кинь|скинь|перекинь|сбрось|пришли|залей|зашли|пошли|перешли|send|drop|throw|push) [мне] (область|часть|кусок|фрагмент) экрана (в|во|на|для|to|into|in|on) {app}"
+      ],
+      "steps": [
+        {
+          "id": "shot",
+          "op": "screenshot.take",
+          "args": {
+            "mode": "area_clipboard"
+          },
+          "caption": "Область в буфер"
+        },
+        {
+          "id": "open",
+          "op": "app.open",
+          "args": {
+            "app": "{app}"
+          },
+          "after": [
+            "shot"
+          ],
+          "caption": "Открыть {app.display}"
+        }
+      ],
+      "say": "Область в буфере, {app.display} открыт: вставь её (⌘V) и отправь"
     }
   ]
 }

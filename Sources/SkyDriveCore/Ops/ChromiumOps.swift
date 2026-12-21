@@ -5,7 +5,7 @@ struct ChromiumOps: OperationHandler {
     let ops = [
         "br.window", "br.window.close", "br.tab.new", "br.tab.close", "br.tabs.close", "br.tab.goto", "br.tab.step",
         "br.tab.pin", "br.tab.restore", "br.tab.nav", "br.tab.duplicate", "br.tab.copy_url", "br.tabs.list",
-        "br.tabs.reopen", "br.page.read", "br.tab.info",
+        "br.tabs.reopen", "br.page.read", "br.tab.info", "br.tabs.save_links",
     ]
 
     func tier(of op: OpCall) -> HandTier {
@@ -64,6 +64,10 @@ struct ChromiumOps: OperationHandler {
             return visibleTabs(all, ctx, frontOnly: true)
         case "others":
             return visibleTabs(all, ctx, frontOnly: true).filter { !$0.active }
+        case "duplicates":
+            // One tab of every page stays, the first one (front window first); the same address without its anchor and tracking marks.
+            let tabs = visibleTabs(all, ctx, frontOnly: false).sorted { ($0.windowIndex, $0.index) < ($1.windowIndex, $1.index) }
+            return TabURL.duplicateIndices(tabs.map(\.url)).map { tabs[$0] }
         default:
             let title = op.args["title"] ?? ""
             let site = op.args["site"] ?? ""
@@ -162,6 +166,7 @@ struct ChromiumOps: OperationHandler {
         switch op.args["scope"] ?? "all" {
         case "all": return "все в окне"
         case "others": return "кроме текущей"
+        case "duplicates": return "дубликаты"
         default:
             if let t = op.args["title"], !t.isEmpty { return "по слову «\(t)»" }
             if let s = op.args["site"], !s.isEmpty { return "сайт \(s)" }
@@ -300,6 +305,23 @@ struct ChromiumOps: OperationHandler {
             let text = Self.condense(raw, limit: Int(op.args["max"] ?? "") ?? 6000)
             return HandActionResult(tier: .appScript, summary: "Прочитана страница: \(active.title.prefix(40)) (\(text.count) симв.)",
                                     detail: "«\(active.title)» \(active.url)\n\(text)")
+
+        case "br.tabs.save_links":
+            // The pages of the front window as a new note in Notes: a title and a list. Nothing is closed or sent anywhere.
+            try requireRunning(app, ctx)
+            let tabs = visibleTabs(try await be.listTabs(bundleID: app.bundleID), ctx, frontOnly: true)
+            let pages = TabLinks.pages(tabs.map { (title: $0.title, url: $0.url) })
+            guard !pages.isEmpty else { throw HandError.actionFailed("В этом окне нет страниц, ссылки которых можно сохранить") }
+            let title = TabLinks.noteTitle(browser: app.displayName, date: Date())
+            let body = TabLinks.noteHTML(title: title, pages: pages)
+            ctx.markFirst()
+            _ = try await ctx.hands.script.runSource("""
+            tell application "Notes"
+              make new note at default account with properties {body:\(quoteAS(body))}
+            end tell
+            """, onFirstAction: ctx.onFirstAction)
+            let text = TabLinks.summary(count: pages.count, browser: app.displayName)
+            return HandActionResult(tier: .appScript, summary: text, detail: title, reply: text)
 
         case "br.tabs.list":
             try requireRunning(app, ctx)

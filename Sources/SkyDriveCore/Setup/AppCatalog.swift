@@ -43,6 +43,11 @@ public struct AppEntry: Codable, Sendable, Equatable, Identifiable {
             || lower.contains("operasoftware")
     }
 
+    /// A browser whose tabs can be listed and closed by a script (Chromium backend or SafariBackend): Chromium family and Safari.
+    public var isTabScriptable: Bool {
+        isChromium || bundleID.lowercased().contains("apple.safari")
+    }
+
     /// Any browser that opens a link: Chromium family, Safari, Firefox, DuckDuckGo, Orion.
     public var isWebBrowser: Bool {
         if isChromium { return true }

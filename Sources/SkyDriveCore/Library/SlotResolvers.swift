@@ -208,6 +208,7 @@ public struct SlotResolver: Sendable {
             }
             guard let m = found else { continue }
             if spec.kind == "chromium", !m.app.isChromium { continue }
+            if spec.kind == "tabbrowser", !m.app.isTabScriptable { continue }
             if spec.kind == "webbrowser", !m.app.isWebBrowser { continue }
             out.append(SlotCandidate(length: len, binding: SlotBinding(
                 value: m.app.bundleID, display: m.app.displayName, confidence: m.score,
@@ -217,7 +218,8 @@ public struct SlotResolver: Sendable {
         return out
     }
 
-    private func browserCandidates(toks: [Token], start: Int, kind: String = "chromium") -> [SlotCandidate] {
+    /// «в сафари» and «в браузере» for the tab commands: a Chromium browser or Safari (both have a tab backend).
+    private func browserCandidates(toks: [Token], start: Int, kind: String = "tabbrowser") -> [SlotCandidate] {
         var out = appCandidates(spec: SlotSpec(type: "app", kind: kind), toks: toks, start: start)
         let word = toks[start].norm
         if ["браузер", "браузере", "браузера", "браузеру", "browser", "броузер", "броузере"].contains(word) {

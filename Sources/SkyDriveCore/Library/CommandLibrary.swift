@@ -738,7 +738,7 @@ public final class CommandLibrary: Sendable {
     private func slotCardinality(_ spec: SlotSpec, catalog: AppCatalog) -> Cardinality {
         switch spec.type {
         case "app": return .finite(spec.kind == "chromium" ? max(1, catalog.entries.filter(\.isChromium).count) : catalog.entries.count)
-        case "browser": return .finite(max(1, catalog.entries.filter(\.isChromium).count) + 1)
+        case "browser": return .finite(max(1, catalog.entries.filter(\.isTabScriptable).count) + 1)
         case "apps": return .finite(catalog.entries.count * catalog.entries.count)
         case "site": return .finite(spec.kind == "search" ? tables.sites.filter { $0.search != nil }.count : tables.sites.count)
         case "url": return .open

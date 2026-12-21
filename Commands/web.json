@@ -290,7 +290,8 @@
         "(google|search google for|search on google for|search google|google search|search the web for|search the internet for|search online for|web search|do a google search for|google up|look up online) {query}",
         "(look up|find|search for|search) {query} (on|in|using|via|through) (google|the web|the internet|online|the net)",
         "what does {query} mean",
-        "(can you|could you|would you|i want to|i need to|i wanna|lets|let's) (google|search google for|search the web for|search online for|look up online) {query}"
+        "(can you|could you|would you|i want to|i need to|i wanna|lets|let's) (google|search google for|search the web for|search online for|look up online) {query}",
+        "(гуглани|гугланём|гугляни|нагуглить) {query}"
       ],
       "steps": [
         {
