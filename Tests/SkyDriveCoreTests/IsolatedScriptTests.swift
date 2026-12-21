@@ -15,6 +15,15 @@ struct IsolatedScriptTests {
         #expect(ScriptHand.failure("", status: 3) == .scriptFailed("osascript: код 3"))
     }
 
+    @Test("only scripts that name another app are isolated, and only when the app turns it on")
+    func whichScripts() {
+        #expect(ScriptHand.talksToApps(#"tell application "Finder" to activate"#))
+        #expect(ScriptHand.talksToApps(#"tell application id "com.apple.Safari" to return URL of front document"#))
+        #expect(!ScriptHand.talksToApps("set volume output volume 30"))
+        #expect(!ScriptHand.talksToApps("output volume of (get volume settings)"))
+        #expect(!ScriptHand.isolatesAppScripts)          // off in tests and tools: they have no real apps
+    }
+
     @Test("a script that answers returns its text without the closing line break")
     func answers() async throws {
         let text = try await ScriptHand.runIsolated("return \"привет, мир\"", probe: { nil })

@@ -5,6 +5,8 @@ name: Sanitizers
 # than a normal run. A pull request is the moment the race check is worth that.
 on:
   pull_request:
+    # Once per pull request (opened, reopened, ready), not on every push: a push already runs the normal tests.
+    types: [opened, reopened, ready_for_review]
     paths-ignore:
       - "**/*.md"
       - "docs/**"
@@ -23,7 +25,7 @@ concurrency:
 jobs:
   thread-sanitizer:
     runs-on: xcode-27
-    timeout-minutes: 180
+    timeout-minutes: 60
     env:
       SKYDRIVE_FUZZ_ROUNDS: ${{ inputs.fuzz_rounds || '3000' }}
       SKYDRIVE_TIME_SLACK: "12"      # Thread Sanitizer runs several times slower: timing limits stretch

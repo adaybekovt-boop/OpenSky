@@ -39,6 +39,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var activateObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ScriptHand.isolatesAppScripts = true         // scripts for other apps run in a watched process, never on the main thread
+
         // Two launches in a row that died within seconds: the settings that can cause it go to the safe state first,
         // so the app comes up and says so, instead of dying the same way again.
         let earlyDeaths = CrashGuard.begin()

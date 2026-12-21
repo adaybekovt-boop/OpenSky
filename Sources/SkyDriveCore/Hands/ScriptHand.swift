@@ -71,10 +71,11 @@ public enum ScriptTemplate: Sendable, Equatable {
     }
 }
 
-/// Tier 2: AppleScript. Precompiled `NSAppleScript` in this process on the main actor (AppleEvent replies need the main run loop;
-/// background queues can deadlock on Finder replies). Before a script goes to an app, the app is asked a trivial Accessibility
-/// question: one that does not answer is named and not sent to; one that answers slowly gets the script in its own `osascript`
-/// process under watch (see `runIsolated`), which a hung app or «Стоп» ends without holding the main thread.
+/// Tier 2: AppleScript. In the app every script that talks to another app runs in its own `osascript` process under watch
+/// (`isolatesAppScripts`, see `runIsolated`): a hung app or «Стоп» ends it and the main thread is never held; if macOS does not let
+/// that child process automate the app, the same script runs in this process. Before a script goes to an app, the app is asked a
+/// trivial Accessibility question: one that does not answer is named and not sent to. In this process: precompiled `NSAppleScript`
+/// on the main actor (AppleEvent replies need the main run loop; background queues can deadlock on Finder replies).
 /// Also provides a subprocess `osascript` benchmark helper to measure process spawn overhead.
 // Not Sendable on its own: the cache of compiled `NSAppleScript` objects is touched on the main actor only.
 public final class ScriptHand: @unchecked Sendable {
@@ -82,6 +83,18 @@ public final class ScriptHand: @unchecked Sendable {
     private var compiledCache: [String: NSAppleScript] = [:]
 
     public init() {}
+
+    private static let appScriptIsolation = Guarded(false)
+    /// The app turns this on at launch: every script that talks to another app then runs in its own watched `osascript` process
+    /// (a hung app or «Стоп» ends it, the main thread is never held). Off by default, so tests and tools without real apps keep
+    /// the plain in-process path.
+    public static var isolatesAppScripts: Bool {
+        get { appScriptIsolation.withLock { $0 } }
+        set { appScriptIsolation.withLock { $0 = newValue } }
+    }
+
+    /// Whether the script names another app (`tell application "Safari"`, `application id "…"`).
+    static func talksToApps(_ source: String) -> Bool { !ScriptTargets.names(in: source).isEmpty }
 
     /// Pre-compiles frequently used templates so runtime execution takes ~2-8 ms.
     @MainActor
@@ -103,6 +116,18 @@ public final class ScriptHand: @unchecked Sendable {
         try Task.checkCancellation()
         let source = ScriptTimeout.guarded(template.source)
         let label = template.label
+
+        if Self.isolatesAppScripts, Self.talksToApps(template.source) {
+            onFirstAction?()
+            do {
+                let output = try await Self.runIsolated(source, probe: { AppResponsiveness.hungApp(for: template.source, timeout: 0.5) })
+                return HandActionResult(tier: .appScript, summary: output.isEmpty ? label : "\(label) → \(output)", visibleConfirmed: true,
+                                        detail: "osascript_isolated")
+            } catch let error as HandError {
+                // The child process may not carry the app's «Автоматизация» permission: then the same script runs in this process.
+                guard case .permissionRequired = error else { throw error }
+            }
+        }
 
         return try await MainActor.run {
             let script: NSAppleScript
@@ -150,11 +175,16 @@ public final class ScriptHand: @unchecked Sendable {
         let source = ScriptTimeout.guarded(raw)
         var sluggish = false
         if case .slow = health { sluggish = true }
-        if sluggish {
-            // A sluggish app: the script runs in a process of its own that is ended if the app stops answering, or on «Стоп»:
-            // the main thread, the button and the island stay free.
+        if sluggish || (Self.isolatesAppScripts && Self.talksToApps(raw)) {
+            // A script for another app, or any script for a sluggish one, runs in a process of its own that is ended if the app
+            // stops answering, or on «Стоп»: the main thread, the button and the island stay free.
             onFirstAction?()
-            return try await Self.runIsolated(source, probe: { AppResponsiveness.hungApp(for: raw, timeout: 0.5) })
+            do {
+                return try await Self.runIsolated(source, probe: { AppResponsiveness.hungApp(for: raw, timeout: 0.5) })
+            } catch let error as HandError {
+                // The child process may not carry the app's «Автоматизация» permission: then the same script runs in this process.
+                guard case .permissionRequired = error, !sluggish else { throw error }
+            }
         }
         return try await MainActor.run {
             let script: NSAppleScript
