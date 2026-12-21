@@ -33,12 +33,15 @@ fi
 
 swift --version
 pin=$(python3 -c 'import json; print(next(p["state"]["revision"] for p in json.load(open("Package.resolved"))["pins"] if p["identity"]=="fluidaudio"))')
-if [[ ! -d .build/checkouts/FluidAudio/.git ]] || [[ "$(git -C .build/checkouts/FluidAudio rev-parse HEAD)" != "$pin" ]]; then
+if [[ ! -e .build/checkouts/FluidAudio/.git ]] || [[ "$(git -C .build/checkouts/FluidAudio rev-parse HEAD)" != "$pin" ]]; then
     echo "Пропуск проверок macOS. В .build/checkouts нет закреплённой версии FluidAudio. Загрузок не будет." >&2
     exit 2
 fi
 offline=(--disable-automatic-resolution --skip-update)
 suites='VoiceNoiseTests|VoiceUnderstandingTests|ClosedLoopAgentTests|RiskTableButtonTests|StopTests|SpeculationTests|Astra|ChaosTests|SceneRuntimeTests|EndpointPolicyTests|FirewallEngineTests'
+suites+='|ReviewFixTests|ClickByNameRiskTests|boundedTransport|atomicLimit'
+# Optional Foundation presentation tests from newer main. No window or microphone.
+suites+='|UXRunTests|UXSoundTests|UXResultTests|UXCursorAimTests|UXIslandTests|UXSoundAssetTests'
 if ! bash scripts/test.sh -j 2 "${offline[@]}" --filter "$suites" >"$tmp/tests.log" 2>&1; then
     grep -E 'error:|✘|failed' "$tmp/tests.log" | tail -20 | cut -c1-180 >&2 || true
     exit 1
