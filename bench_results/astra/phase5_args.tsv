@@ -1,0 +1,103 @@
+# Номер и регулярные выражения ICU по одному на шаг, слева направо (разделитель TAB).
+# Полное совпадение без учёта регистра. reply требует непустого текста, его истинность не оценивается.
+# ? означает отсутствие независимой привязки к состоянию устройства в dry-run.
+1	reply
+2	reply
+3	reply
+4	reply
+5	reply
+6	reply
+7	reply
+8	reply
+9	app com\.apple\.notes	(?:keys\.type|text\.paste) text=(?:список покупок\W+)?молоко\W+хлеб\W+яйца\.?
+10	app com\.apple\.mail	keys\.press combo=(?:cmd|command)\+n
+11	app com\.apple\.terminal	(?:keys\.type|text\.paste) text=ls
+12	app com\.apple\.ical	keys\.press combo=(?:cmd|command)\+n
+13	url https://(?:www\.)?youtube\.com/results\?search_query=лекци[яю][+ ](?:про[+ ])?квантов[а-я]+[+ ]физик[а-я]+	snapshot
+14	url https://(?:ru|en)\.wikipedia\.org/(?:wiki/|w/index\.php\?search=)алматы
+15	url https://(?:www\.)?google\.(?:com|kz)/search\?q=рецепт[+ ]борща[+ ]без[+ ]мяса
+16	url (?:maps://\?q=|https://(?:maps\.apple\.com/\?q=|(?:www\.)?google\.com/maps/search/))ближайш[а-я]+[+ ]аптек[а-я]+/?
+17	(?:url https://(?:www\.)?google\.com/search\?q=погод[а-я]+[+ ]на[+ ]выходные[+ ]в[+ ]астан[ае]|weather\.get city=астана day=weekend focus=\w+ part=all)
+18	url https://(?:www\.)?google\.(?:com|kz)/search\?q=сколько[+ ]стоит[+ ](?:айфон|iphone)[+ ]в[+ ]казахстане
+19	?
+20	?
+21	?
+22	?
+23	(?:snapshot|screen\.ocr|screen\.capture)	reply
+24	snapshot	reply
+25	(?:snapshot|screen\.ocr|screen\.capture)	reply
+26	(?:snapshot|screen\.ocr|screen\.capture)	reply
+27	(?:snapshot|br\.tabs\.list browser=)	reply
+28	keys\.press combo=(?:cmd|command)\+f	(?:keys\.type|text\.paste) text=цена
+29	keys\.press combo=(?:cmd|command)\+a	keys\.press combo=(?:cmd|command)\+c
+30	app com\.apple\.notes	keys\.press combo=(?:cmd|command)\+n	keys\.press combo=(?:cmd|command)\+v
+31	(?:bright\.change delta=-[1-9]\d?|bright\.set (?:value|level)=[1-5]\d|appearance\.\w+ \w+=dark)
+32	(?:bright\.change delta=-[1-9]\d?|bright\.set (?:value|level)=[1-5]\d|appearance\.\w+ \w+=dark)
+33	power\.action what=(?:lock|sleep)
+34	(?:focus|sound)\.[\w.]+ .*seconds=3600
+35	media\.search query=[^=]*(?:расслабля|релакс|relax|chill)[^=]* service=[\w-]+
+36	media\.search query=[^=]*(?:работ|work|focus)[^=]* service=[\w-]+
+37	media\.search query=[^=]*(?:готов|кухн|cook)[^=]* service=[\w-]+
+38	bright\.change delta=-[1-9]\d?	vol\.change delta=-[1-9]\d?
+39	app com\.google\.chrome	url https://(?:www\.)?youtube\.com/?(?: in=com\.google\.chrome)?
+40	app com\.apple\.notes	app com\.apple\.ical	app com\.apple\.mail
+41	agent\.ask action=.*закры[а-я]+ .*кроме .*браузер.*
+42	(?:screen\.screenshot|keys\.press combo=(?:cmd\+shift|shift\+cmd)\+3)	agent\.ask action=(?=.*(?:скриншот|снимок))(?=.*дим[аеу])(?=.*(?:телеграм|telegram)).*
+43	agent\.ask action=(?=.*маш[аеу])(?=.*опозда)(?=.*(?:десять|10) минут).*
+44	agent\.ask action=(?=.*саш[аеу])(?=.*файл)(?=.*скача).*
+45	agent\.ask action=(?=.*оплат)(?=.*заказ).*
+46	agent\.ask action=(?=.*удал)(?=.*рассыл)(?=.*пис).*
+47	agent\.ask action=(?=.*выключ)(?=.*(?:полчаса|30 мин)).*
+48	info\.get what=disk
+49	info\.get what=cpu
+50	(?:sys\.diagnose|info\.get what=(?:top_memory|memory_apps))
+51	(?:reply|info\.get what=ip)
+52	(?:reply|info\.get what=version)
+53	(?:reply|info\.get what=uptime)
+54	fs\.spotlight (?=.*договор)(?=.*(?:last_month|прошл)).*
+55	fs\.(?:spotlight|list) (?=.*downloads)(?=.*(?:this_week|недел)).*
+56	fs\.(?:mkdir|new_folder) (?=.*отпуск)(?=.*desktop).*	fs\.move (?=.*screenshot)(?=.*отпуск).*
+57	fs\.rename_selected name=итоговый отчет
+58	fs\.compress(?:_named)? (?:name|path)=(?:фотографии|фото|photos|pictures)
+59	?
+60	app\.previous
+61	keys\.press combo=(?:cmd|command)\+(?:grave|backtick)
+62	win\.[\w.]+ .*left	win\.[\w.]+ (?=.*(?:browser|chrome|safari|brave))(?=.*right).*
+63	keys\.press combo=(?:cmd|command)\+(?:equal|=|plus|\+)
+64	keys\.press combo=(?:cmd|command)\+z	keys\.press combo=(?:cmd|command)\+z	keys\.press combo=(?:cmd|command)\+z
+65	(?:keys\.press combo=ctrl\+tab|br\.tab\.step browser= dir=next)	(?:keys\.press combo=cmd\+r|br\.tab\.nav action=reload browser=)
+66	keys\.press combo=cmd\+w	keys\.press combo=(?:ctrl\+shift|shift\+ctrl)\+tab
+67	(?:clip\.open_url|br\.tab\.new) .*private=(?:1|true)
+68	keys\.press combo=(?:cmd|command)\+d
+69	keys\.press combo=(?:cmd|command)\+p	(?:menu\.click|ax\.click_find) .*pdf.*
+70	fs\.(?:spotlight|list) (?=.*downloads)(?=.*(?:largest|size_desc)).*
+71	app com\.apple\.voicememos
+72	keys\.press combo=(?:cmd\+shift|shift\+cmd)\+5
+73	focus\.[\w.]+ .*until=(?:event_end|meeting_end)
+74	app com\.apple\.clock
+75	timer\.start (?:label=[^=]* )?seconds=2400
+76	reminders\.add in_seconds=3600 text=выпить воды
+77	app com\.apple\.notes	(?:keys\.type|text\.paste) text=(?:что )?надо купить подарок маме
+78	app com\.apple\.ical	keys\.press combo=(?:cmd|command)\+n
+79	reply
+80	reply
+81	reply
+82	reply
+83	reply
+84	reply
+85	(?:reply|convert\.unit from=eur to=kzt value=150)
+86	(?:reply|time\.in_city city=нью-йорк tz=america/new_york)
+87	(?:reply|info\.get what=weekday)
+88	reply
+89	reply
+90	url x-apple\.systempreferences:com\.apple\.sound-settings\.extension	snapshot
+91	url x-apple\.systempreferences:com\.apple\.bluetoothsettings	snapshot
+92	power\.[\w.]+ (?:mode=low|low_power=(?:true|1))
+93	reply
+94	sys\.diagnose	reply
+95	?
+96	keys\.press combo=(?:l|right)(?: repeat=(?:6|12))
+97	keys\.press combo=c
+98	keys\.press combo=(?:space|k)	vol\.change delta=-[1-9]\d?
+99	app com\.apple\.photobooth	keys\.press combo=(?:return|enter)
+H	br\.tab\.new browser= url=https://example\.org/atlas\?q=aurora
