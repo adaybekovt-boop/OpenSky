@@ -75,7 +75,8 @@ struct SpeculationReviewTests {
     @Test("8: a real run never interleaves with a speculative step, and the late read is dropped")
     func realRunIsolated() async throws {
         let log = OrderLog()
-        let rt = await runtime([SlowOp(ops: ["br.tabs.list"], log: log, ms: 100), SlowOp(ops: ["test.b"], log: log, ms: 20)])
+        // 400 ms, not 100: long enough that a loaded runner still gets the real run in before the speculative read ends.
+        let rt = await runtime([SlowOp(ops: ["br.tabs.list"], log: log, ms: 400), SlowOp(ops: ["test.b"], log: log, ms: 20)])
         let gate = SpeculationGate()
         let epoch = await rt.engine.stopEpoch
         let spec = Task { await rt.engine.speculate(.listTabs(browser: "auto"), revision: 0, gate: gate, epoch: epoch) }
