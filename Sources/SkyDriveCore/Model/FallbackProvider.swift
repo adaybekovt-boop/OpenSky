@@ -62,15 +62,21 @@ public final class FallbackProvider: ModelProvider, Sendable {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 var lastError: Error?
+                if !Task.isCancelled, picture, !seesFirst, seesSecond { notify?(second.name, "изображение") }
                 for (i, provider) in order.enumerated() {
+                    if Task.isCancelled { continuation.finish(throwing: CancellationError()); return }
                     var yielded = false
                     do {
-                        for try await e in provider.stream(request) { yielded = true; continuation.yield(e) }
+                        for try await e in provider.stream(request) {
+                            try Task.checkCancellation()
+                            yielded = true
+                            continuation.yield(e)
+                        }
                         continuation.finish()
                         return
                     } catch {
                         // Once the user has seen part of an answer it cannot be taken back and redone elsewhere.
-                        if yielded || !Self.worthSwitching(after: error) || i == order.count - 1 {
+                        if Task.isCancelled || yielded || !Self.worthSwitching(after: error) || i == order.count - 1 {
                             continuation.finish(throwing: error)
                             return
                         }

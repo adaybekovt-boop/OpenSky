@@ -65,6 +65,18 @@ final class MockSnapshotEngine: WindowSnapshotEngine, @unchecked Sendable {
             throw HandError.elementNotFound("@\(ref)")
         }
         clickedRefs.append(ref)
+        // Simulate the observable effect of selecting a tab or moving keyboard focus.
+        // An AXPress acknowledgement alone no longer verifies that the UI changed.
+        if let before = snapshot {
+            let updated = before.elements.map { e in
+                let state = e.axRole == "AXTab" ? "выбрана" : "фокус"
+                let states = e.states.filter { $0 != state } + (e.ref == ref ? [state] : [])
+                return SnapshotElement(ref: e.ref, axRole: e.axRole, russianRole: e.russianRole, title: e.title, states: states, frame: e.frame)
+            }
+            snapshot = WindowSnapshot(appName: before.appName, bundleID: before.bundleID, windowTitle: before.windowTitle,
+                elements: updated, durationMs: before.durationMs, visitedNodeCount: before.visitedNodeCount,
+                truncated: before.truncated, engineName: engineName)
+        }
         return ClickedElementInfo(ref: ref, russianRole: elem.russianRole, title: elem.title, actionUsed: "AXPress", durationMs: 0.38)
     }
 

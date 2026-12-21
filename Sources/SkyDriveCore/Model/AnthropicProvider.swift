@@ -215,13 +215,14 @@ public final class AnthropicProvider: ModelProvider, Sendable {
                     if let problem = self.addressProblem { throw ModelError.transport(problem) }
                     var attempt = 0
                     while true {
+                        try Task.checkCancellation()
                         let omit = self.omitThinking.withLock { $0 }
                         let req = try self.makeRequest(body: AnthropicWire.body(request, model: self.modelID, stream: true, omitThinking: omit), stream: true)
                         let (bytes, response) = try await self.session.bytes(for: req)
                         guard let http = response as? HTTPURLResponse else { throw ModelError.transport("нет HTTP-ответа") }
                         if http.statusCode != 200 {
                             var body = ""
-                            for try await line in bytes.lines { body += line; if body.count > 600 { break } }
+                            for try await line in bytes.lines { try Task.checkCancellation(); body += line; if body.count > 600 { break } }
                             // This model does not take «thinking: disabled» (or a forced tool with it): once without, and remembered.
                             if attempt == 0, !omit, request.speed == .fast, AnthropicWire.isThinkingRejection(status: http.statusCode, body: body) {
                                 self.omitThinking.withLock { $0 = true }

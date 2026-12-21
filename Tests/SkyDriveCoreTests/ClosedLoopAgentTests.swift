@@ -207,8 +207,11 @@ struct ClosedLoopAgentTests {
         let seen = rig.seen(1)
         #expect(seen.contains("not read"))
         #expect(!seen.contains("Лекция") && !seen.contains("<screen_snapshot"))
-        #expect(outcome.reply == "Впереди менеджер паролей, я не смотрю в него.")
-        #expect(outcome.trace.status == .succeeded, "\(outcome.trace.errorMessage ?? "")")
+        // A refusal to read a protected window cannot verify the requested navigation.
+        #expect(outcome.reply == nil)
+        #expect(outcome.trace.status == .failed)
+        #expect(outcome.trace.errorMessage?.contains("Окно не прочитано") == true)
+        #expect(rig.stub.requests.count == 2)
     }
 
     @Test("after the window was read, a link that would carry data out still asks first")

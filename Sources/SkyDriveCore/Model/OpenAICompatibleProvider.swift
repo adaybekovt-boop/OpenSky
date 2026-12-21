@@ -85,12 +85,13 @@ public final class OpenAICompatibleProvider: ModelProvider, Sendable {
                     if let problem = self.addressProblem { throw ModelError.transport(problem) }
                     var forceAuto = self.forcesAuto
                     for attempt in 0..<2 {
+                        try Task.checkCancellation()
                         let req = try self.makeRequest(request, forceAuto: forceAuto)
                         let (bytes, response) = try await self.session.bytes(for: req)
                         guard let http = response as? HTTPURLResponse else { throw ModelError.transport("нет HTTP-ответа") }
                         if http.statusCode != 200 {
                             var body = ""
-                            for try await line in bytes.lines { body += line; if body.count > 600 { break } }
+                            for try await line in bytes.lines { try Task.checkCancellation(); body += line; if body.count > 600 { break } }
                             // The host refuses «required» (or the model could not write a call): ask once more with «auto».
                             if attempt == 0, !forceAuto, request.speed == .fast,
                                OpenAIWire.isToolChoiceRejection(status: http.statusCode, body: body) {

@@ -124,6 +124,7 @@ public actor ExecutionEngine {
     private var runIsUndo = false
     /// Steps of a library command the model ran, approved together by its `agent.consent` gate.
     private var runApprovedSteps: Set<String> = []
+    private var reviewedClicks: [String: (ref: Int, observation: ObservedWindow)] = [:]
     /// Tests put a fake front app here; nil ⇒ the real one (and none at all while the hands are intercepted).
     private var frontResolver: (@Sendable () -> FrontApp?)?
     public func setFrontAppResolver(_ r: (@Sendable () -> FrontApp?)?) { frontResolver = r }
@@ -151,6 +152,7 @@ public actor ExecutionEngine {
         runUndo = []
         runIsUndo = isUndo
         runApprovedSteps = []
+        reviewedClicks = [:]
     }
 
     public private(set) var catalog: AppCatalog
@@ -431,7 +433,8 @@ public actor ExecutionEngine {
         _ session: TraceSession, plan: ExecutionPlan?, status: TraceStatus, summary: String? = nil, error: String? = nil,
         results: [HandActionResult] = [], snapshot: WindowSnapshot? = nil
     ) async -> ExecutionOutcome {
-        let trace = session.finish(status: status, summary: summary, error: error)
+        let status: TraceStatus = Task.isCancelled ? .cancelled : status
+        let trace = session.finish(status: status, summary: status == .cancelled ? nil : summary, error: error)
         await persist(trace)
         // What finished well can be taken back as one command, even when a later step failed.
         if !runUndo.isEmpty, !runIsUndo, !runOptions.dryRun {
@@ -439,10 +442,13 @@ public actor ExecutionEngine {
             events?.emit(.undoAvailable(entry?.title))
         }
         runUndo = []
-        let answered = results.last(where: { $0.reply != nil })
-        let reply = answered?.reply ?? (status == .succeeded ? plan?.say : nil)
+        let maySpeak = status == .succeeded && !Task.isCancelled && !runOptions.dryRun
+        let answered = maySpeak ? results.last(where: { $0.reply != nil }) : nil
+        let reply = maySpeak ? (answered?.reply ?? plan?.say) : nil
+        if status == .failed, !Task.isCancelled, let error {
+            events?.emit(.caption(String(Secrets.redact(error).prefix(180))))
+        }
         if let reply, let pin = answered?.pin {
-            // The model said what it did or why it could not: that stays on screen even when a step before it failed.
             events?.emit(.sticker(text: reply, near: pin.near))
         } else if let reply, status == .succeeded, answered?.keepNote == true || Self.isLocalAnswer(plan) {
             // Show explicit questions, without exposing an intermediate tool result or clipboard contents.
@@ -452,9 +458,9 @@ public actor ExecutionEngine {
         // On-device reads can contain private text. Never put a screen excerpt into
         // a later provider prompt, a saved artifact or the learned entity dictionary.
         let sceneRead = plan?.routeName.hasPrefix("scene.") == true
-        if !runOptions.dryRun && !sceneRead { conversation.record(outcome) }
+        if maySpeak && !sceneRead { conversation.record(outcome) }
         // Learning from repeats only on the real Mac, never in tests that intercept the hands.
-        if !runOptions.dryRun, !sceneRead, urlHand.interceptor == nil { EntityDictionary.shared.observe(outcome, catalog: catalog) }
+        if maySpeak, !sceneRead, usesLiveDesktop() { EntityDictionary.shared.observe(outcome, catalog: catalog) }
         return outcome
     }
 
@@ -598,7 +604,11 @@ public actor ExecutionEngine {
                     }
                     let index = arrived.count
                     arrived.append(step)
-                    knownIDs.insert(step.id)
+                    guard knownIDs.insert(step.id).inserted, !step.dependsOn.contains(step.id) else {
+                        let error = EngineError.cyclicPlan
+                        onResult(step.id, .failed(error.localizedDescription))
+                        throw error
+                    }
                     let known = knownIDs
 
                     if riskPolicy.classify(step.action) == .forbidden {
@@ -654,11 +664,10 @@ public actor ExecutionEngine {
 
         let plan = ExecutionPlan(inputText: text, routeName: route, confidence: 1.0, steps: arrived, source: .model)
         let results: [HandActionResult] = reports.compactMap { if case .done(let r) = $0.outcome { return r } else { return nil } }
-        if options.dryRun, !preview.isEmpty {
-            events?.emit(.planPreview(preview))
-            return await finish(session, plan: plan, status: .succeeded, summary: "Пробный запуск: " + preview.joined(separator: "; "))
-        }
-        if stopRequested || Task.isCancelled {
+        if stopRequested || Task.isCancelled || streamError is CancellationError || reports.contains(where: {
+            if case .cancelled = $0.outcome { return true }
+            return false
+        }) {
             return await finish(session, plan: plan, status: .cancelled, error: HandError.cancelled.localizedDescription, results: results)
         }
         let failures = reports.compactMap { r -> String? in if case .failed(let m) = r.outcome { return m } else { return nil } }
@@ -669,8 +678,15 @@ public actor ExecutionEngine {
         if let d = declined.first {
             return await finish(session, plan: plan, status: .cancelled, summary: d, results: results)
         }
-        if let e = streamError, !(e is CancellationError) {
+        if let e = streamError {
             return await finish(session, plan: plan, status: .failed, error: e.localizedDescription, results: results)
+        }
+        guard !arrived.isEmpty, reports.count == arrived.count, !results.isEmpty else {
+            return await finish(session, plan: plan, status: .failed, error: "Нет подтверждённого результата.", results: results)
+        }
+        if options.dryRun, !preview.isEmpty {
+            events?.emit(.planPreview(preview))
+            return await finish(session, plan: plan, status: .succeeded, summary: "Пробный запуск: " + preview.joined(separator: "; "))
         }
         let summary = results.map(\.summary).joined(separator: "; ")
         return await finish(session, plan: plan, status: .succeeded, summary: summary, results: results, snapshot: results.compactMap(\.snapshot).last)
@@ -713,7 +729,7 @@ public actor ExecutionEngine {
 
     /// A step stopped because macOS has not been asked yet: ask now, one permission at a time, once. The step still fails honestly.
     private func askForPermissionIfNeeded(_ error: Error, step: PlanStep) async {
-        guard let he = error as? HandError else { return }
+        guard usesLiveDesktop(), !Task.isCancelled, !stopRequested, let he = error as? HandError else { return }
         switch he {
         case .accessibilityPermissionDenied:
             await PermissionCenter.shared.ensure(.accessibility, reason: step.description, events: events)
@@ -735,7 +751,7 @@ public actor ExecutionEngine {
 
     /// The question, and with it the items the person unticked on a list of tabs or windows.
     private func askDecision(_ request: ConfirmationRequest, session: TraceSession, scope: ConsentScope? = nil, explicit: Bool = false) async -> ConfirmationDecision {
-        guard let provider = confirmation else { return ConfirmationDecision(approved: false) }
+        guard !Task.isCancelled, !stopRequested, let provider = confirmation else { return ConfirmationDecision(approved: false) }
         // «Без подтверждений»: no card, no waiting; the step goes on at once and the log still says what was approved.
         if !explicit, AutoConfirm.enabled, !stopRequested {
             session.mark(.confirmationResult, detail: "auto-yes: " + request.oneLine)
@@ -751,14 +767,16 @@ public actor ExecutionEngine {
         events?.emit(.phase(.awaitingConfirmation))
         events?.emit(.confirmation(request))
         let decision = await provider.decide(request)
+        guard !Task.isCancelled, !stopRequested else { return ConfirmationDecision(approved: false) }
         let ok = decision.approved
         session.mark(.confirmationResult, detail: ok ? (decision.excluded.isEmpty ? "yes" : "yes, \(decision.excluded.count) unticked") : "no")
         let safeConfirm = StepRecord.safeText(request.oneLine, op: session.routeName)
         await stepLog?.record(StepRecord(session: session.id.uuidString, phrase: StepRecord.safeText(session.inputText, op: session.routeName), route: session.routeName, tier: 0,
                                          step: safeConfirm, op: "confirm", args: [:], risk: "requires_confirmation",
                                          result: ok ? "yes" : "no", summary: safeConfirm, ms: 0))
+        guard !Task.isCancelled, !stopRequested else { return ConfirmationDecision(approved: false) }
         events?.emit(.phase(.acting))
-        return ConfirmationDecision(approved: ok && !stopRequested, excluded: ok ? decision.excluded : [])
+        return ConfirmationDecision(approved: ok, excluded: ok ? decision.excluded : [])
     }
 
     private func executeWave(
@@ -896,6 +914,7 @@ public actor ExecutionEngine {
             await logStep(step, session: session, result: "ok", summary: result.summary, ms: elapsedMs())
             return result
         } catch {
+            if Task.isCancelled || stopRequested { throw CancellationError() }
             session.mark(.stepFinished, detail: "\(index + 1)/\(total) failed \(error.localizedDescription)")
             events?.emit(.stepFinished(index: index, ok: false, target: nil))
             let outcome: String
@@ -1134,7 +1153,9 @@ public actor ExecutionEngine {
             throw EngineError.refused("Покупки, платежи и ввод секретных данных оставляю тебе.")
         }
         let actual = RiskTable.clickRequest(label: label, axRole: target.axRole)
-        if let request = actual ?? RiskTable.clickRequest(label: query ?? "", axRole: target.axRole) {
+        if let review = reviewedClicks.removeValue(forKey: step.id) {
+            guard review.ref == ref, review.observation == observed else { throw EngineError.refused(ObservedWindow.changed) }
+        } else if let request = actual ?? RiskTable.clickRequest(label: query ?? "", axRole: target.axRole) {
             let card = ConfirmationRequest(action: request.action, recipient: snap.appName, detail: label)
             guard confirmation != nil else { throw EngineError.requiresConfirmation(card.oneLine) }
             guard await askConfirmation(card, session: session) else { throw EngineError.declined(card.oneLine) }
@@ -1146,8 +1167,27 @@ public actor ExecutionEngine {
         _ = try axHand.captureActiveWindow(maxElements: observed.limit)
         try checkStop()
         guard currentObservation() == observed else { throw EngineError.refused(ObservedWindow.changed) }
-        if focus { return try axHand.focus(ref: ref, onFirstAction: ctx.onFirstAction) }
-        return try axHand.click(ref: ref, onFirstAction: ctx.onFirstAction)
+        let result = try focus ? axHand.focus(ref: ref, onFirstAction: ctx.onFirstAction)
+                               : axHand.click(ref: ref, onFirstAction: ctx.onFirstAction)
+        // A model turn will verify the intended goal from its observation. For local
+        // navigation check the specific control or a transition in this window here.
+        if step.observesAfterTurn && !focus { return result }
+        for attempt in 0...1 {
+            try checkStop()
+            if attempt > 0 { try await waitForWindowChange() }
+            guard observed.pid == front()?.pid, shieldRefusal(for: step.action) == nil,
+                  let after = try axHand.captureActiveWindow(maxElements: observed.limit).snapshot,
+                  after.bundleID == observed.bundle, observed.identity?.window == currentObservation()?.identity?.window
+            else { break }
+            let updated = after.elements.first { $0.ref == ref && $0.axRole == target.axRole && $0.title == label }
+            let moved = after.windowTitle != snap.windowTitle || updated == nil || updated?.states != target.states
+            let focused = updated?.states.contains("фокус") == true
+            if focus ? focused : moved {
+                return HandActionResult(tier: result.tier, summary: result.summary, visualEvidence: .targetActive,
+                                        detail: result.detail, target: result.target)
+            }
+        }
+        throw EngineError.refused("Приложение не подтвердило изменение. Проверь окно.")
     }
 
     private func clickFind(_ call: OpCall, step: PlanStep, ctx: ExecContext, session: TraceSession) async throws -> HandActionResult {
@@ -1299,6 +1339,14 @@ public actor ExecutionEngine {
         ConsentScope(steps.enumerated().flatMap { i, st in consentTokens(for: st, index: i, in: steps) })
     }
 
+    private static func resolvedRef(_ action: StepAction, in snapshot: WindowSnapshot) -> Int? {
+        if let ref = action.elementReference { return ref }
+        let (op, args) = describe(action)
+        guard op == "ax.click_name" || op == "ax.click_find", let q = args["name"] ?? args["query"],
+              case .unique(let ref) = ElementFinder.decide(q, role: args["role"], in: snapshot.elements) else { return nil }
+        return ref
+    }
+
     /// The card lines for every risky step of a plan, and what the «да» covers. A declared plan risk covers all steps.
     private func consentPlan(_ plan: ExecutionPlan, declared: Bool) -> (items: [ConsentItem], scope: ConsentScope) {
         var items: [ConsentItem] = []
@@ -1309,7 +1357,17 @@ public actor ExecutionEngine {
                 risky = true
                 items.append(ConsentItem(stepID: st.id, description: st.description, target: humanTarget(st, index: i, in: plan.steps)))
             }
-            // AX clicks are reviewed against their resolved target at the point of use.
+            // A mixed plan may include an already observed button on its one card.
+            // Unknown or ambiguous controls can only be reviewed at the point of use.
+            if plan.steps.count > 1, st.action.isElementAction, let snapshot = latestWindow(),
+               let observation = currentObservation(), let ref = Self.resolvedRef(st.action, in: snapshot),
+               let el = snapshot.elements.first(where: { $0.ref == ref }),
+               !RiskTable.humanOnly(label: el.title, role: el.axRole, context: snapshot.windowTitle),
+               let request = RiskTable.clickRequest(label: el.title, axRole: el.axRole) {
+                risky = true
+                reviewedClicks[st.id] = (ref, observation)
+                items.append(ConsentItem(stepID: st.id, description: request.action, target: humanTarget(st, index: i, in: plan.steps)))
+            }
             if risky || declared {
                 for t in consentTokens(for: st, index: i, in: plan.steps) { scope.insert(t) }
             }

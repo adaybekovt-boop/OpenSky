@@ -111,13 +111,14 @@ public actor PermissionCenter {
         if now == .granted { return .granted }
         await takeTurn()
         defer { giveTurn() }
+        guard !Task.isCancelled else { return now }
         if status(kind) == .granted { return .granted }
         if let last = asked[kind], Date().timeIntervalSince(last) < coolDown {
             return status(kind)
         }
         asked[kind] = Date()
         events?.emit(.permissionNeeded(title: kind.title, reason: reason))
-        guard Self.promptsEnabled else { return status(kind) }
+        guard !Task.isCancelled, Self.promptsEnabled else { return status(kind) }
         switch kind {
         case .accessibility:
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)

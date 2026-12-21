@@ -19,6 +19,7 @@ public final class SkyDriveRuntime: Sendable {
     /// The latest command was spoken: the app turns the microphone on for the answer to a question.
     private struct State {
         var lastRunWasVoice = false
+        var active: (id: UUID, task: Task<ExecutionOutcome, Never>)?
         var modelAgent: ModelAgent?
         var eventSink: (any AgentEventSink)?
     }
@@ -146,19 +147,23 @@ public final class SkyDriveRuntime: Sendable {
     // MARK: model
 
     /// Builds the model path from the saved settings and the Keychain; returns false when there is no key to use.
-    /// With a second service set up, the two work as one: the second takes over on a limit or an outage.
+    /// Only an explicitly configured loopback fallback can take over automatically. A
+    /// missing primary key never sends the whole request to a different hosted service.
     @discardableResult
     public func configureModel(settings: ModelSettings = .load()) -> Bool {
-        guard settings.providerEnabled, library != nil else { modelAgent?.cancel(); modelAgent = nil; router.policy.simpleOnly = false; return false }
-        let first = settings.primary.makeProvider()
-        let second = settings.secondary?.makeProvider()
-        let provider: any ModelProvider
-        switch (first, second) {
-        case (let a?, let b?): provider = FallbackProvider(primary: a, secondary: b)
-        case (let a?, nil): provider = a
-        case (nil, let b?): provider = b      // only the second has a key: it works alone
-        case (nil, nil): modelAgent = nil; router.policy.simpleOnly = false; return false
+        guard settings.providerEnabled, library != nil, let primary = settings.primary.makeProvider() else {
+            modelAgent?.cancel()
+            modelAgent = nil
+            router.policy.simpleOnly = false
+            return false
         }
+        let provider: any ModelProvider
+        if let slot = settings.secondary, let host = ProviderCatalog.host(of: slot.baseURL),
+           ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host), let secondary = slot.makeProvider() {
+            let pair = FallbackProvider(primary: primary, secondary: secondary)
+            pair.onSwitch = { [weak self] _, _ in self?.eventSink?.emit(.caption("Перехожу на настроенную локальную модель")) }
+            provider = pair
+        } else { provider = primary }
         useModel(provider: provider, speed: settings.speed, observesAfterActions: true)
         return true
     }
@@ -167,6 +172,7 @@ public final class SkyDriveRuntime: Sendable {
     /// (the app's own model always does; a test turns it on only with a fake window).
     public func useModel(provider: any ModelProvider, speed: ModelSpeed = .stored, observesAfterActions: Bool = false) {
         guard let library else { return }
+        modelAgent?.cancel()
         let agent = ModelAgent(provider: provider, engine: engine, catalog: catalog, library: library, speed: speed)
         agent.observesAfterActions = observesAfterActions
         modelAgent = agent
@@ -189,6 +195,11 @@ public final class SkyDriveRuntime: Sendable {
 
     /// Instant stop: the engine stops starting steps and the model request is dropped.
     public func stop() async {
+        let active = state.withLock { s in
+            defer { s.active = nil }
+            return s.active?.task
+        }
+        active?.cancel()
         engine.conversation.resetFollowUp()
         voiceRoutines?.clearRecent()
         broker.cancel()                 // a question that is open is answered «нет»
@@ -225,9 +236,35 @@ public final class SkyDriveRuntime: Sendable {
     /// Router first: a confident library or reflex match runs as a script, with no model call. Anything else goes to the model.
     /// `speculation`: what the voice loop already did while the phrase was being spoken; it is reconciled here.
     public func run(command: String, voice: VoiceTiming? = nil, speculation: SpeculationReport? = nil) async -> ExecutionOutcome {
-        let outcome = await runCommand(SpeechTextProcessor.withoutAddress(command), voice: voice, speculation: speculation)
-        voiceRoutines?.observe(outcome)
+        let text = SpeechTextProcessor.withoutAddress(command)
+        // A rejected voice fragment must not even supersede the current operation.
+        if voice != nil, YesNo.ignoreVoice(text, awaitingAnswer: false) {
+            return await runCommand(text, voice: voice, speculation: speculation)
+        }
+        let id = UUID()
+        let task = state.withLock { s in
+            let earlier = s.active?.task
+            let task = Task {
+                earlier?.cancel()
+                return await self.runCommand(text, voice: voice, speculation: speculation)
+            }
+            s.active = (id, task)
+            return task
+        }
+        let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        let current = state.withLock { s -> Bool in
+            guard s.active?.id == id else { return false }
+            s.active = nil
+            return true
+        }
+        if current, !Task.isCancelled { voiceRoutines?.observe(outcome) }
         return outcome
+    }
+
+    private static func describeQuery(_ action: StepAction) -> String {
+        if case .clickElementByName(let name, _) = action { return name }
+        if case .op(let op) = action { return op["query"] ?? op["name"] ?? "" }
+        return ""
     }
 
     private func runCommand(_ command: String, voice: VoiceTiming?, speculation: SpeculationReport?) async -> ExecutionOutcome {
@@ -239,7 +276,7 @@ public final class SkyDriveRuntime: Sendable {
         let spec = speculation ?? SpeculationReport(records: [])
         spec.mark(on: session)
 
-        if voice != nil, YesNo.ignoreVoice(command, awaitingAnswer: false) {
+        if Task.isCancelled || (voice != nil && YesNo.ignoreVoice(command, awaitingAnswer: false)) {
             await undoLaunches(spec, keeping: { _ in false }, session: session)
             return await engine.finishAborted(session: session)
         }
@@ -259,6 +296,9 @@ public final class SkyDriveRuntime: Sendable {
         }
         // «…нет, отмена»: the speaker took the command back. It stays local: no memory, no model, nothing runs.
         if case .aborted = SpeechTextProcessor.resolveSelfCorrection(command.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            broker.cancel()
+            modelAgent?.cancel()
+            await engine.stop()
             await undoLaunches(spec, keeping: { _ in false }, session: session)
             engine.conversation.resetFollowUp()
             return await engine.finishAborted(session: session)
@@ -324,17 +364,17 @@ public final class SkyDriveRuntime: Sendable {
             session.mark(.planSelected, detail: "\(plan.routeName) (conf=\(String(format: "%.2f", plan.confidence)), steps=\(plan.steps.count))")
             await reconcile(spec, with: plan, session: session)
             let outcome = await engine.execute(plan: plan, session: session, reusing: reusableReads(spec, for: plan))
-            // The library guessed wrong («нажми отменить» looked for a menu item, there was a button): the model looks at the
-            // screen and does it. Not after «нет» or «стоп».
-            guard outcome.trace.status == .failed, let agent = modelAgent, !(await engine.runOptions.dryRun) else { return outcome }
-            // Never repeat a write when Calendar/Reminders may already have accepted it.
-            if plan.steps.contains(where: { if case .op(let op) = $0.action { return ["reminders.add", "calendar.new_event", "notes.new", "msg.send"].contains(op.name) }; return false }) { return outcome }
-            let why = outcome.trace.errorMessage ?? "не получилось"
+            // Replan only a failed lookup. A failed hand may have already committed its
+            // write, or lost the permission, focus or scope that authorised it.
+            guard outcome.trace.status == .failed, let agent = modelAgent, !Task.isCancelled,
+                  plan.steps.count == 1, let step = plan.steps.first, step.action.isElementAction,
+                  step.action.elementReference == nil, outcome.stepResults.isEmpty, !(await engine.runOptions.dryRun),
+                  outcome.trace.errorMessage == HandError.elementNotFound(Self.describeQuery(step.action)).localizedDescription
+            else { return outcome }
             let retry = TraceSession(inputText: command)
-            retry.mark(.planSelected, detail: "model after library failed: \(plan.routeName)")
+            retry.mark(.planSelected, detail: "model after missing control")
             return await agent.run(text: command, snapshot: agent.screenSnapshotIfRelevant(for: command, axHand: axHand),
-                                   alreadyDone: "Команда «\(plan.routeName)» уже пробовалась и не сработала: \(why). Сделай по-другому, глядя на экран.",
-                                   untrusted: [], session: retry, events: eventSink)
+                                   alreadyDone: "Элемент не найден. Ничего не нажато.", session: retry, events: eventSink)
         }
         // A plan the model made earlier for this very phrase and that worked: no model call.
         // Not for a request left to judgement: «что-нибудь посмотреть» should not replay yesterday's pick.
@@ -370,11 +410,13 @@ public final class SkyDriveRuntime: Sendable {
             session.mark(.speculativeReused, detail: "ax.window rev=\(early.revision) for the model")
             snapshot = s.formattedText
         } else {
-            snapshot = agent.screenSnapshotIfRelevant(for: command, axHand: axHand)
+            let allow = await engine.canObserveWindow()
+            snapshot = allow ? agent.screenSnapshotIfRelevant(for: command, axHand: axHand) : nil
         }
         // An early launch the final phrase no longer asks for (a corrected target) is taken back before the model starts.
         await undoLaunches(spec, keeping: { finalKeys.contains(SpeculativeKind.openApp($0).key) }, session: session)
-        let note = spec.records.isEmpty ? nil : spec.modelNote(valid: valid, frontApp: NSWorkspace.shared.frontmostApplication?.localizedName)
+        let live = await engine.usesLiveDesktop()
+        let note = spec.records.isEmpty ? nil : spec.modelNote(valid: valid, frontApp: live ? NSWorkspace.shared.frontmostApplication?.localizedName : nil)
         // Tab titles read early go to the model as data: third-party text, so the firewall is on from the start.
         let readTabs = valid.contains { if case .listTabs = $0.kind { return true } else { return false } }
         let outcome = await agent.run(text: command, snapshot: snapshot, alreadyDone: note, untrusted: readTabs ? ["страницу браузера"] : [],
