@@ -1,7 +1,7 @@
 import Foundation
 
 /// OpenAI, Groq, xAI, Gemini, NVIDIA, Ollama, LM Studio and anything else that speaks `/chat/completions` with tools.
-public final class OpenAICompatibleProvider: ModelProvider, @unchecked Sendable {
+public final class OpenAICompatibleProvider: ModelProvider, Sendable {
     public let name: String
     public let modelID: String
     public let providerID: ProviderID
@@ -13,10 +13,12 @@ public final class OpenAICompatibleProvider: ModelProvider, @unchecked Sendable 
     private let session: URLSession
     private let ownsSession: Bool
 
-    private let lock = NSLock()
-    /// This host once refused `tool_choice: "required"`: it is not sent again.
-    private var autoToolChoice = false
-    private var lastWarm: Date?
+    private struct State {
+        /// This host once refused `tool_choice: "required"`: it is not sent again.
+        var autoToolChoice = false
+        var lastWarm: Date?
+    }
+    private let state = Guarded(State())
 
     /// `providerID` nil: guessed from the address. An address that is not https (outside this Mac) or not an address at all
     /// is never contacted: the key would go to the wrong place.
@@ -52,8 +54,8 @@ public final class OpenAICompatibleProvider: ModelProvider, @unchecked Sendable 
 
     deinit { if ownsSession { session.invalidateAndCancel() } }
 
-    private var forcesAuto: Bool { lock.withLock { autoToolChoice } }
-    private func rememberAuto() { lock.withLock { autoToolChoice = true } }
+    private var forcesAuto: Bool { state.withLock { $0.autoToolChoice } }
+    private func rememberAuto() { state.withLock { $0.autoToolChoice = true } }
 
     private func makeRequest(_ request: ModelRequest, forceAuto: Bool) throws -> URLRequest {
         var req = URLRequest(url: endpoint)
@@ -117,9 +119,9 @@ public final class OpenAICompatibleProvider: ModelProvider, @unchecked Sendable 
     /// (a HEAD on `/chat/completions` gets 404/405 from most), and the connection is kept in the session's pool.
     public func warmUp(system: String, tools: [ToolSpec], speed: ModelSpeed) async {
         guard let baseURL else { return }
-        let skip: Bool = lock.withLock {
-            if let t = lastWarm, Date().timeIntervalSince(t) < 240 { return true }
-            lastWarm = Date()
+        let skip: Bool = state.withLock { s in
+            if let t = s.lastWarm, Date().timeIntervalSince(t) < 240 { return true }
+            s.lastWarm = Date()
             return false
         }
         if skip { return }

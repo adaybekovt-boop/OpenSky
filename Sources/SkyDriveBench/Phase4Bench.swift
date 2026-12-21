@@ -44,12 +44,11 @@ struct P4Result: Codable, Sendable {
     var success: Bool { routeOK && slotsOK && execOK }
 }
 
-final class ScriptedYes: ConfirmationProvider, @unchecked Sendable {
-    private let lock = NSLock()
-    private var _asked = 0
-    var asked: Int { lock.withLock { _asked } }
-    func confirm(_ request: ConfirmationRequest) async -> Bool { lock.withLock { _asked += 1 }; return true }
-    func reset() { lock.withLock { _asked = 0 } }
+final class ScriptedYes: ConfirmationProvider, Sendable {
+    private let count = Guarded(0)
+    var asked: Int { count.withLock { $0 } }
+    func confirm(_ request: ConfirmationRequest) async -> Bool { count.withLock { $0 += 1 }; return true }
+    func reset() { count.withLock { $0 = 0 } }
 }
 
 // MARK: - runner

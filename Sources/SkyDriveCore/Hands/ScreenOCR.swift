@@ -35,7 +35,7 @@ struct ScreenOCROps: OperationHandler {
 }
 
 enum ScreenOCR {
-    /// The picture crosses to a background queue; it is never changed.
+    /// CGImage is not marked Sendable: the picture crosses to a background queue and is never changed.
     private struct ImageBox: @unchecked Sendable { let image: CGImage }
 
     static func recognize(_ cgImage: CGImage, fast: Bool = false) async throws -> [OCRLine] {

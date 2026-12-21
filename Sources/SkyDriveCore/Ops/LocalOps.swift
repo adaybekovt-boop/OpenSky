@@ -3,60 +3,69 @@ import Foundation
 import IOKit.ps
 
 /// Timers that live inside the app; they report through the event sink when they fire.
-public final class TimerCenter: @unchecked Sendable {
+public final class TimerCenter: Sendable {
     public static let shared = TimerCenter()
-    private let lock = NSLock()
-    private var timers: [Int: (label: String, fireAt: Date, task: Task<Void, Never>)] = [:]
-    private var nextID = 1
-    private var _onChange: (@Sendable () -> Void)?
+    private struct State {
+        var timers: [Int: (label: String, fireAt: Date, task: Task<Void, Never>)] = [:]
+        var nextID = 1
+        var onChange: (@Sendable () -> Void)?
+    }
+    private let state = Guarded(State())
 
     /// Called (off the main thread) whenever a timer starts, ends or is cancelled: the island shows the nearest one.
     public var onChange: (@Sendable () -> Void)? {
-        get { lock.withLock { _onChange } }
-        set { lock.withLock { _onChange = newValue } }
+        get { state.withLock { $0.onChange } }
+        set { state.withLock { $0.onChange = newValue } }
     }
 
     /// When the nearest running timer ends; nil when none runs.
-    public var nextFireDate: Date? { lock.withLock { timers.values.map(\.fireAt).min() } }
+    public var nextFireDate: Date? { state.withLock { $0.timers.values.map(\.fireAt).min() } }
 
     private func notify() { onChange?() }
 
     func start(seconds: Int, label: String, events: (any AgentEventSink)?) -> Int {
-        lock.lock()
-        let id = nextID
-        nextID += 1
-        let fireAt = Date().addingTimeInterval(Double(seconds))
-        let task = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
-            self?.finish(id)
-            let text = label.isEmpty ? "Таймер сработал" : "Таймер: \(label)"
-            events?.emit(.reply(text))
-            await MainActor.run { if NSSound(named: "Glass")?.play() != true { NSSound.beep() } }
+        // The task is made under the lock: it cannot report its end before its entry is in the table.
+        let id: Int = state.withLock { s in
+            let id = s.nextID
+            s.nextID += 1
+            let fireAt = Date().addingTimeInterval(Double(seconds))
+            let task = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(seconds))
+                guard !Task.isCancelled else { return }
+                self?.finish(id)
+                let text = label.isEmpty ? "Таймер сработал" : "Таймер: \(label)"
+                events?.emit(.reply(text))
+                await MainActor.run { if NSSound(named: "Glass")?.play() != true { NSSound.beep() } }
+            }
+            s.timers[id] = (label, fireAt, task)
+            return id
         }
-        timers[id] = (label, fireAt, task)
-        lock.unlock()
         notify()
         return id
     }
 
-    private func finish(_ id: Int) { lock.lock(); timers[id] = nil; lock.unlock(); notify() }
+    private func finish(_ id: Int) {
+        state.withLock { $0.timers[id] = nil }
+        notify()
+    }
 
     @discardableResult public func cancelAll() -> Int {
-        lock.lock()
-        let all = timers
-        timers.removeAll()
-        lock.unlock()
+        let all: [Int: (label: String, fireAt: Date, task: Task<Void, Never>)] = state.withLock { s in
+            let all = s.timers
+            s.timers.removeAll()
+            return all
+        }
         for (_, t) in all { t.task.cancel() }
         notify()
         return all.count
     }
 
     public func status() -> [String] {
-        lock.lock(); defer { lock.unlock() }
-        return timers.values.sorted { $0.fireAt < $1.fireAt }.map { t in
-            let left = max(0, Int(t.fireAt.timeIntervalSinceNow))
-            return (t.label.isEmpty ? "Таймер" : t.label) + " — осталось " + SlotResolver.formatDuration(left)
+        state.withLock { s in
+            s.timers.values.sorted { $0.fireAt < $1.fireAt }.map { t in
+                let left = max(0, Int(t.fireAt.timeIntervalSinceNow))
+                return (t.label.isEmpty ? "Таймер" : t.label) + " — осталось " + SlotResolver.formatDuration(left)
+            }
         }
     }
 }

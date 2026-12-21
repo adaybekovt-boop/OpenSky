@@ -6,6 +6,7 @@ import Foundation
 /// Uses batch attribute reads (`AXUIElementCopyMultipleAttributeValues`),
 /// surgical Chromium/Electron accessibility activation with automatic restoration,
 /// privacy-safe text field masking, 300-line cap, and live AXUIElement press-by-ref.
+// Not Sendable on its own: its table of live refs holds AXUIElement references (Core Foundation objects), kept behind its own lock.
 public final class SwiftAXSnapshotEngine: WindowSnapshotEngine, @unchecked Sendable {
     public let engineName = "SwiftAX"
 

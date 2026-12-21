@@ -641,19 +641,10 @@ enum VoiceBenchmarkRunner {
             }
 
             // Capture ~550 ms of live ambient audio from the physical microphone and feed Silero VAD Core ML
-            final class LiveCollector: @unchecked Sendable {
-                let lock = NSLock()
-                var samples: [Float] = []
-                func append(_ s: [Float]) {
-                    lock.lock()
-                    samples.append(contentsOf: s)
-                    lock.unlock()
-                }
-                func snapshot() -> [Float] {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    return samples
-                }
+            final class LiveCollector: Sendable {
+                private let samples = Guarded<[Float]>([])
+                func append(_ s: [Float]) { samples.withLock { $0.append(contentsOf: s) } }
+                func snapshot() -> [Float] { samples.withLock { $0 } }
             }
             let collector = LiveCollector()
             _ = try mic.startRecording { chunk in

@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 
 /// High-level runtime facade tying Setup, Store, Router, Hands, Engine, and Trace together.
-public final class SkyDriveRuntime: @unchecked Sendable {
+public final class SkyDriveRuntime: Sendable {
     public let catalog: AppCatalog
     public let router: CommandRouter
     public let engine: ExecutionEngine
@@ -16,9 +16,24 @@ public final class SkyDriveRuntime: @unchecked Sendable {
     public let memory: PlanMemory?
     public let stepLog: StepLog?
     /// The latest command was spoken: the app turns the microphone on for the answer to a question.
-    public private(set) var lastRunWasVoice = false
-    public private(set) var modelAgent: ModelAgent?
-    private var eventSink: (any AgentEventSink)?
+    private struct State {
+        var lastRunWasVoice = false
+        var modelAgent: ModelAgent?
+        var eventSink: (any AgentEventSink)?
+    }
+    private let state = Guarded(State())
+    public private(set) var lastRunWasVoice: Bool {
+        get { state.withLock { $0.lastRunWasVoice } }
+        set { state.withLock { $0.lastRunWasVoice = newValue } }
+    }
+    public private(set) var modelAgent: ModelAgent? {
+        get { state.withLock { $0.modelAgent } }
+        set { state.withLock { $0.modelAgent = newValue } }
+    }
+    private var eventSink: (any AgentEventSink)? {
+        get { state.withLock { $0.eventSink } }
+        set { state.withLock { $0.eventSink = newValue } }
+    }
     private let routeMemo = RouteMemo<ExecutionPlan?>()
 
     /// The router's plan for `text`, worked out once: the voice loop's preview of the last words and the final run

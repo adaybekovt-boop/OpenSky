@@ -55,7 +55,7 @@ public enum YesNo {
 }
 
 /// Where «да» comes from: the voice, Enter or the button. One question at a time; no answer in `timeout` seconds means «нет».
-public final class ConfirmationBroker: ConfirmationProvider, @unchecked Sendable {
+public final class ConfirmationBroker: ConfirmationProvider, Sendable {
     public enum Answer: Sendable, Equatable { case yes, no, timeout, cancelled }
 
     private struct Waiter {
@@ -64,57 +64,75 @@ public final class ConfirmationBroker: ConfirmationProvider, @unchecked Sendable
         let cont: CheckedContinuation<Answer, Never>
     }
 
-    private let lock = NSLock()
-    private var current: Waiter?
-    private var queue: [CheckedContinuation<Void, Never>] = []
-    private var held = false
-    private var nextID = 0
+    private struct State {
+        var current: Waiter?
+        var queue: [CheckedContinuation<Void, Never>] = []
+        var held = false
+        var nextID = 0
+        var lastAnswer: Answer?
+        /// Items of the open question the person has unticked (their positions in `ConfirmationRequest.items`).
+        /// Whichever way the «да» comes (button, Return, voice), this is what it covers.
+        var unticked: Set<Int> = []
+        var onWaiting: (@Sendable (ConfirmationRequest) -> Void)?
+        var onResolved: (@Sendable (Answer) -> Void)?
+    }
+
+    private let state = Guarded(State())
     public let timeout: TimeInterval
 
     /// A question is on screen: the app shows the card and, when the command was spoken, turns the microphone on for the answer.
-    public var onWaiting: (@Sendable (ConfirmationRequest) -> Void)?
+    public var onWaiting: (@Sendable (ConfirmationRequest) -> Void)? {
+        get { state.withLock { $0.onWaiting } }
+        set { state.withLock { $0.onWaiting = newValue } }
+    }
     /// The question is over (answered, timed out, cancelled): the card goes away.
-    public var onResolved: (@Sendable (Answer) -> Void)?
+    public var onResolved: (@Sendable (Answer) -> Void)? {
+        get { state.withLock { $0.onResolved } }
+        set { state.withLock { $0.onResolved = newValue } }
+    }
     /// Last answer, for tests and the log.
-    public private(set) var lastAnswer: Answer?
-    /// Items of the open question the person has unticked (their positions in `ConfirmationRequest.items`).
-    /// Whichever way the «да» comes (button, Return, voice), this is what it covers.
-    private var unticked: Set<Int> = []
+    public var lastAnswer: Answer? { state.withLock { $0.lastAnswer } }
 
     public init(timeout: TimeInterval = 60) { self.timeout = timeout }
 
-    public var pending: ConfirmationRequest? { lock.withLock { current?.request } }
+    public var pending: ConfirmationRequest? { state.withLock { $0.current?.request } }
 
     // MARK: ConfirmationProvider
 
     public func confirm(_ request: ConfirmationRequest) async -> Bool {
         await acquire()
         defer { release() }
-        lock.withLock { unticked = [] }
+        state.withLock { $0.unticked = [] }
         let answer = await withTaskCancellationHandler {
             await withCheckedContinuation { (cont: CheckedContinuation<Answer, Never>) in
                 // Stopped before the question was even put: nothing is shown, nobody waits a minute for an answer to nothing.
                 if Task.isCancelled { cont.resume(returning: .cancelled); return }
-                let id: Int = lock.withLock { nextID += 1; return nextID }
-                lock.withLock { current = Waiter(id: id, request: request, cont: cont) }
-                onWaiting?(request)
+                let (id, shown): (Int, (@Sendable (ConfirmationRequest) -> Void)?) = state.withLock { s in
+                    s.nextID += 1
+                    s.current = Waiter(id: s.nextID, request: request, cont: cont)
+                    return (s.nextID, s.onWaiting)
+                }
+                shown?(request)
                 Task { [weak self, timeout] in
                     try? await Task.sleep(for: .seconds(timeout))
                     self?.resolve(id: id, .timeout)
                 }
             }
         } onCancel: { [weak self] in self?.resolveCurrent(.cancelled) }
-        lock.withLock { lastAnswer = answer }
-        onResolved?(answer)
+        let resolved: (@Sendable (Answer) -> Void)? = state.withLock { s in
+            s.lastAnswer = answer
+            return s.onResolved
+        }
+        resolved?(answer)
         return answer == .yes
     }
 
     /// The card reports every change of the ticks; they belong to the question that is open now.
-    public func setUnticked(_ items: Set<Int>) { lock.withLock { if current != nil { unticked = items } } }
+    public func setUnticked(_ items: Set<Int>) { state.withLock { s in if s.current != nil { s.unticked = items } } }
 
     public func decide(_ request: ConfirmationRequest) async -> ConfirmationDecision {
         let ok = await confirm(request)
-        let items: Set<Int> = lock.withLock { let u = unticked; unticked = []; return u }
+        let items: Set<Int> = state.withLock { s in let u = s.unticked; s.unticked = []; return u }
         return ConfirmationDecision(approved: ok, excluded: ok ? items : [])
     }
 
@@ -143,16 +161,16 @@ public final class ConfirmationBroker: ConfirmationProvider, @unchecked Sendable
 
     @discardableResult
     private func resolveCurrent(_ a: Answer) -> Bool {
-        let w: Waiter? = lock.withLock { let w = current; current = nil; return w }
+        let w: Waiter? = state.withLock { s in let w = s.current; s.current = nil; return w }
         guard let w else { return false }
         w.cont.resume(returning: a)
         return true
     }
 
     private func resolve(id: Int, _ a: Answer) {
-        let w: Waiter? = lock.withLock {
-            guard let w = current, w.id == id else { return nil }
-            current = nil
+        let w: Waiter? = state.withLock { s in
+            guard let w = s.current, w.id == id else { return nil }
+            s.current = nil
             return w
         }
         w?.cont.resume(returning: a)
@@ -161,9 +179,9 @@ public final class ConfirmationBroker: ConfirmationProvider, @unchecked Sendable
     /// One question at a time: the gate is taken before the question is asked and handed to the next in line afterwards.
     private func acquire() async {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            let mustWait: Bool = lock.withLock {
-                if held { queue.append(c); return true }
-                held = true
+            let mustWait: Bool = state.withLock { s in
+                if s.held { s.queue.append(c); return true }
+                s.held = true
                 return false
             }
             if !mustWait { c.resume() }
@@ -171,9 +189,9 @@ public final class ConfirmationBroker: ConfirmationProvider, @unchecked Sendable
     }
 
     private func release() {
-        let next: CheckedContinuation<Void, Never>? = lock.withLock {
-            if queue.isEmpty { held = false; return nil }
-            return queue.removeFirst()      // the gate stays taken and moves on
+        let next: CheckedContinuation<Void, Never>? = state.withLock { s in
+            if s.queue.isEmpty { s.held = false; return nil }
+            return s.queue.removeFirst()      // the gate stays taken and moves on
         }
         next?.resume()
     }

@@ -8,6 +8,7 @@ public enum HandIntercept: Sendable {
     case openURL(URL, AppEntry?)
 }
 
+// Not Sendable on its own: `interceptor` is a mutable test hook set before the hand is used; the rest is stateless NSWorkspace calls.
 public final class URLWorkspaceHand: @unchecked Sendable {
     /// Test hook: return true to swallow the action (it is reported as done, nothing is launched or opened).
     public var interceptor: (@Sendable (HandIntercept) -> Bool)?
@@ -207,6 +208,7 @@ public final class URLWorkspaceHand: @unchecked Sendable {
             return true
         }
 
+        // Not Sendable on its own: it holds a notification-center observer token (NSObjectProtocol) next to its own lock.
         final class WaitState: @unchecked Sendable {
             let lock = NSLock()
             var finished = false

@@ -73,19 +73,21 @@ public struct SpeculativeRecord: Sendable {
 
 /// Lock-protected token shared by the voice loop and the engine: the engine checks it synchronously right
 /// before every speculative side effect, so a self-correction or a stop can never lose a race to a hand call.
-public final class SpeculationGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var current = 0
-    private var open = true
+public final class SpeculationGate: Sendable {
+    private struct State {
+        var current = 0
+        var open = true
+    }
+    private let state = Guarded(State())
 
     public init() {}
 
-    func reset() { lock.withLock { current = 0; open = true } }
-    func set(revision: Int) { lock.withLock { current = revision } }
+    func reset() { state.withLock { $0 = State() } }
+    func set(revision: Int) { state.withLock { $0.current = revision } }
     /// Speech is over or the capture was dropped: no more speculative effects.
-    func close() { lock.withLock { open = false } }
+    func close() { state.withLock { $0.open = false } }
 
-    public func allows(_ revision: Int) -> Bool { lock.withLock { open && revision == current } }
+    public func allows(_ revision: Int) -> Bool { state.withLock { $0.open && revision == $0.current } }
 }
 
 // MARK: - local intent → preliminary plan

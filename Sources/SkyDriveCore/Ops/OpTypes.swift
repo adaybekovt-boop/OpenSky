@@ -21,6 +21,7 @@ public struct OpCall: Sendable, Equatable, Hashable, Codable {
 }
 
 /// The immutable targets of a review. These are kept inside this run, not written to disk or shown as IDs.
+/// Not Sendable on its own: `elements` are AXUIElement references (Core Foundation objects the compiler cannot vouch for).
 struct WindowActionReview: @unchecked Sendable, Equatable {
     let pid: pid_t
     let elements: [AXUIElement]
@@ -158,7 +159,7 @@ public enum AgentEvent: Sendable, Equatable {
 }
 
 /// Per-run switches. Tests use them to confine browser operations to a test window / backend.
-public struct RunOptions: @unchecked Sendable {
+public struct RunOptions: Sendable {
     public var dryRun: Bool = false
     public var browserScope: BrowserScope = BrowserScope()
     public var chromiumBackend: (any ChromiumBackend)?

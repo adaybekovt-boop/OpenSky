@@ -1,7 +1,7 @@
 import Foundation
 
 /// Tier 3 facade wrapping any `WindowSnapshotEngine` (SwiftAX now, Rust engine later).
-public final class AccessibilityHand: @unchecked Sendable {
+public final class AccessibilityHand: Sendable {
     public let snapshotEngine: any WindowSnapshotEngine
 
     public init(snapshotEngine: any WindowSnapshotEngine = SwiftAXSnapshotEngine()) {

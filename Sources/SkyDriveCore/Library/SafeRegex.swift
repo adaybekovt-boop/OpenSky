@@ -4,11 +4,10 @@ import Foundation
 /// that the first test touching it finds; in the app it must never stop the process, so it turns into an expression that
 /// matches nothing, and the pattern is kept in `failures` for the test that checks the list is empty.
 public enum SafeRegex {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var _failures: [String] = []
+    private static let recorded = Guarded<[String]>([])
 
     /// Patterns that did not compile (empty in a healthy build).
-    public static var failures: [String] { lock.withLock { _failures } }
+    public static var failures: [String] { recorded.withLock { $0 } }
 
     /// The compiled expression, or nil when the pattern is not valid.
     public static func compile(_ pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression? {
@@ -18,7 +17,7 @@ public enum SafeRegex {
     /// For literals in the source: the expression, or one that matches nothing (and a line in `failures`).
     public static func make(pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression {
         if let regex = compile(pattern, options: options) { return regex }
-        lock.withLock { _failures.append(pattern) }
+        recorded.withLock { $0.append(pattern) }
         return neverMatching
     }
 

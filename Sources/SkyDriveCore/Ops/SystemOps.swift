@@ -19,23 +19,26 @@ private enum Private {
 }
 
 /// Holds the `caffeinate` child so «не давай компьютеру спать» can be undone.
-public final class CaffeinateKeeper: @unchecked Sendable {
+public final class CaffeinateKeeper: Sendable {
     public static let shared = CaffeinateKeeper()
-    private let lock = NSLock()
-    private var process: Process?
+    private let process = Guarded<Process?>(nil)
     func start(seconds: Int?) throws {
         stop()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
         p.arguments = ["-di"] + (seconds.map { ["-t", String($0)] } ?? [])
         try p.run()
-        lock.lock(); process = p; lock.unlock()
+        process.withLock { $0 = p }
     }
     public func stop() {
-        lock.lock(); let p = process; process = nil; lock.unlock()
+        let p: Process? = process.withLock { held in
+            let p = held
+            held = nil
+            return p
+        }
         if let p, p.isRunning { p.terminate() }
     }
-    public var isRunning: Bool { lock.lock(); defer { lock.unlock() }; return process?.isRunning ?? false }
+    public var isRunning: Bool { process.withLock { $0?.isRunning ?? false } }
 }
 
 struct SystemOps: OperationHandler {

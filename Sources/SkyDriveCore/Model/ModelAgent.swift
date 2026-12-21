@@ -275,51 +275,59 @@ struct ToolMapper {
 }
 
 /// What one run already sent (by text), shared by the copies of the mapper.
-final class SentTexts: @unchecked Sendable {
-    private let lock = NSLock()
-    private var seen: Set<String> = []
-    func claim(_ text: String) -> Bool { lock.withLock { seen.insert(text.trimmingCharacters(in: .whitespacesAndNewlines)).inserted } }
+final class SentTexts: Sendable {
+    private let seen = Guarded<Set<String>>([])
+    func claim(_ text: String) -> Bool { seen.withLock { $0.insert(text.trimmingCharacters(in: .whitespacesAndNewlines)).inserted } }
 }
 
 // MARK: - results for the model
 
-final class ResultBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var outcomes: [String: StepOutcome] = [:]
-    private var waiters: [(ids: Set<String>, cont: CheckedContinuation<Void, Never>)] = []
-    private var closed = false
+final class ResultBox: Sendable {
+    private struct State {
+        var outcomes: [String: StepOutcome] = [:]
+        var waiters: [(ids: Set<String>, cont: CheckedContinuation<Void, Never>)] = []
+        var closed = false
+    }
+    private let state = Guarded(State())
 
     func set(_ id: String, _ o: StepOutcome) {
-        var ready: [CheckedContinuation<Void, Never>] = []
-        lock.lock()
-        outcomes[id] = o
-        waiters.removeAll { w in
-            if w.ids.allSatisfy({ outcomes[$0] != nil }) { ready.append(w.cont); return true }
-            return false
+        let ready: [CheckedContinuation<Void, Never>] = state.withLock { s in
+            s.outcomes[id] = o
+            let known = s.outcomes
+            var ready: [CheckedContinuation<Void, Never>] = []
+            s.waiters.removeAll { w in
+                if w.ids.allSatisfy({ known[$0] != nil }) { ready.append(w.cont); return true }
+                return false
+            }
+            return ready
         }
-        lock.unlock()
         for c in ready { c.resume() }
     }
 
-    func outcome(_ id: String) -> StepOutcome? { lock.withLock { outcomes[id] } }
+    func outcome(_ id: String) -> StepOutcome? { state.withLock { $0.outcomes[id] } }
 
     func waitAll(_ ids: Set<String>) async {
         if ids.isEmpty { return }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            lock.lock()
-            if closed || ids.allSatisfy({ outcomes[$0] != nil }) { lock.unlock(); cont.resume(); return }
-            waiters.append((ids, cont))
-            lock.unlock()
+            let ready: Bool = state.withLock { s in
+                if s.closed { return true }
+                let known = s.outcomes
+                if ids.allSatisfy({ known[$0] != nil }) { return true }
+                s.waiters.append((ids, cont))
+                return false
+            }
+            if ready { cont.resume() }
         }
     }
 
     /// Wakes every waiter and closes the box: a later wait returns at once.
     func releaseAll() {
-        lock.lock()
-        closed = true
-        let w = waiters
-        waiters = []
-        lock.unlock()
+        let w: [(ids: Set<String>, cont: CheckedContinuation<Void, Never>)] = state.withLock { s in
+            s.closed = true
+            let w = s.waiters
+            s.waiters = []
+            return w
+        }
         for x in w { x.cont.resume() }
     }
 }
@@ -327,18 +335,28 @@ final class ResultBox: @unchecked Sendable {
 // MARK: - the agent
 
 /// Router couldn't decide ⇒ this runs: it streams the model's tool calls straight into the engine.
-public final class ModelAgent: @unchecked Sendable {
+public final class ModelAgent: Sendable {
     public let provider: any ModelProvider
     public let engine: ExecutionEngine
     public let catalog: AppCatalog
     public let library: CommandLibrary
-    public var maxTurns = 4
-    public var maxTokens = 2048
+    public var maxTurns: Int {
+        get { state.withLock { $0.maxTurns } }
+        set { state.withLock { $0.maxTurns = newValue } }
+    }
+    public var maxTokens: Int {
+        get { state.withLock { $0.maxTokens } }
+        set { state.withLock { $0.maxTokens = newValue } }
+    }
 
-    private let lock = NSLock()
-    private var current: (id: Int, task: Task<ExecutionOutcome, Never>)?
-    private var runCounter = 0
-    private var _speed: ModelSpeed
+    private struct State {
+        var current: (id: Int, task: Task<ExecutionOutcome, Never>)?
+        var runCounter = 0
+        var speed: ModelSpeed
+        var maxTurns = 4
+        var maxTokens = 2048
+    }
+    private let state: Guarded<State>
     private let systemPrompt: String
     /// A model that cannot see pictures is not offered `look_at_screen` (it would get a blank answer); `screen_ocr` reads the screen for it.
     private let tools: [ToolSpec]
@@ -348,15 +366,15 @@ public final class ModelAgent: @unchecked Sendable {
         self.engine = engine
         self.catalog = catalog
         self.library = library
-        self._speed = speed
+        self.state = Guarded(State(speed: speed))
         self.systemPrompt = ModelPrompt.system(catalog: catalog, library: library)
         let sees = provider.capabilities.supportsVision
         self.tools = ModelTools.all.filter { sees || $0.name != "look_at_screen" }
     }
 
     public var speed: ModelSpeed {
-        get { lock.withLock { _speed } }
-        set { lock.withLock { _speed = newValue } }
+        get { state.withLock { $0.speed } }
+        set { state.withLock { $0.speed = newValue } }
     }
 
     public var prefixCharacterCount: Int { systemPrompt.count }
@@ -371,7 +389,7 @@ public final class ModelAgent: @unchecked Sendable {
     /// Called when the hotkey goes down: the connection and the prompt cache are ready before the words are.
     public func warmUp() async { await provider.warmUp(system: systemPrompt, tools: tools, speed: speed) }
 
-    public func cancel() { lock.withLock { current?.task }?.cancel() }
+    public func cancel() { state.withLock { $0.current?.task }?.cancel() }
 
     public func screenSnapshotIfRelevant(for text: String, axHand: AccessibilityHand) -> String? {
         guard ModelPrompt.isAboutScreen(text), axHand.isTrusted() else { return nil }
@@ -386,10 +404,10 @@ public final class ModelAgent: @unchecked Sendable {
     public func run(text: String, snapshot: String? = nil, alreadyDone: String? = nil, untrusted: [String] = [], session: TraceSession? = nil, events: (any AgentEventSink)? = nil) async -> ExecutionOutcome {
         let session = session ?? TraceSession(inputText: text)
         let task = Task { await self.drive(text: text, snapshot: snapshot, alreadyDone: alreadyDone, extraUntrusted: untrusted, session: session, events: events) }
-        let id: Int = lock.withLock { runCounter += 1; current = (runCounter, task); return runCounter }
+        let id: Int = state.withLock { s in s.runCounter += 1; s.current = (s.runCounter, task); return s.runCounter }
         let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         // Only our own request is cleared: a newer one may already be running, and «Стоп» must still reach it.
-        lock.withLock { if current?.id == id { current = nil } }
+        state.withLock { s in if s.current?.id == id { s.current = nil } }
         return outcome
     }
 

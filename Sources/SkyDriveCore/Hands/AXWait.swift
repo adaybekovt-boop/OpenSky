@@ -4,6 +4,7 @@ import Foundation
 /// Waits for one Accessibility notification instead of sleeping a fixed time: the step goes on the moment the app
 /// has drawn the change (a pasted value, a new window), and gives up after a short limit.
 /// Armed before the action that causes the notification, so it cannot be missed. Lives on the main run loop.
+// Not Sendable on its own: it holds an AXObserver and an AXUIElement (Core Foundation objects) and is used from the main run loop only.
 final class AXNotificationWait: @unchecked Sendable {
     private var observer: AXObserver?
     private var element: AXUIElement?

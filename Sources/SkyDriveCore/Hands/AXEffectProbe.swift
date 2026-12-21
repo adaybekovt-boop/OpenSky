@@ -18,11 +18,10 @@ enum AXEffectProbe {
         kAXSelectedTextChangedNotification, kAXUIElementDestroyedNotification, kAXSelectedChildrenChangedNotification,
     ]
 
-    final class Hit: @unchecked Sendable {
-        private let lock = NSLock()
-        private var name: String?
-        func set(_ n: String) { lock.lock(); if name == nil { name = n }; lock.unlock() }
-        var value: String? { lock.lock(); defer { lock.unlock() }; return name }
+    final class Hit: Sendable {
+        private let name = Guarded<String?>(nil)
+        func set(_ n: String) { name.withLock { if $0 == nil { $0 = n } } }
+        var value: String? { name.withLock { $0 } }
     }
 
     /// Runs `action` while listening to `pid`; waits up to `timeoutMs` for a reaction.

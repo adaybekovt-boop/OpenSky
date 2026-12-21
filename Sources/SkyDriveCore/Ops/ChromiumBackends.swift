@@ -266,25 +266,23 @@ public struct CDPChromiumBackend: ChromiumBackend {
 }
 
 /// Tabs closed by the agent, newest last, so «верни закрытую вкладку» works without any permission.
-public final class ClosedTabStack: @unchecked Sendable {
+public final class ClosedTabStack: Sendable {
     public static let shared = ClosedTabStack()
-    private let lock = NSLock()
-    private var stack: [(url: String, title: String)] = []
+    private let stack = Guarded<[(url: String, title: String)]>([])
     public func push(_ tabs: [TabInfo]) {
-        lock.lock(); defer { lock.unlock() }
-        for t in tabs where !t.url.isEmpty && t.url != "about:blank" { stack.append((t.url, t.title)) }
-        if stack.count > 50 { stack.removeFirst(stack.count - 50) }
+        stack.withLock { s in
+            for t in tabs where !t.url.isEmpty && t.url != "about:blank" { s.append((t.url, t.title)) }
+            if s.count > 50 { s.removeFirst(s.count - 50) }
+        }
     }
-    func pop() -> (url: String, title: String)? {
-        lock.lock(); defer { lock.unlock() }
-        return stack.popLast()
-    }
-    public func clear() { lock.lock(); stack.removeAll(); lock.unlock() }
+    func pop() -> (url: String, title: String)? { stack.withLock { $0.popLast() } }
+    public func clear() { stack.withLock { $0.removeAll() } }
     /// Tabs that came back another way (undo): «верни закрытую вкладку» must not open them a second time.
     func discard(urls: [String]) {
-        lock.lock(); defer { lock.unlock() }
-        for u in urls.reversed() {
-            if let i = stack.lastIndex(where: { $0.url == u }) { stack.remove(at: i) }
+        stack.withLock { s in
+            for u in urls.reversed() {
+                if let i = s.lastIndex(where: { $0.url == u }) { s.remove(at: i) }
+            }
         }
     }
 }

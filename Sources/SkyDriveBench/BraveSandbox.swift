@@ -28,6 +28,7 @@ struct BraveFootprint: Codable, Equatable, Sendable {
 }
 
 /// A tiny loopback HTTP server: every request gets a page whose <title> comes from a fixture table.
+// Not Sendable on its own: it holds an NWListener (Network framework) and is started and stopped from one place by the bench.
 final class FixtureServer: @unchecked Sendable {
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "skydrive.fixture.server")
@@ -76,6 +77,7 @@ final class FixtureServer: @unchecked Sendable {
 }
 
 /// A separate Brave instance (own temporary profile, own window, remote-debugging port) with test tabs only.
+// Not Sendable on its own: it holds a Process (the Brave child) and temporary-profile state, driven from one place by the bench.
 final class BraveSandbox: @unchecked Sendable {
     struct Fixture { let key: String; let title: String }
 

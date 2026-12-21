@@ -130,6 +130,7 @@ struct PasteOps: OperationHandler {
     /// Time of the last paste: a bare Return soon after it sends that text, so it waits for «да» too (KeyOps).
     static let recentPaste = RecentMark()
 
+    // Not Sendable on its own: it holds AXUIElement references (Core Foundation objects the compiler cannot vouch for).
     struct FocusTarget: @unchecked Sendable {
         let pid: pid_t
         let window: AXUIElement?
@@ -218,28 +219,26 @@ struct PasteOps: OperationHandler {
 }
 
 /// The paste target captured when «да» was asked, per text. Old entries expire after 2 minutes.
-final class PendingTargets: @unchecked Sendable {
-    private let lock = NSLock()
-    private var byText: [Int: (PasteOps.FocusTarget?, Date)] = [:]
+final class PendingTargets: Sendable {
+    private let byText = Guarded<[Int: (PasteOps.FocusTarget?, Date)]>([:])
     func set(_ target: PasteOps.FocusTarget?, for text: String) {
-        lock.withLock {
-            byText = byText.filter { Date().timeIntervalSince($0.value.1) < 120 }
-            byText[text.hashValue] = (target, Date())
+        byText.withLock { table in
+            table = table.filter { Date().timeIntervalSince($0.value.1) < 120 }
+            table[text.hashValue] = (target, Date())
         }
     }
     /// nil: nothing was asked for this text. .some(nil): asked, but the target could not be read then.
     func take(for text: String) -> PasteOps.FocusTarget?? {
-        lock.withLock {
-            guard let e = byText.removeValue(forKey: text.hashValue), Date().timeIntervalSince(e.1) < 120 else { return nil }
+        byText.withLock { table in
+            guard let e = table.removeValue(forKey: text.hashValue), Date().timeIntervalSince(e.1) < 120 else { return nil }
             return .some(e.0)
         }
     }
 }
 
 /// A moment, shared between ops.
-final class RecentMark: @unchecked Sendable {
-    private let lock = NSLock()
-    private var at: Date?
-    func mark() { lock.withLock { at = Date() } }
-    func within(_ seconds: TimeInterval) -> Bool { lock.withLock { at.map { Date().timeIntervalSince($0) < seconds } ?? false } }
+final class RecentMark: Sendable {
+    private let at = Guarded<Date?>(nil)
+    func mark() { at.withLock { $0 = Date() } }
+    func within(_ seconds: TimeInterval) -> Bool { at.withLock { moment in moment.map { Date().timeIntervalSince($0) < seconds } ?? false } }
 }

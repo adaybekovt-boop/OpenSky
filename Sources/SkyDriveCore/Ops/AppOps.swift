@@ -2,39 +2,36 @@ import AppKit
 import Foundation
 
 /// Tracks the last few frontmost apps so «вернись в предыдущее приложение» works without any permission.
-public final class AppActivationTracker: @unchecked Sendable {
+public final class AppActivationTracker: Sendable {
     public static let shared = AppActivationTracker()
-    private let lock = NSLock()
-    private var history: [String] = []
-    private var observer: NSObjectProtocol?
+    private struct State {
+        var history: [String] = []
+        var observer: NSObjectProtocol?
+    }
+    private let state = Guarded(State())
 
     public func start() {
-        lock.lock(); defer { lock.unlock() }
-        guard observer == nil else { return }
-        if let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier { history = [front] }
-        observer = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil
-        ) { [weak self] note in
-            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  let id = app.bundleIdentifier, id != Bundle.main.bundleIdentifier else { return }
-            self?.lock.lock()
-            self?.history.removeAll { $0 == id }
-            self?.history.insert(id, at: 0)
-            if (self?.history.count ?? 0) > 8 { self?.history.removeLast() }
-            self?.lock.unlock()
+        state.withLock { s in
+            guard s.observer == nil else { return }
+            if let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier { s.history = [front] }
+            s.observer = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil
+            ) { [weak self] note in
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      let id = app.bundleIdentifier, id != Bundle.main.bundleIdentifier else { return }
+                self?.state.withLock { s in
+                    s.history.removeAll { $0 == id }
+                    s.history.insert(id, at: 0)
+                    if s.history.count > 8 { s.history.removeLast() }
+                }
+            }
         }
     }
 
     /// Most recent frontmost app that is not SkyDrive itself.
-    public func last() -> String? {
-        lock.lock(); defer { lock.unlock() }
-        return history.first
-    }
+    public func last() -> String? { state.withLock { $0.history.first } }
 
-    public func previous() -> String? {
-        lock.lock(); defer { lock.unlock() }
-        return history.count >= 2 ? history[1] : nil
-    }
+    public func previous() -> String? { state.withLock { $0.history.count >= 2 ? $0.history[1] : nil } }
 }
 
 struct AppOps: OperationHandler {
@@ -135,6 +132,7 @@ struct AppOps: OperationHandler {
 
     static func awaitTermination(_ apps: [NSRunningApplication], timeout: Double) async -> Bool {
         // Event-driven: wake on termination notifications, re-check on each one.
+        // Not Sendable on its own: it holds a notification-center observer token (NSObjectProtocol) and a continuation behind its own lock.
         final class Waiter: @unchecked Sendable { var obs: NSObjectProtocol?; var cont: CheckedContinuation<Bool, Never>?; let lock = NSLock(); var done = false }
         let pids = Set(apps.map(\.processIdentifier))
         func allGone() -> Bool { apps.allSatisfy(\.isTerminated) }

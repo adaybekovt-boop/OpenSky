@@ -161,7 +161,7 @@ final class AnthropicStreamDecoder {
 
 // MARK: - provider
 
-public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
+public final class AnthropicProvider: ModelProvider, Sendable {
     public let name = "Anthropic"
     public let modelID: String
     private let apiKey: String
@@ -169,14 +169,14 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
     private let addressProblem: String?
     private let session: URLSession
     private let ownsSession: Bool
-    private let lock = NSLock()
-    private var omitThinking: Bool
+    /// This model once refused `thinking: disabled`: it is left out of the request from then on.
+    private let omitThinking: Guarded<Bool>
 
     /// A plain-http address outside this Mac is never contacted: the key would travel in the open.
     public init(apiKey: String, model: String = "claude-haiku-5-5", baseURL: String = "https://api.anthropic.com", session: URLSession? = nil) {
         self.apiKey = apiKey
         self.modelID = model
-        self.omitThinking = AnthropicWire.rejectsDisabledThinking(model)
+        self.omitThinking = Guarded(AnthropicWire.rejectsDisabledThinking(model))
         let official = URL(string: "https://api.anthropic.com") ?? URL(fileURLWithPath: "/")
         switch ProviderCatalog.validate(baseURL: baseURL) {
         case .ok(let url): self.endpoint = url.appendingPathComponent("v1/messages"); self.addressProblem = nil
@@ -215,7 +215,7 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
                     if let problem = self.addressProblem { throw ModelError.transport(problem) }
                     var attempt = 0
                     while true {
-                        let omit = self.lock.withLock { self.omitThinking }
+                        let omit = self.omitThinking.withLock { $0 }
                         let req = try self.makeRequest(body: AnthropicWire.body(request, model: self.modelID, stream: true, omitThinking: omit), stream: true)
                         let (bytes, response) = try await self.session.bytes(for: req)
                         guard let http = response as? HTTPURLResponse else { throw ModelError.transport("нет HTTP-ответа") }
@@ -224,7 +224,7 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
                             for try await line in bytes.lines { body += line; if body.count > 600 { break } }
                             // This model does not take «thinking: disabled» (or a forced tool with it): once without, and remembered.
                             if attempt == 0, !omit, request.speed == .fast, AnthropicWire.isThinkingRejection(status: http.statusCode, body: body) {
-                                self.lock.withLock { self.omitThinking = true }
+                                self.omitThinking.withLock { $0 = true }
                                 attempt += 1
                                 continue
                             }
@@ -264,7 +264,7 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
     public func warmUp(system: String, tools: [ToolSpec], speed: ModelSpeed) async {
         guard addressProblem == nil else { return }
         let r = ModelRequest(system: system, tools: tools, messages: [.user(".")], speed: speed, maxTokens: 0)
-        guard let req = try? makeRequest(body: AnthropicWire.body(r, model: modelID, stream: false, warm: true, omitThinking: lock.withLock { omitThinking }), stream: false) else { return }
+        guard let req = try? makeRequest(body: AnthropicWire.body(r, model: modelID, stream: false, warm: true, omitThinking: omitThinking.withLock { $0 }), stream: false) else { return }
         _ = try? await session.data(for: req)
     }
 }

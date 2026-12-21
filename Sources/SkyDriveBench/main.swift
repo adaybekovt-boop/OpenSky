@@ -121,6 +121,7 @@ final class SelfWindowAXVerifier: NSObject {
         }
 
         // Query own process via AXUIElement from a background thread while RunLoop.main pumps replies
+        // Not Sendable on its own: plain fields written by a background thread and polled by this one (a one-off benchmark probe).
         final class Box: @unchecked Sendable {
             var snap: WindowSnapshot?
             var clickInfo: ClickedElementInfo?
