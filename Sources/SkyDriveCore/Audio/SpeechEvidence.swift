@@ -8,18 +8,26 @@ struct SpeechEvidence {
         let hz: Float
         let clarity: Float
         let energy: Float
+        let fundamentalShare: Float
 
         func continues(_ before: Pitch) -> Bool {
             let motion = abs(hz - before.hz)
             let ratio = min(energy, before.energy) / max(energy, before.energy)
-            guard motion <= max(hz, before.hz) * 0.22, ratio > 0.05,
-                  max(clarity, before.clarity) >= 0.60 else { return false }
+            let low = min(clarity, before.clarity), high = max(clarity, before.clarity)
+            guard motion <= max(hz, before.hz) * 0.22, ratio > 0.05, high >= 0.60 else { return false }
             // A motor can have a fundamental and overtones as strong as a
             // vowel. Two near-perfect repetitions at fixed pitch, including
             // the cut edge of such a tone, are weak evidence of speech.
-            if max(clarity, before.clarity) > 0.98 {
-                return motion > 1.25 && min(clarity, before.clarity) > 0.92 && ratio > 0.67
+            let toneLimit: Float = low < 0.86 ? 0.60 : 0.75
+            if max(fundamentalShare, before.fundamentalShare) > toneLimit {
+                // A vowel can stay on one note while its overtones change.
+                // Require two clear frames of comparable energy so a cut
+                // edge or a burst of hiss cannot serve as that transition.
+                if ratio > 0.75, low > 0.92, high < 0.99,
+                   min(fundamentalShare, before.fundamentalShare) < 0.60 { return true }
+                return motion > max(1.25, 0.018 * max(hz, before.hz)) && low > 0.92 && ratio > 0.67
             }
+            if high > 0.98 { return motion > 1.25 && low > 0.90 && ratio > 0.55 }
             return true
         }
     }
@@ -84,30 +92,45 @@ struct SpeechEvidence {
     private let cues: Cues
     init(cues: Cues = .bundled) { self.cues = cues }
 
-    private var previousPitch: Pitch?
-    private var voicedFrames = 0
+    private var recent: [Pitch?] = []
+    private(set) var precedingSamples = 0
 
     mutating func reset() {
-        previousPitch = nil
-        voicedFrames = 0
+        recent.removeAll(keepingCapacity: true)
+        precedingSamples = 0
     }
 
-    /// Two adjacent pitched frames within the existing 256 ms block. No extra
-    /// endpoint wait. Carry only the last pitch across a boundary for short words.
+    /// A weak onset needs a continuous pair and one more pitched frame.
+    /// Allow one unvoiced consonant or an octave error within 128 ms.
+    /// Only carry scalar features across blocks, never microphone samples.
     mutating func accepts(_ samples: [Float], weak: Bool) -> Bool {
         let size = 512
-        var best = 0
+        precedingSamples = 0
         for start in stride(from: 0, through: samples.count - size, by: size) {
+            if recent.count == 4 { recent.removeFirst() }
             let pitch = estimatePitch(samples[start..<(start + size)])
-            if let p = pitch, let q = previousPitch, p.continues(q) {
-                voicedFrames += 1
-            } else {
-                voicedFrames = pitch == nil ? 0 : 1
+            recent.append(pitch)
+            guard let pitch, recent.count >= 2 else { continue }
+            let last = recent.count - 1
+            if !weak {
+                guard let prior = recent[last - 1], pitch.continues(prior) else { continue }
+                precedingSamples = max(0, size - start)
+                return true
             }
-            previousPitch = pitch
-            best = max(best, voicedFrames)
+            for i in 1...last {
+                guard let p = recent[i], let q = recent[i - 1], p.continues(q) else { continue }
+                for j in recent.indices where j != i && j != i - 1 {
+                    guard max(i, j) == last, let other = recent[j], other.clarity >= 0.55 else { continue }
+                    let near = j < i ? q : p
+                    let ratio = min(other.hz, near.hz) / max(other.hz, near.hz)
+                    guard ratio >= 0.78 || (0.45...0.55).contains(ratio),
+                          min(other.energy, near.energy) > max(other.energy, near.energy) * 0.04 else { continue }
+                    precedingSamples = max(0, (last - min(i - 1, j)) * size - start)
+                    return true
+                }
+            }
         }
-        return best >= (weak ? 3 : 2)
+        return false
     }
 
     /// 32 ms at 4 kHz is enough to check repetition and distinguish a voiced
@@ -165,6 +188,9 @@ struct SpeechEvidence {
         let power = 2 * (u * u + v * v - k * u * v) / (Float(x.count) * energy)
         let minimumPower: Float = cues.count == 0 ? 0.055 : 0.012
         guard (minimumPower...0.96).contains(power), !cues.resemblesCue(score) else { return nil }
-        return Pitch(hz: 4_000 / period, clarity: clarity, energy: energy)
+        // Estimate the fundamental's share of periodic energy. Hiss reduces
+        // both periodicity and absolute tone power, so raw power alone can
+        // make a steady motor sound like a less regular voiced frame.
+        return Pitch(hz: 4_000 / period, clarity: clarity, energy: energy, fundamentalShare: power / clarity)
     }
 }

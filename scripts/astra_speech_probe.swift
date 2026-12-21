@@ -89,5 +89,27 @@ enum AcousticProbe {
             }
             measure("Ложные срабатывания на гуле", hum)
         }
+
+        // Intentionally force every block past Silero, even at 0 dB SNR.
+        // These are stress limits for this gate alone, not false actions/hour.
+        var motors = [[Float]]()
+        for modulated in [false, true] {
+            for hz in stride(from: 72, through: 376, by: 7) {
+                motors.append((0..<8_192).map { i -> Float in
+                    let t = Double(i) / 16_000
+                    let a = 2 * Double.pi * t * Double(hz)
+                    let envelope = modulated ? 1 + 0.21 * sin(2 * Double.pi * t * 8) : 1
+                    let tone = sin(a) + 0.42 * sin(2 * a) + 0.24 * sin(3 * a) + 0.11 * sin(5 * a)
+                    return Float(envelope * tone)
+                })
+            }
+        }
+        for db in [20, 16, 12, 8, 4, 0] {
+            let noise = pow(10.0, -Double(db) / 20)
+            let counts = [false, true].map { weak in
+                motors.reduce(0) { $0 + hits($1, cues, weak: weak, noise: noise) }
+            }
+            print("Гул с шумом \(db) дБ, n=\(motors.count * phases.count), высокий / слабый VAD", counts)
+        }
     }
 }

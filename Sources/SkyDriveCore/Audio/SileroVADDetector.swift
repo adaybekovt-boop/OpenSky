@@ -225,7 +225,9 @@ public actor SileroVADDetector {
                     }
                     if !speechStarted {
                         speechStarted = true
-                        speechStartSample = max(0, frameEndSample - Self.sileroChunkSize)
+                        // A short onset can straddle two candidate blocks. Include the
+                        // frames that actually supported this decision in its duration.
+                        speechStartSample = max(0, frameEndSample - Self.sileroChunkSize - evidence.precedingSamples)
                         lastSpeechSample = speechStartSample
                     }
                     // Find exact last active 32 ms sub-frame inside this 256 ms Silero speech chunk

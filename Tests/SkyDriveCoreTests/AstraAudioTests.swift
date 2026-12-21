@@ -61,7 +61,8 @@ enum AstraPCM {
         }
         let cues = names
         return [("silence", silence(8192)), ("tap", tap), ("bump", bump), ("rustle", noise(8192, gain: 0.07))]
-            + [("motor", motor(117, 0)), ("vent", motor(218, 0.004))]
+            + [("motor", motor(117, 0)), ("vent", motor(218, 0.004)),
+               ("motor with hiss", motor(117, 0.015)), ("vent with hiss", motor(218, 0.015))]
             + (try cues.map { ($0, try cue($0)) })
     }
 
@@ -296,6 +297,29 @@ extension AstraAudioTests {
         let result = try await rig.vc.replayAudioStream(samples16k: short + positive)
         #expect(result.count == 1 && result.first?.execution?.trace.status == .succeeded)
         #expect(rig.effects == 1 && rig.requests == 0)
+    }
+
+    @Test func weakShortWordWithOneUnvoicedFrame() async throws {
+        let rig = await SpeechRig(score: { _ in 0.51 })
+        // Two short vowels separated by a consonant. Only three pitched
+        // frames are available, including when they straddle a Silero block.
+        let voiced = AstraPCM.voice(1_536, gain: 0.00042)
+        let consonant = AstraPCM.noise(512, gain: 0.00014)
+        let word = Array(voiced.prefix(512)) + consonant + Array(voiced.suffix(1_024))
+        for offset in [0, 2_560, 3_072, 3_584] {
+            rig.active.withLock { $0 = nil }
+            let phrase = AstraPCM.silence(offset) + word + AstraPCM.silence(16_384)
+            let result = try await rig.vc.replayAudioStream(samples16k: phrase)
+            #expect(result.count == 1 && result.first?.execution?.trace.status == .succeeded, "offset=\(offset)")
+        }
+        #expect(rig.effects == 4 && rig.requests == 0 && rig.questions.withLock { $0 } == 0)
+        // A displaced impact or an unrelated pitch does not complete a pair.
+        for (lead, gap) in [(AstraPCM.silence(512), 512), (AstraPCM.voice(512, hz: 218), 512), (Array(voiced.prefix(512)), 1_024)] {
+            var evidence = SpeechEvidence(cues: AstraPCM.profiles)
+            let candidate = lead + AstraPCM.silence(gap) + Array(voiced.suffix(1_024))
+            let accepted = evidence.accepts(candidate, weak: true)
+            #expect(!accepted)
+        }
     }
 
     @Test func steadyBackgroundDoesNotHoldTheEndpointOpen() async throws {
