@@ -94,4 +94,34 @@ struct ReportFixTests {
             #expect(plan?.steps.count == 3, "phrase: \(phrase)")
         }
     }
+
+    @Test("a pinned plan stays when the memory is trimmed, comes first, and keeps its pin when remembered again")
+    func pinnedPlans() async throws {
+        let store = try SQLiteStore(path: ":memory:")
+        for i in 0..<4 { try await store.rememberPlan(phrase: "фраза номер \(i)", route: "model", payload: "{}") }
+        try await store.setPlanPinned(phrase: "фраза номер 0", pinned: true)
+        try await store.trimPlans(keep: 2)
+        let left = try await store.listPlans()
+        #expect(left.count == 2)
+        #expect(left.first?.phrase == "фраза номер 0" && left.first?.pinned == true)
+        try await store.rememberPlan(phrase: "фраза номер 0", route: "model", payload: "{\"x\":1}")
+        let again = try await store.listPlans()
+        #expect(again.first { $0.phrase == "фраза номер 0" }?.pinned == true)
+    }
+
+    @Test("a plan answers to other words; a plan under those words is replaced; a phrase that points at the talk is refused")
+    func renamedPlans() async throws {
+        let store = try SQLiteStore(path: ":memory:")
+        let memory = PlanMemory(store: store)
+        try await store.rememberPlan(phrase: "старая фраза", route: "model", payload: "{\"a\":1}")
+        try await store.rememberPlan(phrase: "новая фраза", route: "model", payload: "{\"b\":2}")
+        let renamed = await memory.rename(phrase: "старая фраза", to: "  Новая, пожалуйста, ФРАЗА!  ")
+        #expect(renamed == "новая фраза")
+        let rows = try await store.listPlans()
+        #expect(rows.count == 1 && rows.first?.payload == "{\"a\":1}")
+        let tooShort = await memory.rename(phrase: "новая фраза", to: "слово")
+        let pointing = await memory.rename(phrase: "новая фраза", to: "вставь его")
+        let missing = await memory.rename(phrase: "нет такой", to: "другая фраза")
+        #expect(tooShort == nil && pointing == nil && missing == nil)
+    }
 }

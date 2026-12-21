@@ -55,7 +55,7 @@ public actor SQLiteStore {
     // MARK: versioned migrations
 
     /// The schema version this build writes (`PRAGMA user_version`).
-    public static let schemaVersion: Int32 = 2
+    public static let schemaVersion: Int32 = 3
 
     /// Steps from one version to the next. Each runs in its own transaction; before the first step on an existing
     /// file the database is copied aside (`skydrive.sqlite.bak-v<from>`), so a failed upgrade never loses data.
@@ -64,6 +64,8 @@ public actor SQLiteStore {
         (1, ""),
         // v2: remembered plans are listed and trimmed newest first.
         (2, "CREATE INDEX IF NOT EXISTS idx_plan_cache_updated_at ON plan_cache(updated_at DESC);"),
+        // v3: a remembered plan can be pinned: it is never pushed out when the memory is full.
+        (3, "ALTER TABLE plan_cache ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;"),
     ]
 
     static func userVersion(_ db: OpaquePointer) -> Int32 {
@@ -366,11 +368,12 @@ public actor SQLiteStore {
         public let payload: String
         public let hits: Int
         public let updatedAt: Date
+        public var pinned: Bool = false
     }
 
     public func rememberPlan(phrase: String, route: String, payload: String) throws {
         guard let db else { return }
-        let sql = "INSERT OR REPLACE INTO plan_cache (normalized_phrase, route_name, payload_json, hit_count, updated_at) VALUES (?, ?, ?, COALESCE((SELECT hit_count FROM plan_cache WHERE normalized_phrase = ?), 0) + 1, ?);"
+        let sql = "INSERT OR REPLACE INTO plan_cache (normalized_phrase, route_name, payload_json, hit_count, updated_at, pinned) VALUES (?, ?, ?, COALESCE((SELECT hit_count FROM plan_cache WHERE normalized_phrase = ?), 0) + 1, ?, COALESCE((SELECT pinned FROM plan_cache WHERE normalized_phrase = ?), 0));"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { throw StoreError.executionFailed(String(cString: sqlite3_errmsg(db))) }
         defer { sqlite3_finalize(stmt) }
@@ -379,7 +382,31 @@ public actor SQLiteStore {
         bindText(stmt, index: 3, value: payload)
         bindText(stmt, index: 4, value: phrase)
         sqlite3_bind_double(stmt, 5, Date().timeIntervalSince1970)
+        bindText(stmt, index: 6, value: phrase)
         guard sqlite3_step(stmt) == SQLITE_DONE else { throw StoreError.executionFailed(String(cString: sqlite3_errmsg(db))) }
+    }
+
+    private static func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "''") + "'" }
+
+    /// A pinned plan stays when the memory is full and is listed first.
+    public func setPlanPinned(phrase: String, pinned: Bool) throws {
+        try exec("UPDATE plan_cache SET pinned = \(pinned ? 1 : 0) WHERE normalized_phrase = \(Self.quoted(phrase));")
+    }
+
+    /// The same plan under another phrase. A plan already kept under the new phrase is replaced by this one.
+    /// False when there is no plan under the old phrase.
+    @discardableResult
+    public func renamePlan(from old: String, to new: String) throws -> Bool {
+        guard old != new else { return true }
+        guard let db else { return false }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM plan_cache WHERE normalized_phrase = ?;", -1, &stmt, nil) == SQLITE_OK, let stmt else { return false }
+        bindText(stmt, index: 1, value: old)
+        let exists = sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) > 0
+        sqlite3_finalize(stmt)
+        guard exists else { return false }
+        try exec("BEGIN IMMEDIATE; DELETE FROM plan_cache WHERE normalized_phrase = \(Self.quoted(new)); UPDATE plan_cache SET normalized_phrase = \(Self.quoted(new)) WHERE normalized_phrase = \(Self.quoted(old)); COMMIT;")
+        return true
     }
 
     /// The stored plan for a phrase; every recall counts as a hit.
@@ -416,19 +443,19 @@ public actor SQLiteStore {
 
     /// The oldest, least used plans go first when the memory is over its size.
     public func trimPlans(keep: Int) throws {
-        try exec("DELETE FROM plan_cache WHERE normalized_phrase IN (SELECT normalized_phrase FROM plan_cache ORDER BY hit_count ASC, updated_at ASC LIMIT max(0, (SELECT COUNT(*) FROM plan_cache) - \(keep)));")
+        try exec("DELETE FROM plan_cache WHERE normalized_phrase IN (SELECT normalized_phrase FROM plan_cache WHERE pinned = 0 ORDER BY hit_count ASC, updated_at ASC LIMIT max(0, (SELECT COUNT(*) FROM plan_cache) - \(keep)));")
     }
 
     public func listPlans(limit: Int = 100) throws -> [RememberedPlan] {
         guard let db else { return [] }
         var stmt: OpaquePointer?
-        let sql = "SELECT normalized_phrase, payload_json, hit_count, updated_at FROM plan_cache ORDER BY updated_at DESC LIMIT ?;"
+        let sql = "SELECT normalized_phrase, payload_json, hit_count, updated_at, pinned FROM plan_cache ORDER BY pinned DESC, updated_at DESC LIMIT ?;"
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_int(stmt, 1, Int32(limit))
         var rows: [RememberedPlan] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            rows.append(RememberedPlan(phrase: columnText(stmt, 0) ?? "", payload: columnText(stmt, 1) ?? "", hits: Int(sqlite3_column_int(stmt, 2)), updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3))))
+            rows.append(RememberedPlan(phrase: columnText(stmt, 0) ?? "", payload: columnText(stmt, 1) ?? "", hits: Int(sqlite3_column_int(stmt, 2)), updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3)), pinned: sqlite3_column_int(stmt, 4) != 0))
         }
         return rows
     }

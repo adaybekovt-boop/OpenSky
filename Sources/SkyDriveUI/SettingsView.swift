@@ -103,6 +103,10 @@ public final class SettingsModel: ObservableObject {
     /// «История очищена»: shown for a moment after the button.
     @Published public private(set) var historyCleared = false
     @Published public private(set) var plans: [PlanMemory.Summary] = []
+    /// The plan whose phrase is being changed, the new words, and what is wrong with them.
+    @Published public var editingPlan: String?
+    @Published public var planDraft = ""
+    @Published public private(set) var planError: String?
     @Published public var dryRun: Bool {
         didSet {
             guard !loading, dryRun != oldValue else { return }
@@ -307,6 +311,34 @@ public final class SettingsModel: ObservableObject {
     public func openPlans() {
         showPlans = true
         Task { plans = await viewModel.runtime?.memory?.list() ?? [] }
+    }
+
+    public func togglePin(_ plan: PlanMemory.Summary) {
+        Task {
+            await viewModel.runtime?.memory?.setPinned(phrase: plan.phrase, !plan.pinned)
+            plans = await viewModel.runtime?.memory?.list() ?? plans
+        }
+    }
+
+    public func startEditing(_ plan: PlanMemory.Summary) {
+        editingPlan = plan.phrase
+        planDraft = plan.phrase
+        planError = nil
+    }
+
+    public func cancelEditing() { editingPlan = nil; planError = nil }
+
+    public func commitEditing() {
+        guard let old = editingPlan else { return }
+        Task {
+            if await viewModel.runtime?.memory?.rename(phrase: old, to: planDraft) != nil {
+                editingPlan = nil
+                planError = nil
+                plans = await viewModel.runtime?.memory?.list() ?? plans
+            } else {
+                planError = "Нужно минимум два слова, и не «вставь его»: такая фраза значит разное каждый раз"
+            }
+        }
     }
 
     public func forgetPlan(_ plan: PlanMemory.Summary) {
@@ -554,22 +586,43 @@ struct PlansSheet: View {
             } else {
                 List {
                     ForEach(model.plans) { plan in
-                        HStack(alignment: .top, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("«\(plan.phrase)»").font(.system(size: 13, weight: .semibold))
-                                if !plan.steps.isEmpty {
-                                    Text(plan.steps.joined(separator: " → "))
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(3)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .top, spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    if model.editingPlan == plan.phrase {
+                                        TextField("", text: $model.planDraft)
+                                            .textFieldStyle(.roundedBorder)
+                                            .onSubmit { model.commitEditing() }
+                                    } else {
+                                        Text("«\(plan.phrase)»").font(.system(size: 13, weight: .semibold))
+                                    }
+                                    if !plan.steps.isEmpty {
+                                        Text(plan.steps.joined(separator: " → "))
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(3)
+                                    }
+                                    Text("Использовано: \(plan.hits)")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.tertiary)
                                 }
-                                Text("Использовано: \(plan.hits)")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.tertiary)
+                                Spacer(minLength: 8)
+                                if model.editingPlan == plan.phrase {
+                                    Button("Готово") { model.commitEditing() }.controlSize(.small)
+                                    Button("Отмена") { model.cancelEditing() }.controlSize(.small)
+                                } else {
+                                    Button { model.togglePin(plan) } label: { Image(systemName: plan.pinned ? "pin.fill" : "pin") }
+                                        .buttonStyle(.plain)
+                                        .foregroundStyle(plan.pinned ? Color.accentColor : Color.secondary)
+                                        .help(plan.pinned ? "Закреплён: не вытесняется" : "Закрепить")
+                                        .accessibilityLabel(plan.pinned ? "Открепить" : "Закрепить")
+                                    Button("Изменить") { model.startEditing(plan) }.controlSize(.small)
+                                    Button("Забыть") { model.forgetPlan(plan) }.controlSize(.small)
+                                }
                             }
-                            Spacer(minLength: 8)
-                            Button("Забыть") { model.forgetPlan(plan) }
-                                .controlSize(.small)
+                            if model.editingPlan == plan.phrase, let error = model.planError {
+                                Text(error).font(.caption).foregroundStyle(.orange)
+                            }
                         }
                         .padding(.vertical, 3)
                     }
