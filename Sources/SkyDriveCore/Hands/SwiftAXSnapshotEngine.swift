@@ -217,7 +217,9 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
         handleMap.reserveCapacity(min(limit, 128))
 
         // BFS traversal so top-level / primary visible controls are discovered before deep nested lists.
-        var queue: [(AXUIElement, Bool, Bool, Bool)] = [(windowElement, false, false, false)]
+        typealias Node = (element: AXUIElement, ad: Bool, web: Bool, chrome: Bool, embedded: Bool, parent: Int)
+        var queue: [Node] = [(windowElement, false, false, false, false, -1)]
+        var videoNodes: [(ref: Int, index: Int)] = []
         var page = BrowserObservation(document: document)
         var videoPage = document.flatMap(PlaybackGoal.youtube) != nil
         var head = 0
@@ -231,21 +233,33 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
                 break
             }
             if visited.isMultiple(of: 32) { try Task.checkCancellation() }
-            let (current, parentAd, inPage, inChrome) = queue[head]
+            let index = head
+            let (current, parentAd, inPage, inChrome, embedded, _) = queue[head]
             head += 1
             visited += 1
 
             let attrs = readBatchAttributes(current)
             let role = attrs.role ?? ""
             let subrole = attrs.subrole
-            if role == "AXWebArea", let url = address(current), page.document == nil || page.document?.isEmpty == true {
-                page.document = url
-                videoPage = PlaybackGoal.youtube(url) != nil
+            var nested = embedded
+            if role == "AXWebArea" {
+                if inPage || inChrome { nested = true }
+                else if let url = address(current) {
+                    if let doc = page.document, !doc.isEmpty {
+                        nested = !TabDestination.matches(url, requested: doc)
+                    } else {
+                        page.document = url
+                        videoPage = PlaybackGoal.youtube(url) != nil
+                    }
+                }
             }
             let description = videoPage ? String(((attrs.title ?? "") + " " + (attrs.description ?? "")).prefix(180)).lowercased() : ""
             let promoted = parentAd || RiskTable.words(description).contains(where: { ["реклама", "рекламный", "sponsored", "ad"].contains($0) })
-            if role == "AXButton", description.contains("пропустить рекламу") || description.contains("skip ad") {
-                page.playerAd = true
+            if inPage && !nested && videoPage {
+                let skip = role == "AXButton" && (description.contains("пропустить рекламу") || description.contains("skip ad"))
+                let counter = description.trimmingCharacters(in: .whitespaces).firstMatch(
+                    of: /^(?:реклама|объявление|ad) (?:\d+ (?:из|of) \d+|\d+:\d{2})\b/)
+                if skip || counter != nil { page.playerAd = true }
             }
 
             // Prune zero-sized invisible containers (except root window / web area / scroll area).
@@ -279,10 +293,14 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
                 handleMap[ref] = (current, item)
                 if inChrome, !inPage, role != "AXWebArea" { page.browserControls.insert(ref) }
                 if inPage { page.webContent.insert(ref) }
+                if nested { page.embedded.insert(ref) }
                 if promoted { page.promoted.insert(ref) }
                 if role == "AXLink", let url = address(current), TabDestination.allowed(url) {
                     page.links[ref] = url
-                    if videoPage, let id = PlaybackGoal.videoID(url) { page.videos[ref] = id }
+                    if videoPage && inPage && !nested, let id = PlaybackGoal.videoID(url) {
+                        page.videos[ref] = id
+                        videoNodes.append((ref, index))
+                    }
                 }
                 if collected.count >= limit {
                     truncated = head < queue.count || !(attrs.children?.isEmpty ?? true)
@@ -294,9 +312,25 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
                 for child in children {
                     if queue.count == maxVisited { truncated = true; break }
                     let chrome = inChrome || ["AXToolbar", "AXMenuBar", "AXMenu", "AXPopover"].contains(role)
-                    queue.append((child, promoted, inPage || role == "AXWebArea", chrome))
+                    queue.append((child, promoted, inPage || role == "AXWebArea", chrome, nested, index))
                 }
             }
+        }
+
+        // Thumbnails and titles may live at different depths. The visible AX
+        // child order, not discovery depth or the position of the pointer,
+        // determines "first" and "second". Parent indices are strictly smaller.
+        if !videoNodes.isEmpty {
+            let paths = videoNodes.map { node in
+                var cursor = node.index
+                var path: [Int] = []
+                while cursor > 0 {
+                    path.append(cursor)
+                    cursor = queue[cursor].parent
+                }
+                return (ref: node.ref, path: path.reversed())
+            }
+            page.videoOrder = paths.sorted { $0.path.lexicographicallyPrecedes($1.path) }.map(\.ref)
         }
 
         let elapsed = start.duration(to: clock.now)

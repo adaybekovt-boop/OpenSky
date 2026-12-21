@@ -3,7 +3,7 @@ import Testing
 @testable import SkyDriveCore
 
 struct AstraVideoRig: Sendable {
-    enum Scenario { case normal, loading, dead, paused, wrongPlayer, ad, stale, wrongSite, blank }
+    enum Scenario { case normal, loading, dead, paused, wrongPlayer, ad, toolbar, sponsoredPlayer, nestedPlayer, stale, wrongSite, blank }
     let w: AstraWindow
     let rt: SkyDriveRuntime
     let stub: StubProvider
@@ -37,7 +37,11 @@ struct AstraVideoRig: Sendable {
                 let playing = scenario == .wrongPlayer ? first : id
                 s.title = "Обзор ноутбука - YouTube"
                 s.rows = [astraElement(1, "AXButton", scenario == .paused ? "Воспроизвести" : "Пауза (k)")]
-                s.page = BrowserObservation(document: "https://www.youtube.com/watch?v=" + playing, playerAd: scenario == .ad)
+                s.page = BrowserObservation(document: "https://www.youtube.com/watch?v=" + playing,
+                                            browserControls: scenario == .toolbar ? [1] : [],
+                                            webContent: scenario == .toolbar ? [] : [1],
+                                            promoted: scenario == .sponsoredPlayer ? [1] : [],
+                                            embedded: scenario == .nestedPlayer ? [1] : [], playerAd: scenario == .ad)
                 s.revision = UUID()
             }
         }
@@ -66,6 +70,7 @@ struct AstraVideoRig: Sendable {
                             astraElement(8, "AXLink", "Канал"), astraElement(31, "AXLink", "Обзор ноутбука"),
                             astraElement(32, "AXLink", "Обзор ноутбука"), astraElement(34, "AXLink", "Обзор ноутбука")
                         ]
+                        s.page?.webContent = [2, 3, 8, 31, 32, 34]
                         s.page?.promoted = [3]
                         s.page?.videos = [3: "paid0000000", 31: first, 32: first, 34: second]
                     }
@@ -79,6 +84,24 @@ struct AstraVideoRig: Sendable {
 }
 
 @Suite struct AstraPlaybackTests {
+    @Test func ordinalFollowsDocumentOrderAcrossGroupsAndIgnoresIframes() throws {
+        let w = AstraWindow()
+        let rows = [4, 5, 7, 8, 11].map { astraElement($0, "AXLink", "Обзор ноутбука") }
+        let url = try #require(URL(string: AstraVideoRig.search))
+        let goal = PlaybackGoal(app: nil, url: url, query: "Mac", ordinal: 2)
+        w.state.withLock { s in
+            s.rows = rows
+            s.page = BrowserObservation(document: url.absoluteString,
+                videos: [4: "advid000001", 5: AstraVideoRig.second, 7: "frame000003", 8: AstraVideoRig.first, 11: AstraVideoRig.first],
+                videoOrder: [4, 7, 8, 11, 5], webContent: [4, 5, 7, 8, 11], promoted: [4], embedded: [7])
+        }
+        let snap = try w.captureActiveWindow(maxElements: 120)
+        let stamp = ObservedWindow(snap, engine: w, front: w.state.withLock { $0.front })
+        let results = try #require(PlaybackResults(goal: goal, snapshot: snap, page: w.browserObservation(), stamp: stamp))
+        #expect(results.items.map(\.ref) == [8, 5])
+        #expect(results.pick(2)?.id == AstraVideoRig.second)
+    }
+
     @Test func scopedPlayback() async {
         for loading in [false, true] {
             let rig = await AstraVideoRig.make(loading ? .loading : .normal, inTurn: loading)
@@ -97,7 +120,7 @@ struct AstraVideoRig: Sendable {
     }
 
     @Test func noPlaybackClaimFromClickOrTab() async {
-        for bad in [AstraVideoRig.Scenario.dead, .paused, .wrongPlayer, .ad, .stale, .wrongSite, .blank] {
+        for bad in [AstraVideoRig.Scenario.dead, .paused, .wrongPlayer, .ad, .toolbar, .sponsoredPlayer, .nestedPlayer, .stale, .wrongSite, .blank] {
             let rig = await AstraVideoRig.make(bad)
             let out = await rig.rt.run(command: AstraVideoRig.command)
             #expect(out.trace.status == .failed, "\(bad)")

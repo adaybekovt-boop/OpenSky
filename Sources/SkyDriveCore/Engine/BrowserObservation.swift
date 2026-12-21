@@ -5,11 +5,20 @@ import Foundation
 struct BrowserObservation: Sendable, Equatable {
     var document: String?
     var videos: [Int: String] = [:]
+    /// Accessibility child order in the document, independent of the breadth-first ref table.
+    var videoOrder: [Int] = []
     var links: [Int: String] = [:]
     var browserControls: Set<Int> = []
     var webContent: Set<Int> = []
     var promoted: Set<Int> = []
+    var embedded: Set<Int> = []
     var playerAd = false
+
+    func onPage(_ element: SnapshotElement) -> Bool {
+        webContent.contains(element.ref) && !browserControls.contains(element.ref) &&
+        !embedded.contains(element.ref) && !promoted.contains(element.ref) &&
+        element.states.allSatisfy { !["disabled", "недоступно"].contains($0) }
+    }
 }
 
 protocol BrowserObservationSource: WindowSnapshotEngine {
@@ -28,7 +37,7 @@ struct PlaybackTarget: Sendable, Equatable {
               current?.identity?.window == observation.identity?.window else { return false }
         return snapshot.elements.contains { element in
             let label = element.title.lowercased().trimmingCharacters(in: .whitespaces)
-            return element.axRole == "AXButton" && !element.states.contains("disabled") &&
+            return element.axRole == "AXButton" && page.onPage(element) &&
                 ["пауза", "пауза (k)", "pause", "pause (k)"].contains(label)
         }
     }
@@ -43,9 +52,11 @@ struct PlaybackResults: Sendable {
               goal.app == nil || goal.app?.bundleID == snapshot.bundleID else { return nil }
         var seen = Set<String>()
         var valid: [PlaybackTarget] = []
-        for element in snapshot.elements where element.axRole == "AXLink" {
-            guard let id = page.videos[element.ref], !page.promoted.contains(element.ref), !element.title.isEmpty,
-                  !element.states.contains("disabled"), seen.insert(id).inserted else { continue }
+        let links = snapshot.elements.filter { $0.axRole == "AXLink" }
+        let order = page.videoOrder.isEmpty ? links.map(\.ref) : page.videoOrder
+        for ref in order {
+            guard let id = page.videos[ref], let element = links.first(where: { $0.ref == ref }),
+                  page.onPage(element), !element.title.isEmpty, seen.insert(id).inserted else { continue }
             valid.append(PlaybackTarget(ref: element.ref, id: id, ordinal: valid.count + 1, observation: stamp))
             if valid.count == 10 { break }
         }

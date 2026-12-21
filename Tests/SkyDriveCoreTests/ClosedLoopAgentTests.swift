@@ -56,8 +56,8 @@ private final class FakeBrowserWindow: BrowserObservationSource, @unchecked Send
         lock.withLock {
             switch page {
             case "results": return BrowserObservation(document: document,
-                videos: [2: "lecture0001", 3: "lecture0002", 4: "lecture0003"])
-            case "video": return BrowserObservation(document: "https://www.youtube.com/watch?v=lecture0002")
+                videos: [2: "lecture0001", 3: "lecture0002", 4: "lecture0003"], webContent: [1, 2, 3, 4])
+            case "video": return BrowserObservation(document: "https://www.youtube.com/watch?v=lecture0002", webContent: [1, 2])
             default: return nil
             }
         }
