@@ -56,6 +56,9 @@ public struct PlanStep: Sendable, Identifiable, Equatable {
     var translation: PageTranslation?
     // Only a trusted mapper can attach the resolved steps. Tool arguments never grant consent.
     var consentSteps: [PlanStep] = []
+    /// Exact library entry expanded by the mapper. Never infer it from the
+    /// resulting operation (several entries can use the same one).
+    package internal(set) var invokedCommandID: String?
 
     public init(
         id: String = UUID().uuidString,

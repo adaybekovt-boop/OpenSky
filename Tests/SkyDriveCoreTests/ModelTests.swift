@@ -161,6 +161,7 @@ struct ModelTests {
         let total = Date().timeIntervalSince(t0) * 1000
         #expect(outcome.trace.status == .succeeded, "\(outcome.trace.errorMessage ?? "")")
         #expect(handler.count == 2)
+        #expect(outcome.plan?.steps.compactMap(\.invokedCommandID) == ["t.a", "t.b"])
         #expect(outcome.reply == "Готово")
         // The model keeps streaming for ~600 ms. Step A starts at ~0 and B at ~100, both run 200 ms: total ≈ 600-800 ms on a quiet
         // machine, 1000+ if the steps only started after the stream ended. The «first action well before the end of the stream»

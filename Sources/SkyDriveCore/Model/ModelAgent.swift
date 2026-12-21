@@ -748,6 +748,7 @@ public final class ModelAgent: Sendable {
                                 mapped.steps[0] = next
                             }
                             for var st in mapped.steps {
+                                if call.name == "run_command" { st.invokedCommandID = call.input.stringArguments["id"] }
                                 if st.action.isElementAction && !mutated { st.observation = binding }
                                 st.observesAfterTurn = observing && PostActionObserver.changesScreen(call)
                                 if case .openURL = st.action, searching { st.searchGoal = goal }
