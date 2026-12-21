@@ -135,10 +135,33 @@ struct UIOps: OperationHandler {
             let query = try OpArgs.string(op, "item")
             let items = try AXMenuTools.items(pid: pid)
             guard let hit = AXMenuTools.find(query, in: items) else { throw HandError.elementNotFound("меню «\(query)»") }
+            // A fuzzy query might resolve to "Send" or "Delete". Classify the actual
+            // target again and never expand a harmless approval to another action.
+            let label = hit.title
+            if RiskTable.humanOnly(label: label, role: "AXMenuItem", context: ctx.inputTarget?.window ?? "") {
+                throw HandError.actionFailed(InputPolicy.human)
+            }
+            if TelegramIntent.handles(app.bundleIdentifier), InputPolicy.rawSend(label) {
+                throw HandError.actionFailed(InputPolicy.manual)
+            }
+            let sensitive = RiskTable.clickRequest(label: label, axRole: "AXMenuItem") != nil
+            if sensitive {
+                guard ctx.confirmed, app.isActive, RuMorph.normalizeWord(query) == RuMorph.normalizeWord(label),
+                      items.filter({ $0.enabled && $0.title == label }).count == 1 else {
+                    throw HandError.actionFailed("Уточни точный пункт меню в активном окне.")
+                }
+            }
+            try Task.checkCancellation()
+            try ctx.inputTarget?.validate()
+            guard AXQuick.string(hit.element, kAXTitleAttribute as String) == label,
+                  (AXQuick.attr(hit.element, kAXEnabledAttribute as String) as? Bool) == true else {
+                throw HandError.actionFailed(ObservedWindow.changed)
+            }
             ctx.markFirst()
             guard AXUIElementPerformAction(hit.element, kAXPressAction as CFString) == .success else {
                 throw HandError.actionFailed("Не удалось нажать «\(hit.fullPath)»")
             }
+            if sensitive { throw HandError.actionFailed("Пункт меню нажат. Проверь результат вручную. Повторять не буду.") }
             return HandActionResult(tier: .accessibility, summary: "Меню: \(hit.fullPath)", detail: app.localizedName)
         case "win.list":
             ctx.markFirst()

@@ -26,7 +26,7 @@ public struct FrontApp: Sendable, Equatable {
 public struct ConsentToken: Hashable, Sendable {
     public let stepID: String
     public let action: String
-    /// Canonical «key=value» pairs, sorted by key.
+    /// Length-prefixed key/value pairs. User text may contain any delimiter.
     public let args: String
     public let target: ConsentTarget
 
@@ -38,11 +38,15 @@ public struct ConsentToken: Hashable, Sendable {
     }
 
     static func canonical(_ args: [String: String]) -> String {
-        args.keys.sorted().map { "\($0)=\(args[$0] ?? "")" }.joined(separator: "\u{1F}")
+        args.keys.sorted().map { part($0) + part(args[$0] ?? "") }.joined()
+    }
+
+    private static func part(_ s: String) -> String {
+        "\(s.utf8.count):" + s
     }
 
     /// The part that must match exactly; the target is checked against the front app at run time.
-    var key: String { [stepID, action, args].joined(separator: "\u{1E}") }
+    var key: String { Self.part(stepID) + Self.part(action) + args }
 
     /// A short, stable fingerprint (FNV-1a 64) for logs and the trace. Never the arguments themselves.
     public var digest: String {
@@ -92,6 +96,13 @@ public struct ConsentScope: Sendable, Equatable {
 
     public mutating func formUnion(_ other: ConsentScope) {
         for (k, v) in other.tokens { tokens[k] = v }
+    }
+
+    /// The same model call id cannot spend an earlier approval twice.
+    mutating func consume(stepID: String, action: String, args: [String: String], front: FrontApp?) -> Bool {
+        let probe = ConsentToken(stepID: stepID, action: action, args: args)
+        guard let token = tokens.removeValue(forKey: probe.key) else { return false }
+        return token.allows(front)
     }
 
     /// True when exactly this step with exactly these arguments was approved, for the app in front now.

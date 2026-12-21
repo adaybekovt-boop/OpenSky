@@ -55,11 +55,8 @@ struct KeyOps: OperationHandler {
         if op.name == "keys.type", let text = op.args["text"] {
             if let why = TypedTextGuard.refusal(for: text) { return .refuse(why) }
         }
-        // paste_text without submit, then a bare Return: that is a send as well, and waits for «да» like one.
-        if op.name == "keys.press", ["return", "enter"].contains(RiskTable.normalizeCombo(op.args["combo"] ?? "")), PasteOps.recentPaste.within(20),
-           let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, PasteOps.messengers.contains(id) {
-            return .confirm(ConfirmationRequest(action: "Отправить вставленный текст"))
-        }
+        if let refusal = InputPolicy.refusal(op, bundle: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+                                             target: ctx.inputTarget) { return .refuse(refusal) }
         return .proceed
     }
 
@@ -68,19 +65,44 @@ struct KeyOps: OperationHandler {
         // Reject before reading/activating any target, requesting posting access or touching input.
         if op.name == "keys.click_at" { throw HandError.actionFailed(Self.manualClick) }
         if op.name == "keys.scroll" { return try Self.scrollFocusedArea(op, context: ctx) }
-        if let id = op.args["app"], !id.isEmpty, let r = NSRunningApplication.runningApplications(withBundleIdentifier: id).first, !r.isActive {
+        if let id = op.args["app"], !id.isEmpty, id != "front", NSWorkspace.shared.frontmostApplication?.bundleIdentifier != id {
+            guard ctx.inputTarget == nil, RiskTable.classify(op) == .reversible,
+                  let r = NSRunningApplication.runningApplications(withBundleIdentifier: id).first else {
+                throw HandError.actionFailed(ObservedWindow.changed)
+            }
             r.activate(options: [])
             try await Task.sleep(for: .milliseconds(120))
+            guard r.isActive else { throw HandError.actionFailed(ObservedWindow.changed) }
         }
+        try Task.checkCancellation()
         try Self.requirePosting()
+        try ctx.inputTarget?.validate()
+        guard let target = PasteOps.focusTarget(), target.isVerifiable, !target.secure else {
+            throw HandError.actionFailed(ObservedWindow.changed)
+        }
+        if let reason = InputPolicy.refusal(op, bundle: NSWorkspace.shared.frontmostApplication?.bundleIdentifier, target: ctx.inputTarget) {
+            throw HandError.actionFailed(reason)
+        }
+        if RiskTable.classify(op) != .reversible, !ctx.confirmed {
+            throw HandError.actionFailed("Для этого сочетания нужно подтверждение.")
+        }
         let src = CGEventSource(stateID: .privateState)
         switch op.name {
         case "keys.press":
             let combo = try OpArgs.string(op, "combo")
             guard let (code, flags) = Self.parse(combo) else { throw HandError.actionFailed("Не знаю такую комбинацию: \(combo)") }
-            ctx.markFirst()
+            let canonical = RiskTable.normalizeCombo(combo)
+            let selected = canonical == "cmd+c" ? target.element.flatMap { AXQuick.string($0, kAXSelectedTextAttribute as String) } : nil
+            let clipboard = canonical == "cmd+c" ? NSPasteboard.general.changeCount : nil
+            // AXEffectProbe arms its observer on a dispatch queue. That queue does not
+            // inherit Task.isCancelled, so cancellation crosses the boundary explicitly.
+            let cancelled = Guarded(false), posted = Guarded(false)
             let post: @Sendable () -> Void = {
+                guard !cancelled.withLock({ $0 }), target.stillFocused(), ctx.inputTarget?.current() != false,
+                      !TypedTextGuard.focusedElementIsSecure(), !cancelled.withLock({ $0 }) else { return }
                 let source = CGEventSource(stateID: .privateState)
+                ctx.markFirst()
+                posted.withLock { $0 = true }
                 for down in [true, false] {
                     guard let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { continue }
                     e.flags = flags
@@ -89,7 +111,30 @@ struct KeyOps: OperationHandler {
                 }
             }
             // Tier 4 sends keys blind; the app's accessibility notifications say whether it reacted.
-            let effect = await AXEffectProbe.observe(pid: AXEffectProbe.targetPID(op), during: post)
+            let effect = await withTaskCancellationHandler {
+                await AXEffectProbe.observe(pid: target.pid, during: post)
+            } onCancel: {
+                cancelled.withLock { $0 = true }
+            }
+            try Task.checkCancellation()
+            guard posted.withLock({ $0 }) else { throw HandError.actionFailed(ObservedWindow.changed) }
+            if let clipboard {
+                guard target.stillFocused(), NSPasteboard.general.changeCount != clipboard,
+                      let selected, !selected.isEmpty, NSPasteboard.general.string(forType: .string) == selected else {
+                    throw HandError.actionFailed("Не удалось подтвердить копирование выделения.")
+                }
+                return HandActionResult(tier: .keyEvents, summary: "Выделение скопировано.", visualEvidence: .targetActive)
+            }
+            if canonical == "cmd+a", target.isTextInput {
+                guard target.stillFocused(), let value = PasteOps.focusedValue(), !value.isEmpty,
+                      target.selection == NSRange(location: 0, length: value.utf16.count) else {
+                    throw HandError.actionFailed("Не удалось подтвердить выделение всего текста.")
+                }
+                return HandActionResult(tier: .keyEvents, summary: "Весь текст выделен.", visualEvidence: .targetActive)
+            }
+            guard !InputPolicy.isSubmission(op) else {
+                throw HandError.actionFailed("Клавиша нажата. Проверь результат вручную. Повторять не буду.")
+            }
             let pretty = SlotResolver.prettyCombo(combo)
             switch effect {
             case .confirmed: return HandActionResult(tier: .keyEvents, summary: "Нажато: \(pretty)", visibleConfirmed: true, visualEvidence: .accessibilityEvent)
@@ -99,10 +144,19 @@ struct KeyOps: OperationHandler {
         case "keys.type":
             let text = try OpArgs.string(op, "text")
             if let why = TypedTextGuard.refusal(for: text) { throw HandError.actionFailed(why) }
-            ctx.markFirst()
+            guard target.isTextInput, let before = PasteOps.focusedValue(),
+                  let proof = InsertionEvidence(before: before, selection: target.selection, text: text) else {
+                throw HandError.actionFailed("Не удалось проверить поле ввода.")
+            }
+            try ctx.inputTarget?.validate()
             var count = 0
             for ch in text {
-                try Task.checkCancellation()   // «Стоп» also ends typing in the middle of a text
+                try Task.checkCancellation()
+                guard target.stillFocused(), !TypedTextGuard.focusedElementIsSecure() else {
+                    throw HandError.actionFailed(ObservedWindow.changed)
+                }
+                if count == 0 { ctx.markFirst() }
+                count += 1
                 if ch == "\n" {
                     // Shift+Return: a new line in an editor and in a chat, where a bare Return would send the message half-typed.
                     for down in [true, false] {
@@ -121,9 +175,9 @@ struct KeyOps: OperationHandler {
                     SyntheticEvent.tag(e)
                     e.post(tap: .cghidEventTap)
                 }
-                count += 1
             }
-            return HandActionResult(tier: .keyEvents, summary: "Напечатано: \(count) симв.")
+            try await PasteOps.verify(proof, target: target)
+            return HandActionResult(tier: .keyEvents, summary: "Напечатано: \(count) симв.", visualEvidence: .targetActive)
         default:
             throw HandError.unsupported("Неизвестная операция \(op.name)")
         }
@@ -220,7 +274,7 @@ enum TypedTextGuard {
         if digits.count >= 13, digits.count <= 19, compact.count == text.count, luhn(digits) {
             return "Агент не вводит номера банковских карт"
         }
-        if mentionsSecret(text) { return "Агент не вводит пароли и данные карт" }
+        if mentionsSecret(text) || Secrets.redact(text) != text { return "Агент не вводит пароли, коды и данные карт" }
         return nil
     }
 

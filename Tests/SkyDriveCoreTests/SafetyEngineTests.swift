@@ -16,10 +16,15 @@ private final class SwitchingFront: ConfirmationProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var _asked: [ConfirmationRequest] = []
     private var pid: Int32 = 1
+    let changeAgain: Bool
+    init(changeAgain: Bool) { self.changeAgain = changeAgain }
     var asked: [ConfirmationRequest] { lock.withLock { _asked } }
     var front: FrontApp { lock.withLock { FrontApp(pid: pid, bundleID: "test.app\(pid)", name: "Приложение \(pid)") } }
     func confirm(_ request: ConfirmationRequest) async -> Bool {
-        lock.withLock { _asked.append(request); pid += 1 }
+        lock.withLock {
+            _asked.append(request)
+            if _asked.count == 1 || changeAgain { pid += 1 }
+        }
         return true
     }
 }
@@ -103,18 +108,18 @@ struct ConsentEngineTests {
         #expect(mock.clickedRefs == [1] && handler.count == 1)
     }
 
-    @Test("when another app comes to the front after «да», a step aimed at the front is asked about again")
-    func frontChangeAsksAgain() async {
+    @Test("after a switch, ask again and run only if that app is still in front", arguments: [false, true])
+    func frontChangeAsksAgain(changeAgain: Bool) async {
         let handler = CountingHandler(ops: ["keys.press"])
-        let confirm = SwitchingFront()
+        let confirm = SwitchingFront(changeAgain: changeAgain)
         let engine = ExecutionEngine(traceRecorder: TraceRecorder(logFileURL: nil), registry: OpRegistry(handlers: [handler]), confirmation: confirm)
         await engine.setFrontAppResolver { confirm.front }
         let out = await engine.execute(plan: plan([
             PlanStep(id: "q", action: .op(OpCall("keys.press", ["combo": "cmd+q"])), description: "Выйти из приложения"),
         ]))
-        #expect(out.trace.status == .succeeded)
+        #expect(out.trace.status == (changeAgain ? .failed : .succeeded))
         #expect(confirm.asked.count == 2)        // the card, then again: the front app is not the one on the card
-        #expect(handler.count == 1)
+        #expect(handler.count == (changeAgain ? 0 : 1))
     }
 
     @Test("a library command with a declared risk, run by the model, waits for one «да»; «нет» runs none of it")

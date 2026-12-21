@@ -1,7 +1,7 @@
 import Foundation
 
-/// «Без подтверждений»: everything the agent would ask «да» for runs at once (sending, closing, pasting and sending).
-/// Off in the library and tests; the app registers it on. Refusals stay refusals: passwords, card numbers and one-time codes are still never typed.
+/// «Без подтверждений» only skips optional reviews of reversible actions.
+/// It never authorizes sends, irreversible actions or untrusted data leaving the device.
 public enum AutoConfirm {
     public static let defaultsKey = "skydrive.autoConfirm"
     public static var enabled: Bool {

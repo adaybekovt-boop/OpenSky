@@ -16,7 +16,13 @@ public enum RiskTable {
             // itself asks at run time (PasteOps.preflight), when it can see which app is in front.
             return .reversible
         case "keys.press":
-            return dangerousCombos.contains(normalizeCombo(call.args["combo"] ?? "")) ? .requiresConfirmation : .reversible
+            let raw = call.args["combo"] ?? ""
+            return deletes(raw) || InputPolicy.isSubmission(call) || dangerousCombos.contains(normalizeCombo(raw))
+                ? .requiresConfirmation : .reversible
+        case "menu.click":
+            let item = call["item"] ?? ""
+            if humanOnly(label: item, role: "AXMenuItem", context: "") { return .forbidden }
+            return clickRequest(label: item, axRole: "AXMenuItem") == nil ? .reversible : .requiresConfirmation
         case "fs.empty_trash", "fs.delete_permanently", "fs.format":
             return .forbidden
         default:
@@ -26,7 +32,7 @@ public enum RiskTable {
 
     /// Canonicalizes modifier order and casing so «shift+cmd+q» and «CMD+Q» match the risk table reliably.
     public static func normalizeCombo(_ raw: String) -> String {
-        let parts = raw.lowercased()
+        let parts = KeyComboAliases.canonical(combo: raw)
             .split(separator: "+")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
@@ -45,6 +51,11 @@ public enum RiskTable {
         }
         let order = ["ctrl", "option", "shift", "cmd"].filter { mods.contains($0) }
         return (order + (key.isEmpty ? [] : [key])).joined(separator: "+")
+    }
+
+    static func deletes(_ combo: String) -> Bool {
+        guard let key = normalizeCombo(combo).split(separator: "+").last else { return false }
+        return key == "delete" || key == "forwarddelete"
     }
 
     /// Buttons whose label means sending, paying, deleting or giving up unsaved work. Clicking one waits for «да».

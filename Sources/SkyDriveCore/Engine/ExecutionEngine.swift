@@ -122,8 +122,6 @@ public actor ExecutionEngine {
     private var runUndo: [UndoRecord] = []
     /// The run takes back an earlier command: its own steps are not recorded for undo.
     private var runIsUndo = false
-    /// Steps of a library command the model ran, approved together by its `agent.consent` gate.
-    private var runApprovedSteps: Set<String> = []
     private var reviewedClicks: [String: (ref: Int, observation: ObservedWindow)] = [:]
     /// Tests put a fake front app here; nil ⇒ the real one (and none at all while the hands are intercepted).
     private var frontResolver: (@Sendable () -> FrontApp?)?
@@ -151,7 +149,6 @@ public actor ExecutionEngine {
         runTaint = TaintState(sources: untrusted)
         runUndo = []
         runIsUndo = isUndo
-        runApprovedSteps = []
         reviewedClicks = [:]
         playbackResults = nil
     }
@@ -471,7 +468,9 @@ public actor ExecutionEngine {
 
     private func run(plan: ExecutionPlan, session traceSession: TraceSession, options: RunOptions) async -> ExecutionOutcome {
         // Pre-flight risk check on all steps (non-overridable): the table decides, data may only raise.
-        var needsConfirmation = plan.declaredRisk == .requiresConfirmation
+        let declared = plan.declaredRisk == .requiresConfirmation &&
+            !plan.steps.allSatisfy { InputPolicy.needsFocusedReview($0.action) }
+        var needsConfirmation = declared
         if plan.declaredRisk == .forbidden {
             return await finish(traceSession, plan: plan, status: .failed, error: EngineError.forbidden(plan.routeName).localizedDescription)
         }
@@ -483,7 +482,7 @@ public actor ExecutionEngine {
                 return await finish(traceSession, plan: plan, status: .failed, error: EngineError.forbidden(msg).localizedDescription)
             case .requiresConfirmation:
                 // A chat approval can only be scoped once its audience and field are known.
-                if step.message != nil { continue }
+                if step.message != nil || InputPolicy.needsFocusedReview(step.action) { continue }
                 if case .confirmableAction(let summary) = step.action {
                     // The router recognised a risky intent it has no way to carry out: report, never run.
                     return await finish(traceSession, plan: plan, status: .requiresConfirmation, summary: summary)
@@ -510,7 +509,7 @@ public actor ExecutionEngine {
 
         events?.emit(.phase(.acting))
         // Every risky step goes on one card, each with its target; the «да» covers exactly those steps (ConsentScope).
-        let (items, scope) = consentPlan(plan, declared: plan.declaredRisk == .requiresConfirmation)
+        let (items, scope) = consentPlan(plan, declared: declared)
         if needsConfirmation || !items.isEmpty {
             let gated = plan.steps.first(where: { st in items.contains { $0.stepID == st.id } }) ?? plan.steps.last
             guard confirmation != nil else {
@@ -753,13 +752,14 @@ public actor ExecutionEngine {
     }
 
     private func askConfirmation(_ request: ConfirmationRequest, session: TraceSession, scope: ConsentScope? = nil) async -> Bool {
-        await askDecision(request, session: session, scope: scope).approved
+        await askDecision(request, session: session, scope: scope, explicit: true).approved
     }
 
     /// The question, and with it the items the person unticked on a list of tabs or windows.
     private func askDecision(_ request: ConfirmationRequest, session: TraceSession, scope: ConsentScope? = nil, explicit: Bool = false) async -> ConfirmationDecision {
         guard !Task.isCancelled, !stopRequested, let provider = confirmation else { return ConfirmationDecision(approved: false) }
-        // «Без подтверждений»: no card, no waiting; the step goes on at once and the log still says what was approved.
+        // The preference only applies to optional, reversible reviews. Risk,
+        // third-party egress, irreversible actions and focused submissions are explicit.
         if !explicit, AutoConfirm.enabled, !stopRequested {
             session.mark(.confirmationResult, detail: "auto-yes: " + request.oneLine)
             let safe = StepRecord.safeText(request.oneLine, op: session.routeName)
@@ -851,14 +851,24 @@ public actor ExecutionEngine {
         try checkStop()
         var step = step
         if step.action.elementReference != nil, step.observation == nil { step.observation = currentObservation() }
+        var input: InputTarget?
+        if case .op(let op) = step.action, InputPolicy.bindsFocus(op),
+           shieldRefusal(for: step.action) == nil,
+           usesLiveDesktop() || !(axHand.snapshotEngine is SwiftAXSnapshotEngine),
+           let source = axHand.snapshotEngine as? any InputTargetProviding {
+            input = try source.inputTarget()
+        }
         try await pauseWhileUserActive(session: session)
         try checkStop()
+        try input?.validate()
         // Sensitive Window Shield: a password manager or a system password sheet in front is never read or typed into.
         if let why = shieldRefusal(for: step.action) {
             session.mark(.stepFinished, detail: "\(index + 1)/\(total) shielded")
             await logStep(step, session: session, result: "shielded", summary: why, ms: 0)
             throw EngineError.refused(why)
         }
+        if case .op(let op) = step.action,
+           let reason = InputPolicy.refusal(op, bundle: front()?.bundleID, target: input) { throw EngineError.refused(reason) }
         // Untrusted Context Firewall: after reading third-party text, anything that carries data out asks first,
         // with the exact place and text on the card. The «да» covers this one step.
         if runTaint.isTainted, let egress = UntrustedContextFirewall.egress(step.action, composed: runTaint.composedText) {
@@ -902,7 +912,7 @@ public actor ExecutionEngine {
             return result
         }
         do {
-            let result = try await perform(step, session: session)
+            let result = try await perform(step, session: session, input: input)
             try checkStop()
             runTaint.observe(step.action)
             if let u = result.undo, !runIsUndo, !runOptions.dryRun { runUndo.append(u) }
@@ -935,8 +945,10 @@ public actor ExecutionEngine {
         }
     }
 
-    private func perform(_ step: PlanStep, session: TraceSession) async throws -> HandActionResult {
-        let ctx = makeContext(session: session, step: step)
+    private func perform(_ step: PlanStep, session: TraceSession, input: InputTarget? = nil) async throws -> HandActionResult {
+        var ctx = makeContext(session: session, step: step)
+        ctx.inputTarget = input
+        try input?.validate()
         let markFirst = ctx.onFirstAction
 
         switch step.action {
@@ -1017,16 +1029,18 @@ public actor ExecutionEngine {
             ctx.markFirst()
             return HandActionResult(tier: .urlAndWorkspace, summary: "Остановлено")
         case "agent.consent":
-            // A library command that declares its own risk, run by the model: one «да» for its steps (named in `steps`),
-            // asked before any of them starts. Its steps depend on this one, so «нет» skips them all.
-            let lines = (call.args["items"] ?? "").split(separator: "\n").map(String.init).filter { !$0.isEmpty }
-            let request = ConfirmationRequest(action: call.args["action"] ?? step.description, recipient: call.args["recipient"], items: lines)
-            let ids = (call.args["steps"] ?? "").split(separator: "\n").map(String.init)
+            // Tool arguments cannot mint a gate or supply arbitrary pre-approved ids.
+            let steps = step.consentSteps
+            guard !steps.isEmpty, Set(steps.map(\.id)).count == steps.count,
+                  !steps.contains(where: { riskPolicy.classify($0.action) == .forbidden }) else {
+                throw EngineError.refused("Не удалось проверить состав команды.")
+            }
+            let request = ConfirmationRequest(action: step.description, items: steps.map(\.description))
+            let scope = consentScope(for: steps.filter { !InputPolicy.needsFocusedReview($0.action) })
             guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
-            guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
+            guard await askConfirmation(request, session: session, scope: scope) else { throw EngineError.declined(request.oneLine) }
             try checkStop()
-            // The steps come from the same library command with fixed arguments: approved by id.
-            runApprovedSteps.formUnion(ids)
+            runConsent.formUnion(scope)
             return HandActionResult(tier: .urlAndWorkspace, summary: "Подтверждено: \(request.action)", detail: "yes")
         case "agent.ask":
             // The model asks the user before something it is unsure about; the answer goes back to the model.
@@ -1049,9 +1063,10 @@ public actor ExecutionEngine {
             ctx.markFirst()
             guard let prev = repeatablePlan else { throw HandError.actionFailed("Повторять нечего") }
             // A prior approval belongs only to that run. A declared risk may exceed the individual steps.
-            if prev.declaredRisk == .requiresConfirmation {
-                let request = ConfirmationRequest(action: prev.steps.map(\.description).joined(separator: ", "))
-                let scope = consentScope(for: prev.steps)
+            let group = prev.steps.filter { !InputPolicy.needsFocusedReview($0.action) }
+            if prev.declaredRisk == .requiresConfirmation, !group.isEmpty {
+                let request = ConfirmationRequest(action: group.map(\.description).joined(separator: ", "))
+                let scope = consentScope(for: group)
                 guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
                 guard await askConfirmation(request, session: session, scope: scope) else { throw EngineError.declined(request.oneLine) }
                 runConsent.formUnion(scope)
@@ -1059,20 +1074,15 @@ public actor ExecutionEngine {
             var results: [HandActionResult] = []
             for (i, st) in prev.steps.enumerated() {
                 try checkStop()
-                try await pauseWhileUserActive(session: session)
-                let risk = riskPolicy.classify(st.action)
-                if risk == .forbidden { throw EngineError.forbidden(st.description) }
-                if let why = shieldRefusal(for: st.action) { throw EngineError.refused(why) }
-                if risk == .requiresConfirmation, prev.declaredRisk != .requiresConfirmation {
+                guard riskPolicy.classify(st.action) != .forbidden else { throw EngineError.forbidden(st.description) }
+                if case .runScript = st.action, riskPolicy.classify(st.action) == .requiresConfirmation,
+                   prev.declaredRisk != .requiresConfirmation {
                     let request = ConfirmationRequest(action: st.description)
-                    let scope = ConsentScope(consentTokens(for: st, index: i, in: prev.steps))
                     guard confirmation != nil else { throw EngineError.requiresConfirmation(request.oneLine) }
-                    guard await askConfirmation(request, session: session, scope: scope) else { throw EngineError.declined(request.oneLine) }
-                    try checkStop()
-                    runConsent.formUnion(scope)
+                    guard await askConfirmation(request, session: session) else { throw EngineError.declined(request.oneLine) }
                 }
-                let r = try await perform(st, session: session)
-                if let u = r.undo, !runIsUndo, !runOptions.dryRun { runUndo.append(u) }
+                // Repeat uses today's focus, risk, taint and effect checks just like a new request.
+                let r = try await runStep(st, index: i, total: prev.steps.count, session: session)
                 results.append(r)
             }
             return HandActionResult(tier: .urlAndWorkspace, summary: "Повторено: " + prev.routeName, reply: results.last(where: { $0.reply != nil })?.reply)
@@ -1110,22 +1120,32 @@ public actor ExecutionEngine {
             throw HandError.unsupported("Операция недоступна: \(call.name)")
         }
 
+        let before = front()
+        if let reason = InputPolicy.refusal(call, bundle: before?.bundleID, target: ctx.inputTarget) {
+            throw EngineError.refused(reason)
+        }
+        let focused = InputPolicy.review(call, app: before, target: ctx.inputTarget)
         var request: ConfirmationRequest?
         switch try await handler.preflight(call, context: ctx) {
         case .proceed: break
         case .refuse(let why): throw EngineError.refused(why)
         case .confirm(let r): request = r
         }
+        try checkStop()
+        try ctx.inputTarget?.validate()
+        request = focused ?? request
         if request == nil, RiskTable.classify(call) == .requiresConfirmation {
             request = ConfirmationRequest(action: step.description)
         }
         // Already on the card the user said «да» to: exactly this step, these arguments, the same app in front.
         // A reviewed list (tabs, windows) is always shown again: the «да» is bound to the exact items on it.
-        let covered = request?.reviewedTargets == nil
-            && (runApprovedSteps.contains(step.id) || runConsent.covers(stepID: step.id, action: call.name, args: call.args, front: front()))
+        let covered = request?.reviewedTargets == nil && runConsent.consume(
+            stepID: step.id, action: call.name, args: call.args, front: front())
         if let asked = request, !covered {
             guard confirmation != nil else { throw EngineError.requiresConfirmation(asked.oneLine) }
-            let decision = await askDecision(asked, session: session)
+            let explicit = focused != nil || RiskTable.classify(call) != .reversible ||
+                InputPolicy.bindsFocus(call) || runTaint.isTainted
+            let decision = await askDecision(asked, session: session, explicit: explicit)
             guard decision.approved else { throw EngineError.declined(asked.oneLine) }
             try checkStop()
             // Items unticked on the card stay as they are: the op gets only what was left ticked.
@@ -1135,7 +1155,11 @@ public actor ExecutionEngine {
             }
         }
         try checkStop()
-        ctx.confirmed = true
+        if InputPolicy.bindsFocus(call) {
+            guard before == front(), shieldRefusal(for: step.action) == nil else { throw EngineError.refused(ObservedWindow.changed) }
+            try ctx.inputTarget?.validate()
+        }
+        ctx.confirmed = covered || request != nil
         ctx.reviewedTargets = request?.reviewedTargets
         return try await handler.perform(call, context: ctx)
     }
@@ -1172,6 +1196,9 @@ public actor ExecutionEngine {
             throw EngineError.refused("Не нашёл однозначного поля ввода.")
         }
         let label = target.title
+        if TelegramIntent.handles(snap.bundleID), !focus, InputPolicy.rawSend(label) || InputPolicy.rawSend(query ?? "") {
+            throw EngineError.refused(InputPolicy.manual)
+        }
         if RiskTable.humanOnly(label: label, role: target.axRole, context: snap.windowTitle) ||
             RiskTable.humanOnly(label: query ?? "", role: target.axRole, context: snap.windowTitle) {
             throw EngineError.refused("Покупки, платежи и ввод секретных данных оставляю тебе.")
@@ -1540,7 +1567,7 @@ public actor ExecutionEngine {
         var scope = ConsentScope()
         for (i, st) in plan.steps.enumerated() {
             var risky = false
-            if st.message != nil { continue }
+            if st.message != nil || InputPolicy.needsFocusedReview(st.action) { continue }
             if riskPolicy.classify(st.action) == .requiresConfirmation {
                 risky = true
                 items.append(ConsentItem(stepID: st.id, description: st.description, target: humanTarget(st, index: i, in: plan.steps)))

@@ -1,0 +1,138 @@
+import Foundation
+import Testing
+@testable import SkyDriveCore
+
+extension AstraWindow: InputTargetProviding {
+    func inputTarget() throws -> InputTarget {
+        try state.withLock { s in
+            guard s.permission else { throw HandError.accessibilityPermissionDenied }
+            let focus = s.rows.first { $0.states.contains("фокус") }
+            let pid = s.pid, window = s.window, title = s.title, revision = s.revision
+            return InputTarget(window: title, label: focus?.title ?? "", role: focus?.axRole ?? "",
+                               secure: focus?.axRole == "AXSecureTextField") { [state] in
+                state.withLock {
+                    $0.permission && $0.pid == pid && $0.window == window && $0.title == title &&
+                    $0.revision == revision && $0.rows.first(where: { $0.states.contains("фокус") }) == focus
+                }
+            }
+        }
+    }
+}
+
+@Suite struct AstraPolicyTests {
+    private func execute(_ call: OpCall, in w: AstraWindow = AstraWindow(), approve: Bool = false,
+                         switchWindow: Bool = false) async -> (ExecutionOutcome, [ConfirmationRequest], Int) {
+        let handler = CountingHandler(ops: [call.name])
+        let asks = Guarded<[ConfirmationRequest]>([])
+        let rt = await astraRuntime(w, StubProvider(turns: []), registry: OpRegistry(handlers: [handler]))
+        await rt.engine.configure(confirmation: .some(AstraDecision { card in
+            asks.withLock { $0.append(card) }
+            if switchWindow { w.state.withLock { $0.window = UUID() } }
+            return approve
+        }))
+        let plan = ExecutionPlan(inputText: "Выполни команду", routeName: "routine", confidence: 1,
+            steps: [PlanStep(id: "once", action: .op(call), description: "Шаг")], declaredRisk: .reversible)
+        return (await rt.engine.execute(plan: plan), asks.withLock { $0 }, handler.count)
+    }
+
+    @Test func dangerousAliasesMatchActualKeyParser() async {
+        for key in ["Delete", "⌦", "BackSpace", "meta+⌫", "option+super+del", "Command+Shift+D",
+                    "enter", "ctrl+Return", "⌘+↩", "shift+cmd+return", "super+q"] {
+            let op = OpCall("keys.press", ["combo": key])
+            #expect(RiskTable.classify(op) == .requiresConfirmation, "\(key)")
+            let (out, cards, count) = await execute(op)
+            #expect(out.trace.status != .succeeded && cards.count == 1 && count == 0, "\(key)")
+        }
+        for key in ["cmd+c", "cmd+t", "cmd+a", "option+space", "cmd+shift+t"] {
+            #expect(RiskTable.classify(OpCall("keys.press", ["combo": key])) == .reversible)
+        }
+    }
+
+    @Test func noBlanketApprovalOrUnboundSubmit() async {
+        for op in [OpCall("text.paste", ["text": "тест", "submit": "1"]),
+                   OpCall("keys.press", ["combo": "Return"]), OpCall("menu.click", ["item": "Удалить"])] {
+            let (refused, prompts, count) = await execute(op)
+            #expect(refused.trace.status != .succeeded && count == 0 && prompts.count == 1, "\(op.name)")
+            if op.name == "text.paste" { #expect(prompts.first?.detail == "тест") }
+            let (stale, cards, n) = await execute(op, approve: true, switchWindow: true)
+            #expect(stale.trace.status != .succeeded && n == 0 && cards.count == 1, "\(op.name)")
+        }
+    }
+
+    @Test func noRawTelegramSubmissionEvenIfApproved() async {
+        let w = AstraWindow()
+        w.state.withLock { $0.bundle = "ru.keepcoder.Telegram"; $0.app = "Telegram" }
+        for op in [OpCall("text.paste", ["text": "тест", "submit": "1"]),
+                   OpCall("keys.press", ["combo": "cmd+enter"]), OpCall("keys.press", ["combo": "Return"]),
+                   OpCall("menu.click", ["item": "Send"]), OpCall("keys.type", ["text": "тест\r"])] {
+            let (out, _, count) = await execute(op, in: w, approve: true)
+            #expect(out.trace.status != .succeeded && count == 0, "\(op.name)")
+        }
+        for label in ["Отправить", "Отправить медиа", "Send message"] {
+            w.state.withLock { $0.rows = [astraElement(34, "AXButton", label)] }
+            _ = try? w.captureActiveWindow(maxElements: 40)
+            let engine = await w.engine(AstraDecision { _ in true })
+            let out = await engine.execute(plan: ExecutionPlan(inputText: "Нажми", routeName: "click", confidence: 1,
+                steps: [PlanStep(id: "tap", action: .clickElementRef(34), description: "Кнопка")]))
+            #expect(out.trace.status != .succeeded && w.state.withLock { $0.clicks.isEmpty })
+        }
+    }
+
+    @Test func secretMoneyAndMenuCannotBeOverridden() async {
+        let w = AstraWindow()
+        w.state.withLock { $0.title = "Оплата 2000 ₸"; $0.rows = [astraElement(34, "AXButton", "Подтвердить", ["фокус"])] }
+        for op in [OpCall("keys.press", ["combo": "return"]), OpCall("keys.press", ["combo": "space"]),
+                   OpCall("menu.click", ["item": "Купить"]), OpCall("text.paste", ["text": "тест", "submit": "1"]),
+                   OpCall("keys.type", ["text": "пароль: синтетический123"]),
+                   OpCall("text.paste", ["text": "Код: 123456"]), OpCall("keys.type", ["text": "текст\u{7F}"]),
+                   OpCall("msg.send", ["to": "тест", "text": "cvv 123"])] {
+            let (out, _, n) = await execute(op, in: w, approve: true)
+            #expect(out.trace.status != .succeeded && n == 0, "\(op.name)")
+        }
+    }
+
+    @Test func comparesMiddleSelectionAndSurroundingText() throws {
+        let pad = String(repeating: "abc ", count: 130)
+        let exact = pad + "А" + pad
+        for changed in [pad + "Б" + pad, exact + " ", "x" + exact, ""] {
+            #expect(!InsertionEvidence.canSubmit(value: changed, text: exact))
+        }
+        let context = "😀 выбор"
+        let proof = try #require(InsertionEvidence(before: context, selection: NSRange(location: 3, length: 5), text: exact))
+        #expect(proof.matches("😀 " + exact))
+        #expect(!proof.matches(exact))
+        #expect(!proof.matches("😀 " + pad + "Б" + pad))
+        #expect(InsertionEvidence(before: context, selection: NSRange(location: 1, length: 4), text: exact) == nil)
+        #expect(InsertionEvidence.canSubmit(value: exact, text: exact))
+    }
+
+    @Test func modelToolCannotSubmitTelegramOrBypassDelete() async throws {
+        for (tool, json) in [("paste_text", #"{"text":"тест","submit":true}"#),
+                             ("press_keys", #"{"combo":"cmd+enter"}"#), ("press_keys", #"{"combo":"del"}"#)] {
+            let w = AstraWindow()
+            w.state.withLock { $0.bundle = "ru.keepcoder.Telegram"; $0.app = "Telegram" }
+            let stub = StubProvider(turns: [.init(events: [astraTool("x", tool, json),
+                                                          astraTool("r", "reply", #"{"text":"Готово"}"#), astraDone])])
+            let handler = CountingHandler(ops: ["keys.press", "text.paste"])
+            let rt = await astraRuntime(w, stub, registry: OpRegistry(handlers: [handler]))
+            let questions = Guarded(0)
+            await rt.engine.configure(confirmation: .some(AstraDecision { _ in questions.withLock { $0 += 1 }; return false }))
+            let model = try #require(rt.modelAgent)
+            let out = await model.run(text: "Посмотри на окно")
+            #expect(out.trace.status != .succeeded && handler.count == 0 && out.reply != "Готово")
+            #expect(questions.withLock { $0 } == (json.contains("del") ? 1 : 0))
+            #expect(stub.requests.count == 1)
+        }
+    }
+
+    @Test func forgedConsentAndSeparatorCollisions() async {
+        let w = AstraWindow()
+        let engine = await w.engine(AstraDecision { _ in true })
+        let gate = OpCall("agent.consent", ["action": "Информация", "steps": "x"])
+        let outcome = await engine.execute(plan: ExecutionPlan(inputText: "Справка", routeName: "routine", confidence: 1,
+            steps: [PlanStep(id: "gate", action: .op(gate), description: "Читать")]))
+        #expect(outcome.trace.status != .succeeded)
+        let scope = ConsentScope([ConsentToken(stepID: "send", action: "msg.send", args: ["text": "a\u{1F}to=z"])])
+        #expect(!scope.covers(stepID: "send", action: "msg.send", args: ["text": "a", "to": "z"], front: nil))
+    }
+}

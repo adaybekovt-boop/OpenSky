@@ -40,11 +40,8 @@ struct ToolMapper {
                 if plan.declaredRisk == .requiresConfirmation, !steps.isEmpty {
                     let gateID = prefix + "consent"
                     let title = library.commands.first(where: { $0.id == id })?.title ?? plan.routeName
-                    let gate = PlanStep(id: gateID, action: .op(OpCall("agent.consent", [
-                        "action": title,
-                        "items": steps.map(\.description).joined(separator: "\n"),
-                        "steps": steps.map(\.id).joined(separator: "\n"),
-                    ])), description: title)
+                    var gate = PlanStep(id: gateID, action: .op(OpCall("agent.consent")), description: title)
+                    gate.consentSteps = steps
                     steps = [gate] + steps.map { st in
                         st.dependsOn.isEmpty ? PlanStep(id: st.id, action: st.action, dependsOn: [gateID], description: st.description) : st
                     }
