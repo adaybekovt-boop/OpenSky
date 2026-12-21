@@ -340,7 +340,7 @@ public actor VoiceSessionController {
 
         // The preview is memoized per text. Speculation only ever runs its allowed part early, and the final
         // transcript is always routed afresh, so the memo never decides what the command does.
-        let plan = previewMemo.preview(transcription.normalizedText, using: runtime.routeOnce)
+        let plan = await previewPlan(transcription.normalizedText)
         let update = interimUpdate(transcription, plan: plan)
         await adaptEndpoint(text: transcription.normalizedText, plan: plan)
         guard id == captureID, isListening else { return }
@@ -349,6 +349,16 @@ public actor VoiceSessionController {
         if config.allowEarlyStart {
             await speculate(on: transcription.normalizedText, plan: plan, incomplete: update.isIncomplete, id: id, inline: false)
         }
+    }
+
+    /// The router's plan for the words heard so far. A repeated text is answered from the memo; a new one is routed on a
+    /// background thread, so the actor that takes the microphone samples is never held by the router while it works.
+    private func previewPlan(_ text: String) async -> ExecutionPlan? {
+        if let hit = previewMemo.cached(text) { return hit }
+        let rt = runtime
+        let plan = await Task.detached(priority: .userInitiated) { rt.routeOnce(text) }.value
+        previewMemo.store(text, plan)
+        return plan
     }
 
     private func interimUpdate(_ t: ASRTranscription, plan: ExecutionPlan?) -> InterimUpdate {
@@ -371,7 +381,7 @@ public actor VoiceSessionController {
     /// Tests have no ASR: they feed an interim transcript here and it takes the same path as a live interim pass.
     func feedInterimForTesting(_ text: String, inline: Bool = true) async {
         guard isListening else { return }
-        let plan = previewMemo.preview(text, using: runtime.routeOnce)
+        let plan = await previewPlan(text)
         await speculate(on: text, plan: plan, incomplete: SpeechTextProcessor.isLikelyIncomplete(text), id: captureID, inline: inline)
     }
 
