@@ -32,6 +32,10 @@ struct ToolMapper {
             switch library.invoke(id: id, args: slots, inputText: inputText, catalog: catalog) {
             case .failure(let why): return fail(why)
             case .plan(let plan):
+                guard !plan.steps.contains(where: { step in
+                    if case .op(let op) = step.action { return op.name == "agent.mode" }
+                    return false
+                }) else { return fail("Режим модели меняет сам пользователь.") }
                 let prefix = call.id + "#"
                 var steps = plan.steps.map { PlanStep(id: prefix + $0.id, action: $0.action, dependsOn: $0.dependsOn.map { prefix + $0 }, description: $0.description) }
                 // The command's own declared risk travels with it: a forbidden one never runs, a risky one waits for
@@ -366,6 +370,50 @@ final class ResultBox: Sendable {
     }
 }
 
+/// A read, an approval, an answer and bringing an app forward are different outcomes.
+/// This is a minimum condition for a concrete request. Target-specific checks still
+/// belong to the engine, including those that need a later observation.
+private struct ModelActionEvidence {
+    private var opened = false
+    private var changed = false
+    // Reuse the router's verbs. Some can be completed by composing an answer here.
+    private static let external = Set(SimpleCommand.instructionVerbs)
+        .subtracting(["напиши", "допиши", "создай", "покажи", "сгенерируй", "генерируй", "найди", "сделай", "дождись", "подожди"])
+        .union(["выдели", "open", "launch", "press", "click", "send", "delete", "paste", "close"])
+
+    mutating func record(_ action: StepAction, call: ToolCall) {
+        guard !ModelTools.needsResult(call) else { return }
+        switch action {
+        case .openApp: opened = true
+        case .captureWindowSnapshot, .blockedAction, .confirmableAction: return
+        case .runScript(let script) where script.isReadOnly: return
+        case .op(let op):
+            guard !op.name.hasPrefix("agent."), !op.name.hasSuffix(".get"),
+                  !["reply", "say", "ax.observe", "ax.snapshot", "calc.eval", "convert.unit", "time.in_city",
+                    "timer.status", "media.now_playing", "wifi.status", "display.count"].contains(op.name) else { return }
+            changed = true
+        default: changed = true
+        }
+    }
+
+    func incomplete(_ request: String, reply: PlanStep?) -> Bool {
+        guard !changed else { return false }
+        let text = EverydaySpeech.clean(request)
+        guard !EverydaySpeech.nonAction(text) else { return false }
+        let words = SimpleCommand.words(text).drop(while: { SimpleCommand.fillers.contains($0) || ["можешь", "сначала"].contains($0) })
+        guard let first = words.first, !SimpleCommand.thinkingVerbs.contains(first) else { return false }
+        if opened {
+            // A launch on its own cannot also complete the second instruction.
+            return ModelPrompt.isMultiStep(request) && words.dropFirst().contains {
+                Self.external.contains($0) && !["открой", "запусти", "open", "launch"].contains($0)
+            }
+        }
+        if Self.external.contains(first) { return true }
+        guard case .op(let op) = reply?.action, op["artifact"] == nil, let line = op["text"] else { return false }
+        return EverydaySpeech.clean(line).firstMatch(of: /^(?:я )?(?:готово|выполнено|сделано|выполнил[аи]?|нажал[аи]?|открыл[аи]?|отправил[аи]?|запустил[аи]?|удалил[аи]?|done|sent|opened)\b/) != nil
+    }
+}
+
 // MARK: - the agent
 
 /// Router couldn't decide ⇒ this runs: it streams the model's tool calls straight into the engine.
@@ -506,7 +554,9 @@ public final class ModelAgent: Sendable {
         let answerOnly = screenQuestion || EverydaySpeech.explanationOnly(text)
         let passive: (frontApp: String?, selection: String?) = answerOnly || !live ? (nil, nil) : passiveContextIfSafe()
         let contextLine = ModelPrompt.contextBlock(intent: intent, frontApp: passive.frontApp, selectionHint: passive.selection)
-        let profileBlock = screenQuestion ? "" : profileStore.load().renderForModel()
+        let profile = profileStore
+        let omitProfile = screenQuestion || dryRun || (!live && profile === UserProfileStore.shared)
+        let profileBlock = omitProfile ? "" : profile.load().renderForModel()
         var messages: [ModelMessage] = [.user(ModelPrompt.userMessage(
             text: text,
             snapshot: snapshot,
@@ -532,6 +582,8 @@ public final class ModelAgent: Sendable {
         var lastSeen: WindowSnapshot? = observing && snapshot != nil ? await engine.latestWindow() : nil
         var binding = lastSeen == nil ? nil : await engine.currentObservation()
         var pendingEvidence = false
+        var heldReply: PlanStep?
+        var effects = ModelActionEvidence()
         var awaitingClick: ElementEffect?
         var correctedLink = false
         var protectedReason: String?
@@ -669,6 +721,12 @@ public final class ModelAgent: Sendable {
                                 break turns
                             }
                         }
+                        // Hold the reply itself, including its log and sticker. A provider may put
+                        // it before the action, or the action may still need a fresh observation.
+                        if !dryRun, mapped.error == nil, mapped.kind == .reply {
+                            heldReply = mapped.steps.first
+                            mapped.steps = []
+                        }
                         if mapped.error == nil {
                             // Interactive steps wait for everything before them; starters only for the last interactive one.
                             var after: [String] = []
@@ -726,8 +784,7 @@ public final class ModelAgent: Sendable {
                 var args = ["text": spoken.trimmingCharacters(in: .whitespacesAndNewlines)]
                 if screenQuestion { args["scene_answer"] = "1" }
                 let step = PlanStep(id: "say-\(turn)", action: .op(OpCall("reply", args)), description: "Ответ")
-                emittedIDs.append(step.id)
-                cont.yield(step)
+                if dryRun { cont.yield(step) } else { heldReply = step }
                 break
             }
 
@@ -746,6 +803,7 @@ public final class ModelAgent: Sendable {
                             unresolvedChoice = true
                             continue     // listing choices has no effect to verify
                         }
+                        effects.record(st.action, call: item.call)
                         if st.action.isElementAction { unresolvedChoice = false }
                         if let click = r.pendingElement {
                             guard awaitingClick == nil else {
@@ -840,6 +898,7 @@ public final class ModelAgent: Sendable {
             var results: [ModelBlock] = []
             var pictures: [ModelBlock] = []
             for (call, mapped) in tracked {
+                if mapped.kind == .reply && mapped.error == nil && !dryRun { continue }
                 if let e = mapped.error { results.append(.toolResult(id: call.id, content: "error: \(e)", isError: true)); continue }
                 guard let rid = mapped.resultStepID, let o = box.outcome(rid) else { results.append(.toolResult(id: call.id, content: "error: no result", isError: true)); continue }
                 switch o {
@@ -922,7 +981,10 @@ public final class ModelAgent: Sendable {
             cont.finish(throwing: EngineError.refused("Окно не прочитано. " + protectedReason))
         } else if (pendingEvidence || unresolvedChoice) && !dryRun {
             cont.finish(throwing: EngineError.refused(unresolvedChoice ? "Несколько совпадений. Уточни выбор." : "Не удалось подтвердить результат. Проверь окно."))
+        } else if !dryRun, !answerOnly, effects.incomplete(text, reply: heldReply) {
+            cont.finish(throwing: EngineError.refused("Не удалось подтвердить запрошенное действие."))
         } else {
+            if let heldReply { cont.yield(heldReply) }
             cont.finish()
         }
         let outcome = await engineTask.value

@@ -32,10 +32,18 @@ public enum SimpleCommand {
     static let conversational = SafeRegex.make(pattern: #"^(?:я|мы|ты)\s+(?:же\s+)?(?:говорил|говорила|имел|имела|хотел|хотела|сказал|сказала|просил|просила)\b"#, options: .caseInsensitive)
     /// «впиши привет в Gemini», «напечатай в поле…»: typing with a named destination is a task, not «type into whatever has focus».
     static let typedTarget = SafeRegex.make(pattern: #"\s(?:в|во)\s+\S+"#, options: .caseInsensitive)
+    static let instructionVerbs = [
+        "добавь", "допиши", "впиши", "вставь", "напиши", "открой", "сделай", "переименуй",
+        "положи", "перемести", "создай", "закрой", "удали", "включи", "найди", "отправь",
+        "скопируй", "покажи", "поставь", "сохрани", "запусти", "нажми", "выбери", "кликни",
+        "жми", "сгенерируй", "генерируй", "введи", "напечатай", "начни", "перейди", "загрузи",
+        "выключи", "подтверди", "прокрути", "дождись", "подожди"
+    ]
+
     /// «создай папку тест и добавь дату»: a second instruction swallowed into a name.
     static let swallowedInstruction = SafeRegex.make(
         // «выбери модель Helium и запусти генерацию»: a click name that swallowed the next step of the task.
-        pattern: #"(?:\bи|,|\bпотом|\bзатем)\s+(?:потом\s+|затем\s+)?(?:добавь|допиши|впиши|вставь|напиши|открой|сделай|переименуй|положи|перемести|создай|закрой|удали|включи|найди|отправь|скопируй|покажи|поставь|сохрани|запусти|нажми|выбери|кликни|жми|сгенерируй|генерируй|введи|напечатай|начни|перейди|загрузи|выключи|подтверди|прокрути|дождись|подожди)\b"#,
+        pattern: #"(?:\bи|,|\bпотом|\bзатем)\s+(?:потом\s+|затем\s+)?(?:\#(instructionVerbs.joined(separator: "|")))\b"#,
         options: .caseInsensitive)
     /// «найди в гугле <любой длинный запрос>»: the user named the search, so a long literal is still one plain command.
     static let explicitSearch = SafeRegex.make(

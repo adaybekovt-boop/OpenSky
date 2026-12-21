@@ -196,3 +196,64 @@ extension AstraExecutionTests {
         #expect(w.state.withLock { $0.clicks.isEmpty })
     }
 }
+
+extension AstraExecutionTests {
+    @Test func narrationOrObservationAloneCannotCompleteAnAction() async throws {
+        let reply = astraTool("reply", "reply", #"{"text":"Готово"}"#)
+        let snapshot = astraTool("read", "window_snapshot", "{}")
+        let end = ModelEvent.finished(.endTurn, ModelUsage())
+        for (command, turns) in [
+            ("Перейди дальше", [[ModelEvent.textDelta("Готово"), end]]),
+            ("Кликни по заголовку", [[.replyDelta("Готово"), reply, end]]),
+            ("Нажми «Дальше»", [[snapshot, astraDone], [reply, end]]),
+            ("Закрой это окно", [[snapshot, reply, astraDone]]),
+            ("Открой Brave и выбери второй пункт", [[astraTool("front", "open_app", #"{"app":"Brave"}"#), reply, astraDone]])
+        ] {
+            let w = AstraWindow()
+            let events = AstraEvents()
+            let stub = StubProvider(turns: turns.map { .init(events: $0) })
+            let rt = await astraRuntime(w, stub, events: events)
+            let model = try #require(rt.modelAgent)
+            let out = await model.run(text: command, events: events)
+            #expect(out.trace.status == .failed && out.reply == nil, "\(command)")
+            #expect(out.stepResults.allSatisfy { $0.reply != "Готово" })
+            #expect(!events.texts.contains { $0.contains("Готово") })
+            #expect(stub.requests.count == turns.count)
+            #expect(w.state.withLock { $0.clicks.isEmpty })
+        }
+    }
+
+    @Test func deniedSnapshotStopsBeforeAnotherProviderTurn() async throws {
+        let w = AstraWindow()
+        w.state.withLock { $0.permission = false }
+        let stub = StubProvider(turns: [
+            .init(events: [astraTool("look", "window_snapshot", "{}"), astraDone]),
+            .init(events: [astraTool("r", "reply", #"{"text":"Готово"}"#), astraDone])
+        ])
+        let rt = await astraRuntime(w, stub)
+        let agent = try #require(rt.modelAgent)
+        let out = await agent.run(text: "Нажми «Дальше»")
+        #expect(out.trace.status == .failed && out.reply == nil)
+        #expect(stub.requests.count == 1 && w.state.withLock { $0.clicks.isEmpty })
+    }
+
+    @Test func compositionAndAdviceAreStillAnswers() async throws {
+        for phrase in ["Привет", "Сочини рассказ", "Напиши тёплое поздравление", "Объясни, как закрыть вкладку"] {
+            let stub = StubProvider(turns: [.init(events: [.textDelta("Вот текст"), .finished(.endTurn, .init())])])
+            let rt = await astraRuntime(AstraWindow(), stub)
+            let model = try #require(rt.modelAgent)
+            let out = await model.run(text: phrase)
+            #expect(out.trace.status == .succeeded && out.reply == "Вот текст")
+            #expect(stub.requests.count == 1 && out.trace.offsetMs(for: .visibleResult) == nil)
+        }
+    }
+
+    @Test func aModelCannotUpgradeItsOwnSpeed() throws {
+        let mapper = ToolMapper(catalog: astraApps(), library: astraLibrary, inputText: "Прочти текст страницы")
+        for id in ["agent.mode_fast", "agent.mode_accurate"] {
+            let json = try #require(JSONValue.parse(#"{"id":"\#(id)"}"#))
+            let mapped = mapper.map(ToolCall(id: "conf", name: "run_command", input: json))
+            #expect(mapped.error != nil && mapped.steps.isEmpty)
+        }
+    }
+}

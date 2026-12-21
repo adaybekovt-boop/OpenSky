@@ -42,7 +42,9 @@ private func slowLibrary() -> CommandLibrary {
 private func makeAgent(provider: StubProvider, handler: CountingHandler, speed: ModelSpeed = .fast) -> (ModelAgent, ExecutionEngine) {
     let catalog = testCatalog()
     let lib = slowLibrary()
-    let engine = ExecutionEngine(traceRecorder: TraceRecorder(logFileURL: nil), catalog: catalog, tables: lib.tables, registry: OpRegistry(handlers: [handler]))
+    let engine = ExecutionEngine(axHand: AccessibilityHand(snapshotEngine: MockSnapshotEngine()),
+                                 traceRecorder: TraceRecorder(logFileURL: nil), catalog: catalog,
+                                 tables: lib.tables, registry: OpRegistry(handlers: [handler]))
     let agent = ModelAgent(provider: provider, engine: engine, catalog: catalog, library: lib, speed: speed)
     return (agent, engine)
 }
@@ -188,7 +190,7 @@ struct ModelTests {
         #expect(Array(order.suffix(2)) == ["keys.press", "keys.type"])
     }
 
-    @Test("a failed or screen-reading call earns a second turn; the model sees the result")
+    @Test("the model sees a fixture snapshot, but reading alone cannot complete a requested press")
     func followUpTurn() async throws {
         let handler = CountingHandler(ops: ["keys.press"], delayMs: 0)
         let stub = StubProvider(turns: [
@@ -197,15 +199,14 @@ struct ModelTests {
         ])
         let (agent, _) = makeAgent(provider: stub, handler: handler)
         let outcome = await agent.run(text: "нажми на кнопку")
-        // Without Accessibility (a usual test process) the snapshot fails and the model is told so; where it is granted
-        // (the GitHub runner) the model gets the window instead. Either way it earns the second turn.
         #expect(stub.requests.count == 2)
         #expect(outcome.trace.modelCalls == 2)
         let last = try #require(stub.requests.last?.messages.last)
         guard case .toolResult(let id, let content, let isErr) = last.blocks[0] else { Issue.record("no tool_result"); return }
         #expect(id == "s")
-        if !AXIsProcessTrusted() { #expect(isErr && content.hasPrefix("error:")) }
-        #expect(outcome.reply == "Не вижу окна")
+        #expect(!isErr && content.contains("Поиск"))
+        #expect(outcome.trace.status == .failed && outcome.reply == nil)
+        #expect(handler.count == 0)
     }
 
     @Test("a task of several steps does not stop after the first action: the model gets the result and goes on")
