@@ -884,6 +884,9 @@ public actor ExecutionEngine {
     }
 
     private func targetPoint(of step: PlanStep) -> CGPoint? {
+        if let item = step.playbackTarget {
+            return axHand.elementFrame(ref: item.ref).map { CGPoint(x: $0.midX, y: $0.midY) }
+        }
         switch step.action {
         case .clickElementRef(let ref):
             return axHand.elementFrame(ref: ref).map { CGPoint(x: $0.midX, y: $0.midY) }
@@ -977,7 +980,7 @@ public actor ExecutionEngine {
         do {
             let dispatched = try await perform(step, session: session, input: input)
             try checkStop()
-            var result = try await verify(step, dispatched)
+            var result = try await verify(step, dispatched, session: session)
             try checkStop()
             if let snap = result.snapshot, snap == latestWindow() {
                 result.readObservation = currentObservation()
@@ -985,7 +988,7 @@ public actor ExecutionEngine {
             runTaint.observe(step.action)
             if let u = result.undo, !runIsUndo, !runOptions.dryRun { runUndo.append(u) }
             // More steps follow a page that is still loading: the next one would act on a blank tab.
-            if case .openURL = step.action, index + 1 < total, urlHand.interceptor == nil, !runOptions.dryRun {
+            if case .openURL = step.action, step.searchGoal == nil, index + 1 < total, urlHand.interceptor == nil, !runOptions.dryRun {
                 await PageLoad.waitIfBrowser(script: scriptHand)
                 try checkStop()
             }
@@ -1011,7 +1014,7 @@ public actor ExecutionEngine {
         }
     }
 
-    private func verify(_ step: PlanStep, _ result: HandActionResult) async throws -> HandActionResult {
+    private func verify(_ step: PlanStep, _ result: HandActionResult, session: TraceSession) async throws -> HandActionResult {
         let unverified = EngineError.refused("Не удалось подтвердить результат. Проверь приложение.")
         switch step.action {
         case .openApp(let app):
@@ -1031,8 +1034,14 @@ public actor ExecutionEngine {
             return HandActionResult(tier: result.tier, summary: result.summary, visualEvidence: .targetActive,
                                     detail: result.detail, target: result.target)
         case .openURL(let url, let app) where ["https", "http"].contains(url.scheme?.lowercased()):
-            // A search is verified by the dependent results read, including its query and ordinal.
-            if step.searchGoal != nil { return result }
+            // Do not report an accepted URL as a finished search. The next
+            // observation reuses this exact read without another AX traversal.
+            if let goal = step.searchGoal {
+                guard canObserveWindow(), goal.matches(url.absoluteString) else { throw unverified }
+                try await readResults(goal, session: session)
+                return HandActionResult(tier: result.tier, summary: "Открыта выдача YouTube.",
+                                        visualEvidence: .targetActive, detail: "url_verified", target: result.target)
+            }
             if step.observesAfterTurn && shieldRefusal(for: .captureWindowSnapshot(maxElements: 1)) != nil { return result }
             let requested = url.absoluteString
             guard let active = front(), let bundle = active.bundleID, app == nil || app?.bundleID == bundle,
@@ -1271,7 +1280,12 @@ public actor ExecutionEngine {
         case "ax.snapshot":
             return try await perform(PlanStep(id: step.id, action: .captureWindowSnapshot(maxElements: Int(call.args["max"] ?? "") ?? 300), description: step.description), session: session)
         case "ax.play_result":
-            guard let goal = step.searchGoal, let item = playbackPick(goal.ordinal), let snap = latestWindow() else {
+            // No tool argument can name a target. The local router has a
+            // search goal, the model and barge-in have a validated selection.
+            let chosen = step.playbackTarget ?? step.searchGoal.flatMap { goal in
+                playbackResults?.goal == goal ? playbackPick(goal.ordinal) : nil
+            }
+            guard let item = chosen, let snap = latestWindow(), item.observation == currentObservation() else {
                 throw EngineError.refused("Нужна свежая выдача поиска.")
             }
             var selection = step
@@ -1490,7 +1504,8 @@ public actor ExecutionEngine {
                     let summary = "Играет ролик №\(desired.ordinal)."
                     events?.emit(.caption(summary))
                     return HandActionResult(tier: result.tier, summary: summary, visualEvidence: .targetActive,
-                                            detail: "player_verified", target: result.target)
+                                            detail: "player_verified", snapshot: step.observesAfterTurn ? after : nil,
+                                            target: result.target)
                 }
                 if let document = page?.document, let id = PlaybackGoal.videoID(document), id != desired.id { break }
             }
@@ -1662,10 +1677,7 @@ public actor ExecutionEngine {
 
     func playbackCorrection(_ text: String) -> ExecutionPlan? {
         guard let n = PlaybackIntent.ordinal(text), n.correction, let item = playbackPick(n.index) else { return nil }
-        var step = PlanStep(action: .clickElementRef(item.ref), description: "Включаю ролик №\(n.index)")
-        step.observation = item.observation
-        step.playbackTarget = item
-        return ExecutionPlan(inputText: text, routeName: "playback.correction", confidence: 1, steps: [step])
+        return ExecutionPlan(inputText: text, routeName: "playback.correction", confidence: 1, steps: [item.step()])
     }
 
     func missingSelection(_ text: String) async -> ExecutionOutcome {
@@ -1677,7 +1689,7 @@ public actor ExecutionEngine {
         return ExecutionOutcome(trace: trace, plan: nil, stepResults: [], snapshot: nil, reply: question)
     }
 
-    private func readResults(_ goal: PlaybackGoal, session: TraceSession) async throws -> HandActionResult {
+    private func readResults(_ goal: PlaybackGoal, session: TraceSession) async throws {
         let pid = front()?.pid
         var window: UUID?
         for delay in [0, 40, 100, 220, 450] {
@@ -1690,12 +1702,11 @@ public actor ExecutionEngine {
             window = stamp.identity?.window
             let page = currentPage()
             if let results = PlaybackResults(goal: goal, snapshot: snap, page: page, stamp: stamp),
-               let item = results.pick(goal.ordinal) {
+               results.pick(goal.ordinal) != nil {
                 try checkStop()
                 playbackResults = results
                 session.mark(.snapshotCollected, detail: "video results=\(results.items.count)")
-                return HandActionResult(tier: .accessibility, summary: "Найдены ролики", visualEvidence: .targetActive,
-                                        detail: "result @\(item.ref)", snapshot: snap)
+                return
             }
             if let doc = page?.document, let url = URL(string: doc), url.host != nil, !goal.matches(doc) { break }
         }
@@ -1713,7 +1724,14 @@ public actor ExecutionEngine {
             HandActionResult(tier: .accessibility, summary: "Окно не прочитано", visibleConfirmed: false, detail: "unread: " + why)
         }
         if runOptions.dryRun { return unread("dry-run") }
-        if let goal = step.searchGoal { return try await readResults(goal, session: session) }
+        if let goal = step.searchGoal {
+            guard shieldRefusal(for: .captureWindowSnapshot(maxElements: 1)) == nil,
+                  playbackResults?.goal == goal, let item = playbackPick(goal.ordinal), let snap = latestWindow() else {
+                throw EngineError.refused(ObservedWindow.changed)
+            }
+            return HandActionResult(tier: .accessibility, summary: "Найдены ролики",
+                                    detail: "result @\(item.ref)", snapshot: snap)
+        }
         if call.args["after"] == "url", urlHand.interceptor == nil {
             await PageLoad.waitIfBrowser(script: scriptHand)
         } else if call.args["wait"] != "0" {
@@ -1789,7 +1807,7 @@ public actor ExecutionEngine {
         case .op(let c):
             if c.name == "menu.click" || c.name == "win.action" || c.name == "win.close_all" { return (c.args["app"] ?? "front") == "front" }
             return ["keys.press", "keys.type", "keys.scroll", "keys.click_at", "text.paste", "ax.click_ref", "ax.click_name", "ax.click_find",
-                    "sel.replace", "sel.append"].contains(c.name)
+                    "ax.play_result", "sel.replace", "sel.append"].contains(c.name)
         default: return false
         }
     }

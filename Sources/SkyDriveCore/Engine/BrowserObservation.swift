@@ -31,6 +31,16 @@ struct PlaybackTarget: Sendable, Equatable {
     let ordinal: Int
     let observation: ObservedWindow
 
+    /// A request to play this result includes a player check. A bare
+    /// accessibility press cannot implement this operation by itself.
+    func step(id: String = UUID().uuidString, after: [String] = []) -> PlanStep {
+        var step = PlanStep(id: id, action: .op(OpCall("ax.play_result")), dependsOn: after,
+                            description: "Включаю ролик №\(ordinal)")
+        step.observation = observation
+        step.playbackTarget = self
+        return step
+    }
+
     func isPlaying(_ snapshot: WindowSnapshot, page: BrowserObservation?, current: ObservedWindow?) -> Bool {
         guard let page, !page.playerAd, let document = page.document, PlaybackGoal.videoID(document) == id,
               current?.bundle == observation.bundle, current?.pid == observation.pid,
@@ -45,6 +55,7 @@ struct PlaybackTarget: Sendable, Equatable {
 
 struct PlaybackResults: Sendable {
     let observedAt = ContinuousClock.now
+    let goal: PlaybackGoal
     let items: [PlaybackTarget]
 
     init?(goal: PlaybackGoal, snapshot: WindowSnapshot, page: BrowserObservation?, stamp: ObservedWindow?) {
@@ -61,6 +72,7 @@ struct PlaybackResults: Sendable {
             if valid.count == 10 { break }
         }
         guard valid.count >= goal.ordinal else { return nil }
+        self.goal = goal
         items = valid
     }
 

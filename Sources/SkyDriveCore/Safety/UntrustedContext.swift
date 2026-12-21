@@ -159,7 +159,7 @@ public enum UntrustedContextFirewall {
             return .delete("вкладки (\(c.args["title"] ?? c.args["site"] ?? c.args["scope"] ?? "все"))")
         case "fs.trash_named", "fs.trash_selected", "fs.delete_permanently":
             return .delete(c.args["name"] ?? "выделенные файлы")
-        case "ax.click_ref", "ax.click_name", "ax.click_find":
+        case "ax.click_ref", "ax.click_name", "ax.click_find", "ax.play_result":
             guard let composed else { return nil }
             return .click(label: c.args["name"] ?? c.args["query"] ?? c.args["ref"].map { "@\($0)" } ?? "элемент", text: composed)
         case "sel.replace", "sel.append":
@@ -255,7 +255,7 @@ public enum SensitiveWindowShield {
         switch action {
         case .captureWindowSnapshot, .clickElementRef, .clickElementByName: return true
         case .op(let c):
-            return ["ax.snapshot", "ax.click_ref", "ax.click_name", "ax.click_find", "screen.capture", "screen.ocr",
+            return ["ax.snapshot", "ax.click_ref", "ax.click_name", "ax.click_find", "ax.play_result", "screen.capture", "screen.ocr",
                     "keys.type", "keys.press", "keys.click_at", "text.paste", "sel.read", "sel.replace", "sel.append",
                     "menu.click"].contains(c.name)
         default: return false

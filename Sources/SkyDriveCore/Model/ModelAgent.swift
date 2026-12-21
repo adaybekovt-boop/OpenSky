@@ -813,6 +813,13 @@ public final class ModelAgent: Sendable {
                                      target?.app?.caseInsensitiveCompare(binding.bundle ?? "") == .orderedSame)) {
                                     st.observation = binding
                                 }
+                                if let selected = st.playbackTarget {
+                                    guard st.observation == selected.observation else {
+                                        failure = EngineError.refused(ObservedWindow.changed)
+                                        break turns
+                                    }
+                                    st = selected.step(id: st.id, after: st.dependsOn)
+                                }
                                 st.observesAfterTurn = observing && mapped.changesScreen(call)
                                 if case .openURL = st.action, searching { st.searchGoal = goal }
                                 try Task.checkCancellation()
@@ -861,12 +868,16 @@ public final class ModelAgent: Sendable {
             await withTaskCancellationHandler { await box.waitAll(Set(turnIDs)) } onCancel: { box.releaseAll() }
             if Task.isCancelled { break }
             var verifiedNatively = true
+            var playerRead: String?
             for item in tracked where item.mapped.error == nil {
                 for st in item.mapped.steps {
                     switch box.outcome(st.id) {
                     case .done(let r)?:
                         if Self.denied(st, r) { failure = CancellationError(); break turns }
-                        if st.playbackTarget != nil, r.detail == "player_verified" { played = true }
+                        if st.playbackTarget != nil, r.detail == "player_verified" {
+                            played = true
+                            if r.snapshot != nil { playerRead = st.id }
+                        }
                         if ExecutionEngine.leftChoiceOpen(r) {
                             unresolvedChoice = true
                             continue     // listing choices has no effect to verify
@@ -913,13 +924,19 @@ public final class ModelAgent: Sendable {
                 binding = nil
             }
             if observing, acted, !unresolvedChoice, (!replied || pendingEvidence), !Task.isCancelled {
-                let afterURL = tracked.contains { $0.call.name == "open_url" || ($0.call.name == "browser_control" && $0.mapped.error == nil) }
-                let id = "observe-\(turn)"
-                var read = PlanStep(id: id, action: .op(OpCall("ax.observe", ["after": afterURL ? "url" : "ui"])),
-                                    dependsOn: emittedIDs, description: "Смотрю, что получилось")
-                if searching { read.searchGoal = goal }
-                cont.yield(read)
-                observeID = id
+                // The playback step has already made a fresh, shielded read.
+                // An unrelated follow-up read could replace that evidence.
+                if let playerRead {
+                    observeID = playerRead
+                } else {
+                    let afterURL = tracked.contains { $0.call.name == "open_url" || ($0.call.name == "browser_control" && $0.mapped.error == nil) }
+                    let id = "observe-\(turn)"
+                    var read = PlanStep(id: id, action: .op(OpCall("ax.observe", ["after": afterURL ? "url" : "ui"])),
+                                        dependsOn: emittedIDs, description: "Смотрю, что получилось")
+                    if searching { read.searchGoal = goal }
+                    cont.yield(read)
+                    observeID = id
+                }
                 needsAnswer = true
             }
             // No look this turn, the request still has steps left OR the user asked a question/advice and got no reply yet: continue.

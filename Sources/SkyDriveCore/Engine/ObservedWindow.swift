@@ -69,7 +69,7 @@ extension StepAction {
     var isElementAction: Bool {
         switch self {
         case .clickElementRef, .clickElementByName: return true
-        case .op(let call): return ["ax.click_ref", "ax.click_name", "ax.click_find"].contains(call.name)
+        case .op(let call): return ["ax.click_ref", "ax.click_name", "ax.click_find", "ax.play_result"].contains(call.name)
         default: return false
         }
     }

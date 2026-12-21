@@ -102,6 +102,17 @@ struct AstraVideoRig: Sendable {
         #expect(results.pick(2)?.id == AstraVideoRig.second)
     }
 
+    @Test func rawToolArgumentsCannotManufacturePlaybackEvidence() async {
+        let rig = await AstraVideoRig.make()
+        let raw = OpCall("ax.play_result", ["ordinal": "2", "ref": "34", "id": AstraVideoRig.second])
+        #expect(SensitiveWindowShield.guards(.op(raw)))
+        let plan = ExecutionPlan(inputText: "Включи ролик", routeName: "test", confidence: 1,
+                                 steps: [PlanStep(action: .op(raw), description: "Включаю ролик")])
+        let out = await rig.rt.engine.execute(plan: plan)
+        #expect(out.trace.status == .failed && rig.actions.withLock { $0.isEmpty })
+        #expect(rig.w.state.withLock { $0.clicks.isEmpty })
+    }
+
     @Test func scopedPlayback() async {
         for loading in [false, true] {
             let rig = await AstraVideoRig.make(loading ? .loading : .normal, inTurn: loading)
@@ -113,6 +124,15 @@ struct AstraVideoRig: Sendable {
             #expect(rig.stub.requests.count == (loading ? 2 : 3))
             #expect(out.trace.modelCalls == rig.stub.requests.count)
             #expect(out.trace.modelCalls <= 8)
+            // Search, ordinal, playback and answer produce only one separate observation.
+            let reads = out.plan?.steps.filter { if case .op(let op) = $0.action { return op.name == "ax.observe" }; return false }
+            #expect(reads?.count == 1)
+            #expect(out.stepResults.allSatisfy { $0.visibleConfirmed })
+            #expect(out.stepResults.contains { $0.detail == "player_verified" && $0.visualEvidence != nil })
+            #expect(out.plan?.steps.contains { step in
+                if case .op(let op) = step.action { return op.name == "ax.play_result" && step.playbackTarget?.ref == 34 }
+                return false
+            } == true)
             #expect(rig.w.state.withLock { $0.clicks } == [34])
             #expect(!rig.events.log.withLock { $0.contains(.replyStreaming("Готово")) })
             #expect(!rig.events.log.withLock { $0.contains { if case .confirmation = $0 { return true }; return false } })
@@ -203,6 +223,7 @@ extension AstraPlaybackTests {
             "url com.brave.Browser " + AstraVideoRig.search, "play " + AstraVideoRig.second
         ])
         #expect(result.plan?.steps.count == 4)
+        #expect(result.stepResults.allSatisfy { $0.visibleConfirmed })
         #expect(SpeculativePlanner.leadingClause(AstraVideoRig.command) == "Открой Brave")
         #expect(PlaybackIntent.ordinal("пять") == nil)
     }

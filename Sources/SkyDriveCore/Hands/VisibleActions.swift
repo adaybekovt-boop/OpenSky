@@ -213,6 +213,7 @@ enum VisibleOpener {
 
     /// Where the pointer goes before a step, and whether it «clicks» there.
     static func target(for step: PlanStep, axFrame: (Int) -> CGRect?) -> (CGRect, Bool)? {
+        if let item = step.playbackTarget { return axFrame(item.ref).map { ($0, true) } }
         switch step.action {
         case .clickElementRef(let ref):
             return axFrame(ref).map { ($0, true) }
