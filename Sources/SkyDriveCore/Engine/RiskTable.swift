@@ -75,6 +75,8 @@ public enum RiskTable {
         "cmd+q", "shift+cmd+q", "option+cmd+q", "option+shift+cmd+q",
         "ctrl+cmd+q", "option+cmd+escape",
         "cmd+delete", "shift+cmd+delete", "option+shift+cmd+delete",
+        // Finder's «Delete Immediately»: no Trash, no way back.
+        "option+cmd+delete",
     ]
 
     public static func combined(_ a: RiskClass, _ b: RiskClass?) -> RiskClass {

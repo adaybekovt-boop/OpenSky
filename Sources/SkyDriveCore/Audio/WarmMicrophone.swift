@@ -55,6 +55,7 @@ public final class WarmMicrophone: @unchecked Sendable {
         MicWarmPolicy.stored == .always ? nil : LoadGovernor.now().micHoldSeconds
     }
     private var coolDownWork: DispatchWorkItem?
+    private var configObserver: NSObjectProtocol?
 
     public init() {
         self.targetFormat = AVAudioFormat(
@@ -64,6 +65,42 @@ public final class WarmMicrophone: @unchecked Sendable {
             interleaved: false
         )!
         self.preRollBuffer.reserveCapacity(preRollCapacity * 2)
+        // Headphones connected or taken off, another input chosen: the engine stops by itself and must be brought back on the new device.
+        configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: nil) { [weak self] _ in
+            self?.audioDeviceChanged()
+        }
+    }
+
+    deinit {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+    }
+
+    /// The hardware changed under a running engine. What was being heard goes on with the new device: the engine is built again
+    /// for its format (a Bluetooth device needs a moment, so a few tries), and a phrase in progress keeps its callback.
+    private func audioDeviceChanged() {
+        lock.lock()
+        let wasWarmed = isWarmed
+        isWarmed = false
+        lock.unlock()
+        guard wasWarmed else { return }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        audioEngine.stop()
+        rewarm(triesLeft: 6)
+    }
+
+    private func rewarm(triesLeft: Int) {
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try self.warmUp()
+            } catch {
+                if triesLeft > 1 { self.rewarm(triesLeft: triesLeft - 1) }
+                else {
+                    // No input device came back: whatever was listening stops, and the next press starts afresh.
+                    self.lock.lock(); self.isCapturing = false; self.onChunk = nil; self.lock.unlock()
+                }
+            }
+        }
     }
 
     deinit {

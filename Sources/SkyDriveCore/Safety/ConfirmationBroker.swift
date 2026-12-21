@@ -89,6 +89,8 @@ public final class ConfirmationBroker: ConfirmationProvider, @unchecked Sendable
         lock.withLock { unticked = [] }
         let answer = await withTaskCancellationHandler {
             await withCheckedContinuation { (cont: CheckedContinuation<Answer, Never>) in
+                // Stopped before the question was even put: nothing is shown, nobody waits a minute for an answer to nothing.
+                if Task.isCancelled { cont.resume(returning: .cancelled); return }
                 let id: Int = lock.withLock { nextID += 1; return nextID }
                 lock.withLock { current = Waiter(id: id, request: request, cont: cont) }
                 onWaiting?(request)

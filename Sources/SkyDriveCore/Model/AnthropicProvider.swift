@@ -29,7 +29,19 @@ enum AnthropicWire {
     /// `cache_control` sits on the system block, which caches everything before it (tools, then system).
     /// Fast: low effort, thinking off, a tool call is forced (a spoken answer is the `reply` tool).
     /// Accurate: adaptive thinking, medium effort, the model may think before it calls.
-    static func body(_ r: ModelRequest, model: String, stream: Bool, warm: Bool = false) -> JSONValue {
+    /// Models that answer 400 to `thinking: disabled` (Sonnet 5 and later think adaptively and cannot be told not to).
+    static func rejectsDisabledThinking(_ model: String) -> Bool { model.lowercased().hasPrefix("claude-sonnet-5") }
+
+    /// A 400 that is about `thinking` or `tool_choice`: worth one retry without the field.
+    static func isThinkingRejection(status: Int, body: String) -> Bool {
+        guard status == 400 else { return false }
+        let b = body.lowercased()
+        return b.contains("thinking") || b.contains("tool_choice") || b.contains("tool choice")
+    }
+
+    /// `omitThinking`: the model does not take «disabled»; the field is left out and the tool call is no longer forced
+    /// (a forced tool does not go together with thinking), so a spoken answer arrives as text and is shown as a reply.
+    static func body(_ r: ModelRequest, model: String, stream: Bool, warm: Bool = false, omitThinking: Bool = false) -> JSONValue {
         var o: [String: JSONValue] = [
             "model": .string(model),
             "max_tokens": .number(Double(warm ? 0 : r.maxTokens)),
@@ -42,9 +54,9 @@ enum AnthropicWire {
         if stream { o["stream"] = .bool(true) }
         switch r.speed {
         case .fast:
-            o["thinking"] = .object(["type": .string("disabled")])
+            if !omitThinking { o["thinking"] = .object(["type": .string("disabled")]) }
             o["output_config"] = .object(["effort": .string("low")])
-            if !warm { o["tool_choice"] = .object(["type": .string("any")]) }
+            if !warm { o["tool_choice"] = .object(["type": .string(omitThinking ? "auto" : "any")]) }
         case .accurate:
             o["thinking"] = .object(["type": .string("adaptive")])
             o["output_config"] = .object(["effort": .string("medium")])
@@ -157,11 +169,14 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
     private let addressProblem: String?
     private let session: URLSession
     private let ownsSession: Bool
+    private let lock = NSLock()
+    private var omitThinking: Bool
 
     /// A plain-http address outside this Mac is never contacted: the key would travel in the open.
     public init(apiKey: String, model: String = "claude-haiku-5-5", baseURL: String = "https://api.anthropic.com", session: URLSession? = nil) {
         self.apiKey = apiKey
         self.modelID = model
+        self.omitThinking = AnthropicWire.rejectsDisabledThinking(model)
         let official = URL(string: "https://api.anthropic.com") ?? URL(fileURLWithPath: "/")
         switch ProviderCatalog.validate(baseURL: baseURL) {
         case .ok(let url): self.endpoint = url.appendingPathComponent("v1/messages"); self.addressProblem = nil
@@ -198,22 +213,33 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
             let task = Task {
                 do {
                     if let problem = self.addressProblem { throw ModelError.transport(problem) }
-                    let req = try self.makeRequest(body: AnthropicWire.body(request, model: self.modelID, stream: true), stream: true)
-                    let (bytes, response) = try await self.session.bytes(for: req)
-                    guard let http = response as? HTTPURLResponse else { throw ModelError.transport("нет HTTP-ответа") }
-                    if http.statusCode != 200 {
-                        var body = ""
-                        for try await line in bytes.lines { body += line; if body.count > 600 { break } }
-                        throw ModelError.http(status: http.statusCode, message: Secrets.redact(Self.errorText(body), secrets: [key]))
+                    var attempt = 0
+                    while true {
+                        let omit = self.lock.withLock { self.omitThinking }
+                        let req = try self.makeRequest(body: AnthropicWire.body(request, model: self.modelID, stream: true, omitThinking: omit), stream: true)
+                        let (bytes, response) = try await self.session.bytes(for: req)
+                        guard let http = response as? HTTPURLResponse else { throw ModelError.transport("нет HTTP-ответа") }
+                        if http.statusCode != 200 {
+                            var body = ""
+                            for try await line in bytes.lines { body += line; if body.count > 600 { break } }
+                            // This model does not take «thinking: disabled» (or a forced tool with it): once without, and remembered.
+                            if attempt == 0, !omit, request.speed == .fast, AnthropicWire.isThinkingRejection(status: http.statusCode, body: body) {
+                                self.lock.withLock { self.omitThinking = true }
+                                attempt += 1
+                                continue
+                            }
+                            throw ModelError.http(status: http.statusCode, message: Secrets.redact(Self.errorText(body), secrets: [key]))
+                        }
+                        let decoder = AnthropicStreamDecoder(streamsReply: true)
+                        for try await line in bytes.lines {
+                            try Task.checkCancellation()
+                            guard line.hasPrefix("data:") else { continue }
+                            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                            for e in try decoder.feed(payload) { continuation.yield(e) }
+                        }
+                        if !decoder.finished { throw ModelError.malformed("поток оборвался до конца ответа") }
+                        break
                     }
-                    let decoder = AnthropicStreamDecoder(streamsReply: true)
-                    for try await line in bytes.lines {
-                        try Task.checkCancellation()
-                        guard line.hasPrefix("data:") else { continue }
-                        let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                        for e in try decoder.feed(payload) { continuation.yield(e) }
-                    }
-                    if !decoder.finished { throw ModelError.malformed("поток оборвался до конца ответа") }
                     continuation.finish()
                 } catch is CancellationError {
                     continuation.finish(throwing: CancellationError())
@@ -238,7 +264,7 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
     public func warmUp(system: String, tools: [ToolSpec], speed: ModelSpeed) async {
         guard addressProblem == nil else { return }
         let r = ModelRequest(system: system, tools: tools, messages: [.user(".")], speed: speed, maxTokens: 0)
-        guard let req = try? makeRequest(body: AnthropicWire.body(r, model: modelID, stream: false, warm: true), stream: false) else { return }
+        guard let req = try? makeRequest(body: AnthropicWire.body(r, model: modelID, stream: false, warm: true, omitThinking: lock.withLock { omitThinking }), stream: false) else { return }
         _ = try? await session.data(for: req)
     }
 }

@@ -234,6 +234,68 @@ struct AnthropicReplyStreamTests {
     }
 }
 
+@Suite("Second audit: what was confirmed in the code", .serialized)
+struct SecondAuditTests {
+    @Test("a stop that came before the question was put leaves no card and no wait")
+    func cancelledFirst() async {
+        let broker = ConfirmationBroker(timeout: 5)
+        let request = ConfirmationRequest(action: "Отправить сообщение")
+        let task = Task { () -> Bool in
+            try? await Task.sleep(for: .milliseconds(200))        // returns at once: the task is already cancelled
+            return await broker.confirm(request)
+        }
+        task.cancel()
+        let started = Date()
+        let answer = await task.value
+        #expect(!answer)
+        #expect(Date().timeIntervalSince(started) < 2, "the question waited for its timeout")
+        #expect(broker.pending == nil)
+        // and the next question is not held up by a ghost
+        async let next = broker.confirm(request)
+        for _ in 0..<100 where broker.pending == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(broker.pending != nil)
+        broker.answer(yes: true)
+        let nextAnswer = await next
+        #expect(nextAnswer)
+    }
+
+    @Test("Finder's «Delete Immediately» asks first, however the keys are written")
+    func deleteImmediately() {
+        for combo in ["option+cmd+delete", "Cmd+Option+Backspace", "alt+cmd+delete"] {
+            let call = OpCall("keys.press", ["combo": KeyComboAliases.canonical(combo: combo)])
+            #expect(RiskTable.classify(call) == .requiresConfirmation, "combo: \(combo)")
+        }
+        #expect(RiskTable.classify(OpCall("keys.press", ["combo": "cmd+t"])) == .reversible)
+    }
+
+    @Test("a model-supplied link of another scheme is refused by the library; a web page is not")
+    func linkFromModel() {
+        let library = CommandLibrary.load(includeUser: false, knownOps: OpRegistry.allKnownOps)
+        let catalog = AppCatalog(entries: [])
+        func result(_ url: String) -> Bool {
+            if case .plan = library.invoke(id: "web.open_url", args: ["url": url], inputText: "x", catalog: catalog) { return true }
+            return false
+        }
+        #expect(result("https://apple.com"))
+        #expect(result("apple.com"))
+        #expect(!result("file:///etc/hosts"))
+        #expect(!result("javascript:alert(1)"))
+    }
+
+    @Test("Sonnet is not told «thinking: disabled»; Haiku still is, and a forced tool goes with it")
+    func anthropicParameters() {
+        func body(_ model: String) -> [String: JSONValue] {
+            let r = ModelRequest(system: "S", tools: [], messages: [.user("x")], speed: .fast)
+            return AnthropicWire.body(r, model: model, stream: true, omitThinking: AnthropicWire.rejectsDisabledThinking(model)).object ?? [:]
+        }
+        let haiku = body("claude-haiku-5-5")
+        #expect(haiku["thinking"]?.object?["type"]?.string == "disabled" && haiku["tool_choice"]?.object?["type"]?.string == "any")
+        let sonnet = body("claude-sonnet-5-5")
+        #expect(sonnet["thinking"] == nil && sonnet["tool_choice"]?.object?["type"]?.string == "auto")
+        #expect(sonnet["output_config"]?.object?["effort"]?.string == "low")
+    }
+}
+
 private actor TickBrowser: ChromiumBackend {
     nonisolated let name = "fixture"
     private var tabs: [TabInfo]

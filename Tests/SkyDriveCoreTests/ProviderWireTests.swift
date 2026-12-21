@@ -187,4 +187,33 @@ struct ProviderWireReplayTests {
         s.baseURL = "http://localhost:11434/v1"
         #expect(s.keyIsOptional && s.providerID == .openAI)
     }
+
+    @Test("a 400 about thinking is answered by one retry without it, and the next request does not try again")
+    func anthropicRetry() async throws {
+        let ok = [
+            #"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"reply","input":{}}}"#,
+            #"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"text\":\"ok\"}"}}"#,
+            #"{"type":"content_block_stop","index":0}"#,
+            #"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":3}}"#,
+            #"{"type":"message_stop"}"#,
+        ].map { "data: \($0)\n\n" }.joined()
+        ScriptedHTTP.reset([
+            .init(status: 400, body: #"{"type":"error","error":{"type":"invalid_request_error","message":"thinking: disabled is not supported for this model"}}"#),
+            .init(status: 200, body: ok),
+            .init(status: 200, body: ok),
+        ])
+        let c = URLSessionConfiguration.ephemeral
+        c.protocolClasses = [ScriptedHTTP.self]
+        let p = AnthropicProvider(apiKey: "sk-ant-test-0000000000000000", model: "claude-opus-5-5", session: URLSession(configuration: c))
+        for _ in 0..<2 {
+            var names: [String] = []
+            for try await e in p.stream(ModelRequest(system: "S", tools: ModelTools.all, messages: [.user("привет")], speed: .fast)) {
+                if case .toolCall(let call) = e { names.append(call.name) }
+            }
+            #expect(names == ["reply"])
+        }
+        let seen = ScriptedHTTP.seen
+        #expect(seen.count == 3)
+        #expect(seen[0].body.contains("\"thinking\"") && !seen[1].body.contains("\"thinking\"") && !seen[2].body.contains("\"thinking\""))
+    }
 }

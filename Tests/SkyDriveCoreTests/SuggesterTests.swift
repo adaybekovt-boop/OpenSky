@@ -529,3 +529,42 @@ struct PartialAnswerTests {
         #expect(first.isEmpty)
     }
 }
+
+@Suite("Audit fixes: secrets, key names, links")
+struct AuditFixPureTests {
+    @Test("the word «пароль» in an ordinary sentence is fine; a password written next to it, a card or a pin never")
+    func secretText() {
+        #expect(!SecretText.mentionsSecret("Забыл пароль от почты, помоги восстановить"))
+        #expect(!SecretText.mentionsSecret("Please reset my password when you can"))
+        #expect(SecretText.mentionsSecret("мой пароль qwerty123"))
+        #expect(SecretText.mentionsSecret("пароль: hunter"))
+        #expect(SecretText.mentionsSecret("password = hunter2"))
+        #expect(SecretText.mentionsSecret("пароль это Zx9!kLm"))
+        #expect(SecretText.mentionsSecret("вот пароль, Tr0ub4dor&3"))
+        #expect(SecretText.mentionsSecret("мой cvv 123"))
+        #expect(SecretText.mentionsSecret("номер карты такой-то"))
+        #expect(SecretText.mentionsSecret("пин-код от сейфа"))
+        #expect(!SecretText.mentionsSecret("Привет, как дела?"))
+    }
+
+    @Test("enter, esc, Cmd+T and the like are read as the key table spells them")
+    func keyNames() {
+        #expect(KeyComboAliases.canonical(combo: "Cmd+T") == "cmd+t")
+        #expect(KeyComboAliases.canonical(combo: "enter") == "return")
+        #expect(KeyComboAliases.canonical(combo: "Esc") == "escape")
+        #expect(KeyComboAliases.canonical(combo: "Alt+Shift+Backspace") == "option+shift+delete")
+        #expect(KeyComboAliases.canonical(combo: "Control+⌘+Left") == "ctrl+cmd+left")
+        #expect(KeyComboAliases.canonical(combo: "cmd+ArrowRight") == "cmd+right")
+        #expect(KeyComboAliases.canonical(combo: "cmd+") == "cmd")
+    }
+
+    @Test("the model may open the web, mail and a bare address; nothing with another scheme")
+    func openTargets() {
+        for ok in ["https://apple.com", "HTTP://example.org/a?b=1", "apple.com", "apple.com/page", "localhost:3000", "localhost:3000/x", "mailto:a@b.c", "192.168.0.1:8080"] {
+            #expect(OpenTargetSafety.isAllowed(ok), "should be allowed: \(ok)")
+        }
+        for bad in ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", "ssh://host", "tel:+123", "x-apple.systempreferences:com.apple.preference", "smb://nas/share", "vnc://h", "ftp://h/f", "", "   ", "a\nb"] {
+            #expect(!OpenTargetSafety.isAllowed(bad), "should be refused: \(bad.debugDescription)")
+        }
+    }
+}
