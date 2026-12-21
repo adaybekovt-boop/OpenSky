@@ -12,8 +12,8 @@ public enum RiskTable {
         case "wifi.set":
             return call.args["state"] == "off" ? .requiresConfirmation : .reversible
         case "text.paste":
-            // A prompt into ChatGPT or a search box goes without a question. Into a messenger (a person reads it) the paste
-            // itself asks at run time (PasteOps.preflight), when it can see which app is in front.
+            // A draft is reversible. A submit needs the actual focused field,
+            // so InputPolicy reviews it at execution time, after navigation.
             return .reversible
         case "keys.press":
             let raw = call.args["combo"] ?? ""

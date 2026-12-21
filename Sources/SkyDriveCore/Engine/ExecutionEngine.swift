@@ -1362,8 +1362,15 @@ public actor ExecutionEngine {
         if TelegramIntent.handles(snap.bundleID), !focus, InputPolicy.rawSend(label) || InputPolicy.rawSend(query ?? "") {
             throw EngineError.refused(InputPolicy.manual)
         }
-        if RiskTable.humanOnly(label: label, role: target.axRole, context: snap.windowTitle) ||
-            RiskTable.humanOnly(label: query ?? "", role: target.axRole, context: snap.windowTitle) {
+        // A web page controls its ARIA roles. A heading or tab can run
+        // arbitrary code on activation. Only native navigation gets the
+        // role exemption, even if the web area has no readable URL.
+        let page = currentPage()
+        let browser = snap.bundleID.flatMap { catalog.app(bundleID: $0) }?.isWebBrowser == true
+        let web = page?.webContent.contains(ref) == true || (browser && page?.browserControls.contains(ref) != true)
+        let riskRole = web && !focus ? "AXButton" : target.axRole
+        if RiskTable.humanOnly(label: label, role: riskRole, context: snap.windowTitle) ||
+            RiskTable.humanOnly(label: query ?? "", role: riskRole, context: snap.windowTitle) {
             // A local handoff can point to the exact requested control, but
             // never suggest a different purchase or display model prose.
             if let query, query.caseInsensitiveCompare(label) == .orderedSame,
@@ -1374,7 +1381,7 @@ public actor ExecutionEngine {
             }
             throw EngineError.refused(InputPolicy.human)
         }
-        let actual = RiskTable.clickRequest(label: label, axRole: target.axRole)
+        let actual = RiskTable.clickRequest(label: label, axRole: riskRole)
         let review = reviewedClicks.removeValue(forKey: step.id)
         if let review {
             guard review.ref == ref, review.observation == observed else { throw EngineError.refused(ObservedWindow.changed) }
@@ -1386,7 +1393,7 @@ public actor ExecutionEngine {
                                            detail: "Проверь поле перед нажатием. Последний ввод\n" + text)
             guard confirmation != nil else { throw EngineError.requiresConfirmation(card.oneLine) }
             guard await askConfirmation(card, session: session) else { throw EngineError.declined(card.oneLine) }
-        } else if review == nil, let request = actual ?? RiskTable.clickRequest(label: query ?? "", axRole: target.axRole) {
+        } else if review == nil, let request = actual ?? RiskTable.clickRequest(label: query ?? "", axRole: riskRole) {
             let card = ConfirmationRequest(action: request.action, recipient: snap.appName, detail: label)
             guard confirmation != nil else { throw EngineError.requiresConfirmation(card.oneLine) }
             guard await askConfirmation(card, session: session) else { throw EngineError.declined(card.oneLine) }

@@ -7,7 +7,15 @@ struct InputTarget: Sendable {
     let label: String
     let role: String
     let secure: Bool
+    var contentReadable = true
     let current: @Sendable () -> Bool
+
+    /// A short-lived, local change detector. String.hashValue treats canonically
+    /// equivalent spellings as equal. A reviewed payload is bound to its bytes.
+    static func valueStamp(_ text: String?) -> Int? {
+        guard let text, text.utf8.count <= 256_000 else { return nil }
+        return Array(text.utf8).hashValue
+    }
 
     func validate() throws {
         try Task.checkCancellation()
@@ -56,10 +64,12 @@ enum InputPolicy {
         if target?.secure == true { return human }
         let window = target?.window ?? ""
         let label = target?.label ?? ""
-        let role = target?.role ?? ""
         let menu = op.name == "menu.click" ? op["item"] ?? "" : ""
         let space = op.name == "keys.press" && RiskTable.normalizeCombo(op["combo"] ?? "") == "space"
         let submit = isSubmission(op)
+        if submit && target?.contentReadable == false {
+            return "Не удалось проверить содержимое поля. Отправь вручную."
+        }
         let telegram = TelegramIntent.handles(bundle) || TelegramIntent.handles(op["app"])
         if telegram && (submit || rawSend(menu) || (space && rawSend(label))) { return manual }
         if ["keys.type", "text.paste"].contains(op.name), let text = op["text"] {
@@ -75,7 +85,7 @@ enum InputPolicy {
         }
         if RiskTable.humanOnly(label: menu, role: "AXMenuItem", context: window) { return human }
         if submit || space {
-            if RiskTable.humanOnly(label: label, role: role, context: window) ||
+            if RiskTable.humanOnly(label: label, role: "AXButton", context: window) ||
                 RiskTable.humanOnly(label: "Подтвердить", role: "AXButton", context: window + " " + label) { return human }
         }
         return nil
@@ -92,7 +102,11 @@ enum InputPolicy {
                 return ConfirmationRequest(action: "Удалить с помощью \(op["combo"] ?? "Delete")", recipient: place, detail: target?.label)
             }
             if RiskTable.normalizeCombo(op["combo"] ?? "") == "space", let target {
-                return RiskTable.clickRequest(label: target.label, axRole: target.role)
+                // Space activates focused web controls even when the page
+                // presents them as a tab, a radio item or a heading.
+                guard var card = RiskTable.clickRequest(label: target.label) else { return nil }
+                card.recipient = place
+                return card
             }
         }
         if op.name == "menu.click", let label = op["item"] { return RiskTable.clickRequest(label: label, axRole: "AXMenuItem") }

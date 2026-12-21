@@ -275,10 +275,11 @@ extension SwiftAXSnapshotEngine: InputTargetProviding {
         }
         let selection = focus.selection
         // Compare locally and only while the operation is pending. Never retain a field's contents.
-        let digest = focus.isTextInput ? PasteOps.focusedValue()?.hashValue : nil
-        return InputTarget(window: focus.windowTitle ?? "", label: focus.label, role: focus.role, secure: focus.secure) {
+        let digest = focus.isTextInput ? InputTarget.valueStamp(PasteOps.focusedValue()) : nil
+        return InputTarget(window: focus.windowTitle ?? "", label: focus.label, role: focus.role, secure: focus.secure,
+                           contentReadable: !focus.isTextInput || digest != nil) {
             guard focus.stillFocused(), selection == focus.selection else { return false }
-            return !focus.isTextInput || digest == PasteOps.focusedValue()?.hashValue
+            return !focus.isTextInput || digest == InputTarget.valueStamp(PasteOps.focusedValue())
         }
     }
 }

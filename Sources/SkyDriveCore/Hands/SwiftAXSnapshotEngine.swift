@@ -268,6 +268,7 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
                 collected.append(item)
                 handleMap[ref] = (current, item)
                 if inChrome, !inPage, role != "AXWebArea" { page.browserControls.insert(ref) }
+                if inPage { page.webContent.insert(ref) }
                 if promoted { page.promoted.insert(ref) }
                 if role == "AXLink", let url = address(current), TabDestination.allowed(url) {
                     page.links[ref] = url

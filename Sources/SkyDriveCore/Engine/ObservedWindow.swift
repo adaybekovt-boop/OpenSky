@@ -38,6 +38,7 @@ struct ObservedWindow: Sendable, Equatable {
             h.combine(page.links)
             h.combine(page.playerAd)
             h.combine(page.browserControls)
+            h.combine(page.webContent)
             h.combine(page.promoted)
         }
         fingerprint = h.finalize()

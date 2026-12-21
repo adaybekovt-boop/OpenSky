@@ -103,6 +103,28 @@ extension AstraWindow: InputTargetProviding {
         }
     }
 
+    @Test func pageRolesCannotDowngradeActivationOrSpace() async throws {
+        for (role, label, reviews) in [("AXTab", "Купить", 0), ("AXHeading", "Delete", 1),
+                                       ("AXRadioButton", "Отправить", 1), ("AXRow", "Оплатить", 0)] {
+            let w = AstraWindow()
+            w.state.withLock {
+                $0.page = BrowserObservation(document: "https://example.org/inbox")
+                $0.rows = [astraElement(34, role, label, ["фокус"])]
+            }
+            let cards = Guarded(0)
+            let rt = await astraRuntime(w, StubProvider(turns: []))
+            await rt.engine.configure(confirmation: .some(AstraDecision { _ in cards.withLock { $0 += 1 }; return false }))
+            _ = try w.captureActiveWindow(maxElements: 100)
+            let click = PlanStep(action: .clickElementRef(34), description: "Открыть раздел")
+            let result = await rt.engine.execute(plan: ExecutionPlan(inputText: "Нажми на элемент", routeName: "fixture",
+                                                                     confidence: 1, steps: [click]))
+            #expect(w.state.withLock { $0.clicks.isEmpty } && result.trace.status != .succeeded, "\(label)")
+            #expect(cards.withLock { $0 } == reviews, "\(label)")
+            let (out, asks, presses) = await execute(OpCall("keys.press", ["combo": "space"]), in: w)
+            #expect(asks.count == reviews && presses == 0 && out.trace.status != .succeeded, "\(label)")
+        }
+    }
+
     @Test func noRawTelegramSubmissionEvenIfApproved() async {
         let w = AstraWindow()
         w.state.withLock { $0.bundle = "ru.keepcoder.Telegram"; $0.app = "Telegram" }
@@ -150,6 +172,19 @@ extension AstraWindow: InputTargetProviding {
             let note = OpCall(name, ["text": "Строка один\nСтрока два"])
             #expect(InputPolicy.refusal(note, bundle: "com.apple.Notes", target: nil) == nil)
         }
+    }
+
+    @Test func doNotSubmitAnUnreadableFieldOrKeepConsentAfterByteChanges() {
+        let unknown = InputTarget(window: "Обсуждение", label: "Текст", role: "AXTextArea",
+                                  secure: false, contentReadable: false) { true }
+        for key in ["return", "ctrl+return", "cmd+shift+d"] {
+            #expect(InputPolicy.refusal(OpCall("keys.press", ["combo": key]), bundle: "test", target: unknown) != nil)
+        }
+        #expect(InputPolicy.refusal(OpCall("keys.press", ["combo": "cmd+t"]), bundle: "test", target: unknown) == nil)
+        #expect(InputTarget.valueStamp(nil) == nil && InputTarget.valueStamp("") != nil)
+        #expect(InputTarget.valueStamp("café") != InputTarget.valueStamp("cafe\u{301}"))
+        let prefix = String(repeating: "а", count: 4_096)
+        #expect(InputTarget.valueStamp(prefix + "1") != InputTarget.valueStamp(prefix + "2"))
     }
 
     @Test func comparesMiddleSelectionAndSurroundingText() throws {

@@ -7,6 +7,7 @@ struct BrowserObservation: Sendable, Equatable {
     var videos: [Int: String] = [:]
     var links: [Int: String] = [:]
     var browserControls: Set<Int> = []
+    var webContent: Set<Int> = []
     var promoted: Set<Int> = []
     var playerAd = false
 }
