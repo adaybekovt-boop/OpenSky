@@ -10,6 +10,8 @@ final class OpenAIStreamDecoder {
     private var think = ThinkTagFilter()
     private let stripsThinking: Bool
     private(set) var finished = false
+    /// A host that sends no call id gets one from here: unique across the turns of one task, so two calls never share a result.
+    private let idPrefix = String(UUID().uuidString.prefix(8))
 
     init(stripsReasoningTags: Bool = false) { stripsThinking = stripsReasoningTags }
 
@@ -82,6 +84,6 @@ final class OpenAIStreamDecoder {
         } else {
             throw ModelError.malformed("аргументы инструмента \(p.name) обрезаны или не JSON")
         }
-        return [.toolCall(ToolCall(id: p.id.isEmpty ? "call_\(idx)" : p.id, name: p.name, input: input))]
+        return [.toolCall(ToolCall(id: p.id.isEmpty ? "call_\(idPrefix)_\(idx)" : p.id, name: p.name, input: input))]
     }
 }

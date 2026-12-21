@@ -103,6 +103,17 @@ struct UsageStatsTests {
         #expect(UsageStats.summary(day) == "Сегодня: 6 команд · 3 на Mac · 2 через Groq · 1 через Gemini")
     }
 
+    @Test("counters older than a week are removed even after a long break")
+    func oldDays() {
+        let d = defaults()
+        let now = Date()
+        let old = Calendar.current.date(byAdding: .day, value: -30, to: now)!
+        UsageStats.record(service: nil, defaults: d, now: old)
+        #expect(UsageStats.today(defaults: d, now: old).total == 1)
+        UsageStats.record(service: nil, defaults: d, now: now)
+        #expect(UsageStats.today(defaults: d, now: old).total == 0)
+    }
+
     @Test("a new day starts from zero and an empty day says nothing")
     func days() {
         let d = defaults()
@@ -178,5 +189,15 @@ struct HotKeySpecTests {
     @Test("modifiers outside the four are dropped")
     func masking() {
         #expect(HotKeySpec(keyCode: 49, modifiers: 0xFFFF_FFFF).modifiers == HotKeySpec.command | HotKeySpec.shift | HotKeySpec.option | HotKeySpec.control)
+    }
+}
+
+@Suite("Version text")
+struct AppVersionTextTests {
+    @Test("an empty or broken text is no version, never a crash")
+    func broken() {
+        for text in ["", " ", "v", "-", "+", "-alpha", "1.x", "1.2.3.4", "a.b.c", ".."] { #expect(AppVersion(text) == nil, "text: \(text.debugDescription)") }
+        #expect(AppVersion("v0.2.0-beta.3")?.description == "0.2.0-beta.3")
+        #expect(AppVersion("1.0")?.description == "1.0.0")
     }
 }

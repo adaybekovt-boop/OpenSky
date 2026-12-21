@@ -331,7 +331,7 @@ public struct SlotResolver: Sendable {
             let w = toks[pos].norm
             if w == "полчаса" { total += 1800; pos += 1; any = true }
             else if w == "полторы" || w == "полтора", pos + 1 < toks.count, let u = unitSeconds[toks[pos + 1].norm] { total += u + u / 2; pos += 2; any = true }
-            else if let (n, used) = NumberWords.parse(toks[pos...]), pos + used < toks.count, let u = unitSeconds[toks[pos + used].norm] {
+            else if let (n, used) = NumberWords.parse(toks[pos...]), n <= 10_000_000, pos + used < toks.count, let u = unitSeconds[toks[pos + used].norm] {
                 total += n * u
                 pos += used + 1
                 any = true

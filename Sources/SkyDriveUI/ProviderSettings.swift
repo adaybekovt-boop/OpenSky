@@ -59,6 +59,8 @@ public final class ProviderSlotModel: ObservableObject {
     }
 
     private func baseChanged() {
+        probeTask?.cancel()
+        probing = false
         models = []
         probe = nil
         refreshKey()
@@ -76,7 +78,11 @@ public final class ProviderSlotModel: ObservableObject {
 
     public func saveKey() {
         let k = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !k.isEmpty, KeychainStore.save(k, account: slot.keyAccount) else { return }
+        guard !k.isEmpty else { return }
+        guard KeychainStore.save(k, account: slot.keyAccount) else {
+            probe = ProviderProbeResult(verdict: .other, latencyMs: 0, models: [], message: "Не удалось сохранить ключ в Связке ключей")
+            return
+        }
         keyDraft = ""
         keySaved = true
         onChange?()
@@ -85,7 +91,7 @@ public final class ProviderSlotModel: ObservableObject {
 
     public func deleteKey() {
         KeychainStore.delete(account: slot.keyAccount)
-        keySaved = false
+        refreshKey()            // what the Keychain says, not what was asked
         probe = nil
         onChange?()
     }
@@ -100,7 +106,8 @@ public final class ProviderSlotModel: ObservableObject {
         probe = nil
         probeTask = Task { [weak self] in
             let r = await ProviderProbe.check(provider: s.providerID, baseURL: s.baseURL, apiKey: key)
-            guard !Task.isCancelled, let self else { return }
+            // A late answer for an address the person has left is dropped, never shown for the new one.
+            guard !Task.isCancelled, let self, self.providerID == s.providerID, self.baseURL == s.baseURL else { return }
             self.probing = false
             self.probe = r
             guard r.isConnected, !r.models.isEmpty else { return }

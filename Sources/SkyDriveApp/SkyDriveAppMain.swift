@@ -47,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         setupStatusItem()
         let p = NotchPill(viewModel: viewModel)
         p.onLayoutChange = { [weak self] in self?.overlay.layoutChanged() }
-        p.onToggleMic = { [weak self] in self?.viewModel.toggleVoiceListening() }
+        p.onToggleMic = { [weak self] in self?.micPressed() }
         p.onExpandFromIdle = { [weak self] in self?.openPill(startVoice: true) }
         p.onClosed = { [weak self] in self?.viewModel.inputClosed() }
         pill = p
@@ -349,6 +349,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }, onRelease: { [weak self] in
             Task { @MainActor in self?.hotKeyUp() }
         })
+        // The system refused it (taken by another app): the recorded shortcut is dropped and the old one comes back, with a word.
+        if hotKey?.isRegistered != true, HotKeySpec.stored() != nil {
+            HotKeySpec.store(nil)
+            settingsModel?.syncHotkey()
+            hotKey = GlobalHotKey(keyCode: HotKeySpec.current.keyCode, modifiers: HotKeySpec.current.modifiers, onTrigger: { [weak self] in
+                Task { @MainActor in self?.hotKeyDown() }
+            }, onRelease: { [weak self] in
+                Task { @MainActor in self?.hotKeyUp() }
+            })
+            overlay.showNote(["Это сочетание занято другим приложением", "Вернул \(HotKeySpec.current.display)"], seconds: 6)
+        }
     }
 
     /// Push-to-talk (`skydrive.pushToTalk`): held — the microphone listens with no end on pauses; let go — it runs.
@@ -385,6 +396,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 VoiceInstaller.shared.start()
                 overlay.showNote(["Скачиваю голосовую модель", "Пока можно печатать команды"], seconds: 6)
             }
+        }
+    }
+
+    /// The microphone button: a call that is on is ended as always; a first use with no voice model starts the download.
+    private func micPressed() {
+        if viewModel.isListening || viewModel.isStartingVoice || viewModel.voiceSessionActive || VoiceModels.isInstalled {
+            viewModel.toggleVoiceListening()
+        } else {
+            VoiceInstaller.shared.start()
+            overlay.showNote(["Скачиваю голосовую модель", "Пока можно печатать команды"], seconds: 6)
         }
     }
 

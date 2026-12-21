@@ -189,7 +189,9 @@ public final class SkyDriveViewModel: ObservableObject {
         )
         voiceController = vc
         runtime = rt
-        if makeRuntime == nil { prepareVoice(vc) }
+        // Loading the voice models is only done when they are already on disk: a person who only types must not start a
+        // 460 MB download behind their back (the first press of the microphone offers it).
+        if makeRuntime == nil, VoiceModels.isInstalled { prepareVoice(vc) }
     }
 
     /// An app installed or removed since the list was saved: the list is read again off the main thread, saved for the next

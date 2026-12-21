@@ -438,7 +438,8 @@ public actor ExecutionEngine {
 
         var collectedResults: [HandActionResult] = []
         var latestSnap: WindowSnapshot?
-        let indexOf = Dictionary(uniqueKeysWithValues: plan.steps.enumerated().map { ($1.id, $0) })
+        // Two steps with one id (a model that repeats an id) must not stop the process: the first keeps the place.
+        let indexOf = Dictionary(plan.steps.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         do {
             for wave in waves {

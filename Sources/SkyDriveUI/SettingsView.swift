@@ -169,6 +169,12 @@ public final class SettingsModel: ObservableObject {
         return true
     }
 
+    /// The shortcut in use changed behind the window's back (a recorded one could not be registered).
+    public func syncHotkey() {
+        hotkeySpec = .current
+        hotkeyProblem = nil
+    }
+
     public func resetHotkey() {
         stopRecordingHotkey()
         HotKeySpec.store(nil)

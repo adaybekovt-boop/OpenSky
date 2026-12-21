@@ -54,6 +54,7 @@ public struct PlanMemory: Sendable {
             return true
         }
         guard !kept.isEmpty else { return nil }
+        guard Set(kept.map(\.id)).count == kept.count else { return nil }      // repeated ids: such a plan is not worth keeping
         let newID = Dictionary(uniqueKeysWithValues: kept.enumerated().map { ($1.id, "m\($0)") })
         var out: [StoredStep] = []
         for step in kept {

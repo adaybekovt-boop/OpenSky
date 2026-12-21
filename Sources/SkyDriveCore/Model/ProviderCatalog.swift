@@ -119,8 +119,10 @@ public enum ProviderCatalog {
         return h
     }
 
+    /// This Mac only: loopback. A name on the local network («mini.local») is another computer, and plain http to it
+    /// would carry the key across the network.
     public static func isLocalHost(_ host: String) -> Bool {
-        host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" || host.hasSuffix(".local")
+        host == "localhost" || host == "::1" || host == "[::1]" || host == "127.0.0.1" || host.hasPrefix("127.")
     }
 
     // MARK: addresses

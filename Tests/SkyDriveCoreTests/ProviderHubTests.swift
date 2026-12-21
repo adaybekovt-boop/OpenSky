@@ -37,6 +37,16 @@ struct ProviderCatalogTests {
         #expect(ProviderCatalog.validate(baseURL: "") == .invalid)
     }
 
+    @Test("this Mac is loopback only: a name on the local network is another computer")
+    func thisMacOnly() {
+        #expect(ProviderCatalog.validate(baseURL: "http://localhost:11434/v1") != .insecure)
+        #expect(ProviderCatalog.validate(baseURL: "http://127.0.0.1:1234/v1") != .insecure)
+        #expect(ProviderCatalog.validate(baseURL: "http://127.0.1.1:1234/v1") != .insecure)
+        #expect(ProviderCatalog.validate(baseURL: "http://mini.local:11434/v1") == .insecure)
+        #expect(ProviderCatalog.validate(baseURL: "https://mini.local:11434/v1") != .insecure)      // https is fine anywhere
+        #expect(ProviderCatalog.validate(baseURL: "http://192.168.1.20:11434/v1") == .insecure)
+    }
+
     @Test("a key is bound to its service and host")
     func keyAccounts() {
         let a = ProviderCatalog.keyAccount(provider: .groq, baseURL: "https://api.groq.com/openai/v1")
@@ -230,6 +240,18 @@ struct OpenAIDecoderTests {
         #expect(f.feed("a < b и c > d") + f.finish() == "a < b и c > d")
     }
 
+    @Test("a host that sends no call id still gives every call its own: turns of one task never share one")
+    func uniqueFallbackIds() throws {
+        var ids = Set<String>()
+        for _ in 0..<3 {
+            let d = OpenAIStreamDecoder()
+            var out = try d.feed(#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"reply","arguments":"{\"text\":\"x\"}"}}]}}]}"#)
+            out += try d.feed(#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#)
+            for case .toolCall(let c) in out { ids.insert(c.id) }
+        }
+        #expect(ids.count == 3)
+    }
+
     @Test("cached prompt tokens are read from the usage block")
     func usage() throws {
         let d = OpenAIStreamDecoder()
@@ -292,6 +314,16 @@ struct FallbackTests {
         #expect(FallbackProvider(primary: blind, secondary: eyes).capabilities.supportsVision)
         #expect(FallbackProvider(primary: eyes, secondary: blind).capabilities.supportsVision)
         #expect(!FallbackProvider(primary: blind, secondary: blind).capabilities.supportsVision)
+    }
+
+    @Test("a screenshot is never handed to a service that cannot see, even after the one that can has failed")
+    func pictureNeverGoesBlind() async {
+        let blind = FakeProvider(name: "Blind", sees: false, turns: StubProvider(turns: [.init(events: [.textDelta("слепой"), .finished(.endTurn, ModelUsage())])]))
+        let eyes = FakeProvider(name: "Eyes", sees: true, turns: StubProvider(turns: [.init(events: [], failure: .http(status: 503, message: "down"))]))
+        let f = FallbackProvider(primary: blind, secondary: eyes)
+        do { _ = try await texts(f.stream(request(image: true))); Issue.record("the blind service answered about a picture") }
+        catch let e as ModelError { #expect(e == .http(status: 503, message: "down")) }
+        catch { Issue.record("wrong error") }
     }
 
     @Test("both services down: the second one's error reaches the person")

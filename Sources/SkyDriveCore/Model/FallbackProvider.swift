@@ -50,7 +50,10 @@ public final class FallbackProvider: ModelProvider, @unchecked Sendable {
         let first = primary, second = secondary
         let seesFirst = first.capabilities.supportsVision
         let seesSecond = second.capabilities.supportsVision
-        let order: [any ModelProvider] = (Self.carriesImage(request) && !seesFirst && seesSecond) ? [second, first] : [first, second]
+        let picture = Self.carriesImage(request)
+        let ranked: [any ModelProvider] = (picture && !seesFirst && seesSecond) ? [second, first] : [first, second]
+        // A screenshot is never handed to a service that cannot see it: it would answer as if it had looked.
+        let order: [any ModelProvider] = (picture && (seesFirst || seesSecond)) ? ranked.filter { $0.capabilities.supportsVision } : ranked
         let notify = onSwitch
         return AsyncThrowingStream { continuation in
             let task = Task {

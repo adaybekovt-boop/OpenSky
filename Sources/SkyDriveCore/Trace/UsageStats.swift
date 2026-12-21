@@ -28,7 +28,7 @@ public enum UsageStats {
         if let service, !service.isEmpty { day.viaModel[service, default: 0] += 1 } else { day.local += 1 }
         if let data = try? JSONEncoder().encode(day) { d.set(data, forKey: key(now)) }
         // Older days are not needed: keep a week.
-        for back in 8...12 {
+        for back in 8...60 {
             if let old = Calendar.current.date(byAdding: .day, value: -back, to: now) { d.removeObject(forKey: key(old)) }
         }
     }

@@ -36,7 +36,7 @@ public final class UpdateController {
     }
 
     public func check(manual: Bool) {
-        if let ready, manual { install(ready.app, ready.version); return }
+        if let ready, manual { installNowOrLater(ready.app, ready.version); return }
         guard !busy, let current = AppVersion.current else { return }
         busy = true
         Task {
@@ -50,11 +50,17 @@ public final class UpdateController {
                 if manual { onNote("Скачиваю \(release.version)…") }
                 let app = try await AppUpdater.prepare(release)
                 ready = (app, release.version)
-                if manual { install(app, release.version) } else { installIfQuiet() }
+                if manual { installNowOrLater(app, release.version) } else { installIfQuiet() }
             } catch {
                 if manual { onNote(error.localizedDescription) }
             }
         }
+    }
+
+    /// «Проверить обновления» by hand: restarts at once only when nothing is running; otherwise the update waits
+    /// for the quiet moment (the timer above installs it) instead of cutting a command off.
+    private func installNowOrLater(_ app: URL, _ version: AppVersion) {
+        if canRestartNow() { install(app, version) } else { onNote("Обновление \(version) готово. Установлю, когда агент закончит") }
     }
 
     private func installIfQuiet() {

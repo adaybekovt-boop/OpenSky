@@ -59,7 +59,7 @@ public enum ProviderProbe {
             case 401, 403:
                 return ProviderProbeResult(verdict: .badKey, latencyMs: ms, models: [], message: "Ключ не подходит этому сервису")
             case 429:
-                return ProviderProbeResult(verdict: .limited, latencyMs: ms, models: [], message: "Ключ рабочий, но лимит запросов исчерпан")
+                return ProviderProbeResult(verdict: .limited, latencyMs: ms, models: [], message: "Сервис отвечает, но ограничил запросы: ключ пока проверить нельзя")
             case 404:
                 return ProviderProbeResult(verdict: .notFound, latencyMs: ms, models: [], message: "Сервер ответил, но такого адреса у него нет. Проверьте адрес")
             default:
