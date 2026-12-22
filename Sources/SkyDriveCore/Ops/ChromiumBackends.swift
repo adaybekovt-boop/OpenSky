@@ -139,10 +139,31 @@ public struct AppleScriptChromiumBackend: ChromiumBackend {
     }
 
     public func newWindow(bundleID: String, url: String?, incognito: Bool) async throws {
-        let props = incognito ? " with properties {mode:\"incognito\"}" : ""
+        if let url, !TabDestination.allowed(url) { throw HandError.invalidURL("Нужен обычный адрес сайта.") }
+        if incognito {
+            // Read the mode of this very window before asking it to navigate.
+            // The script returns only the mode and the selected URL, not page text.
+            let observed = try await script.runSource("""
+            tell application id "\(bundleID)"
+              set w to make new window with properties {mode:"incognito"}
+              if ((mode of w) as text) is not "incognito" then return ""
+              \(url.map { "set URL of active tab of w to \(quoteAS($0))" } ?? "")
+              activate
+              if (id of front window) is not (id of w) then return ""
+              return ((mode of w) as text) & linefeed & (URL of active tab of w)
+            end tell
+            """)
+            try Task.checkCancellation()
+            let parts = observed.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, parts[0] == "incognito",
+                  url == nil || TabDestination.matches(String(parts[1]), requested: url) else {
+                throw HandError.actionFailed(RiskTable.privateWindowRequired)
+            }
+            return
+        }
         _ = try await script.runSource("""
         tell application id "\(bundleID)"
-          set w to make new window\(props)
+          set w to make new window
           \(url.map { "set URL of active tab of w to \(quoteAS($0))" } ?? "")
           activate
         end tell
@@ -215,6 +236,7 @@ public struct CDPChromiumBackend: ChromiumBackend {
     }
 
     public func newWindow(bundleID: String, url: String?, incognito: Bool) async throws {
+        guard !incognito else { throw HandError.unsupported(RiskTable.privateWindowRequired) }
         _ = try await browserCall("Target.createTarget", ["url": url ?? "about:blank", "newWindow": true])
     }
 

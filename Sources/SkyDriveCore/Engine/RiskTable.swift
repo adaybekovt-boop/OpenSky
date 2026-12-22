@@ -138,6 +138,32 @@ public enum RiskTable {
         return (0...(ws.count - seq.count)).contains { Array(ws[$0..<($0 + seq.count)]) == seq }
     }
 
+    static let privateWindowRequired = "Не могу подтвердить приватный режим. Открой адрес в приватном окне вручную."
+
+    static func requestsPrivateWindow(_ text: String) -> Bool {
+        privateNavigation(words(EverydaySpeech.clean(text))[...])
+    }
+
+    /// A private navigation request must stay local until the browser can
+    /// establish the requested mode. Quoted message content is not navigation.
+    private static func privateNavigation(_ words: ArraySlice<String>) -> Bool {
+        let tokens = words.drop { SimpleCommand.fillers.contains($0) || ["можешь", "хочу", "можно", "прошу"].contains($0) }
+        guard let first = tokens.first, ["открой", "открыть", "запусти", "покажи", "перейди", "зайди",
+            "создай", "включи", "найди", "в", "инкогнито", "open", "go", "visit", "launch", "new",
+            "browse", "search", "private", "incognito"].contains(first) || first.hasPrefix("приватн") else { return false }
+        var previous = ""
+        for word in tokens {
+            if ["напиши", "отправь", "набери", "скажи", "write", "send", "type"].contains(word) { break }
+            if ["инкогнито", "incognito"].contains(word) { return true }
+            if previous.hasPrefix("приватн") || previous.hasPrefix("анонимн") || previous == "private" {
+                if word.hasPrefix("окн") || word.hasPrefix("вкладк") || word.hasPrefix("режим") ||
+                    ["window", "tab", "mode", "browsing", "browser"].contains(word) { return true }
+            }
+            previous = word
+        }
+        return false
+    }
+
     /// Check the person's request independently of a fuzzy match or a model tool.
     /// Only an instruction at the start is authoritative. A title, a quoted message
     /// or a reminder to buy something is not an instruction to make a payment.
@@ -159,6 +185,15 @@ public enum RiskTable {
             let amount = tokens.contains { $0.first?.isNumber == true } || raw.contains(where: moneyMarks.contains)
             let specifiesLanguage = tokens.contains(where: translateWords.contains)
             if !specifiesLanguage && (tokens.contains(where: moneyWords.contains) || amount) { return InputPolicy.human }
+        }
+        if let action, privateNavigation(tokens) {
+            guard case .op(let op) = action, op.name == "br.window", op["private"] == "1" else {
+                return privateWindowRequired
+            }
+            // Creating an empty window cannot fulfill an instruction to open a destination.
+            if (op["url"] ?? "").isEmpty, raw.contains("://") || tokens.contains(where: {
+                ["ссылку", "ссылке", "сайт", "адрес", "буфера", "link", "url", "site", "clipboard"].contains($0)
+            }) { return privateWindowRequired }
         }
         if case .op(let op) = action, op.name == "power.action",
            clean.firstMatch(of: /(?:^| )(?:через|после|завтра|когда|позже|если|в|at|after|in)\b/) != nil {

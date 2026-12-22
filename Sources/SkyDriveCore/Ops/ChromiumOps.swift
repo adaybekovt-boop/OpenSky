@@ -217,13 +217,18 @@ struct ChromiumOps: OperationHandler {
         case "br.window":
             let incognito = op.args["private"] == "1"
             let url = op.args["url"].flatMap { $0.isEmpty ? nil : $0 }
+            if let url, !TabDestination.allowed(url) { throw HandError.actionFailed("Проверь адрес сайта.") }
+            if incognito && !(be is AppleScriptChromiumBackend) {
+                throw HandError.unsupported(RiskTable.privateWindowRequired)
+            }
             if ctx.options.chromiumBackend == nil,
                !NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).contains(where: { !$0.isTerminated }) {
                 _ = try await ctx.hands.url.openApp(app, activates: true, onFirstAction: ctx.onFirstAction)
             }
             ctx.markFirst()
             try await be.newWindow(bundleID: app.bundleID, url: url, incognito: incognito)
-            return HandActionResult(tier: .appScript, summary: incognito ? "Приватное окно: \(app.displayName)" : "Новое окно: \(app.displayName)")
+            return HandActionResult(tier: .appScript, summary: incognito ? "Открыто приватное окно в \(app.displayName)" : "Новое окно: \(app.displayName)",
+                                    visualEvidence: incognito ? .targetActive : nil)
 
         case "br.tab.new":
             let url = op.args["url"].flatMap { $0.isEmpty ? nil : $0 }

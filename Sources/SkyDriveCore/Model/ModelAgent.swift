@@ -581,7 +581,8 @@ public final class ModelAgent: Sendable {
                                 memory: screenQuestion ? nil : engine.conversation, screenAnswer: screenQuestion)
         let live = await engine.usesLiveDesktop()
         let dryRun = await engine.runOptions.dryRun
-        if !dryRun, let why = RiskTable.requestRefusal(text) {
+        if !dryRun, let why = RiskTable.requestRefusal(text) ??
+            (RiskTable.requestsPrivateWindow(text) ? RiskTable.privateWindowRequired : nil) {
             cont.finish(throwing: EngineError.refused(why))
             return await engineTask.value
         }
