@@ -39,7 +39,7 @@ if [[ ! -e .build/checkouts/FluidAudio/.git ]] || [[ "$(git -C .build/checkouts/
 fi
 offline=(--disable-automatic-resolution --skip-update)
 suites='VoiceNoiseTests|VoiceUnderstandingTests|ClosedLoopAgentTests|RiskTableButtonTests|StopTests|SpeculationTests|Astra|ChaosTests|SceneRuntimeTests|EndpointPolicyTests|FirewallEngineTests'
-suites+='|ReviewFixTests|ClickByNameRiskTests|boundedTransport|atomicLimit'
+suites+='|ReviewFixTests|ClickByNameRiskTests|ProviderWireReplayTests|ProviderCatalogTests|FallbackTests'
 # Optional Foundation presentation tests from newer main. No window or microphone.
 suites+='|UXRunTests|UXSoundTests|UXResultTests|UXCursorAimTests|UXIslandTests|UXSoundAssetTests'
 if ! bash scripts/test.sh -j 2 "${offline[@]}" --filter "$suites" >"$tmp/tests.log" 2>&1; then

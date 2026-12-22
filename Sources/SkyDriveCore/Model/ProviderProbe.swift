@@ -48,8 +48,7 @@ public enum ProviderProbe {
         let ownsSession: Bool
         if let session { own = session; ownsSession = false } else {
             let c = URLSessionConfiguration.ephemeral
-            c.urlCache = nil
-            own = URLSession(configuration: c)
+            own = ProviderSession.make(c)
             ownsSession = true
         }
         defer { if ownsSession { own.finishTasksAndInvalidate() } }

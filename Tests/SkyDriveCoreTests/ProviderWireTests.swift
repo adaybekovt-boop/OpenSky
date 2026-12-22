@@ -126,6 +126,74 @@ struct ProviderWireReplayTests {
         #expect(ScriptedHTTP.seen.isEmpty)
     }
 
+    @Test("Astra — неверный адрес модели не разрешает отправить данные другому сервису")
+    func invalidAstraEndpoint() async {
+        let http = session()
+        defer { http.invalidateAndCancel() }
+        ScriptedHTTP.reset(Array(repeating: .init(status: 400, body: "{}"), count: 8))
+        for input in ["не адрес", "ftp://provider.invalid", "http://127.example.invalid/v1"] {
+            let p = AnthropicProvider(apiKey: "fixture", baseURL: input, session: http)
+            await p.warmUp(system: "S", tools: [], speed: .fast)
+            do {
+                _ = try await ask(p)
+                Issue.record("Недопустимый адрес должен остановить запрос")
+            } catch ModelError.transport { }
+            catch { Issue.record("Ожидался локальный отказ") }
+        }
+        #expect(ScriptedHTTP.seen.isEmpty)
+        #expect(!ProviderCatalog.isLocalHost("127.0.0.1.example.invalid"))
+        #expect(!ProviderCatalog.isLocalHost("127.255.0.256"))
+        #expect(ProviderCatalog.isLocalHost("127.0.1.1"))
+    }
+
+    @Test("Astra — перенаправление не меняет сервис, протокол, порт или метод")
+    func redirectsAstraProvider() throws {
+        func request(_ address: String, method: String = "POST") throws -> URLRequest {
+            var r = URLRequest(url: try #require(URL(string: address)))
+            r.httpMethod = method
+            return r
+        }
+        let a = try request("https://api.example.invalid/v1/messages")
+        let b = try request("https://API.example.invalid:443/v1/messages/")
+        #expect(ProviderSession.sameOrigin(a, b))
+        #expect(!ProviderSession.sameOrigin(nil, b))
+        let get = try request("https://api.example.invalid/v1/messages", method: "GET")
+        #expect(!ProviderSession.sameOrigin(a, get))
+        for target in ["https://api.example.invalid:444/v1", "https://other.invalid/v1",
+                       "http://api.example.invalid/v1", "https://other@api.example.invalid/v1"] {
+            let proposed = try request(target)
+            #expect(!ProviderSession.sameOrigin(a, proposed))
+        }
+        let local = try request("http://127.0.0.1:11434/v1")
+        let different = try request("http://127.0.0.1:1234/v1")
+        #expect(!ProviderSession.sameOrigin(local, different))
+        #expect(!ProviderSession.sameOrigin(local, a))
+    }
+
+    @Test("Astra — Phase5 запрещает даже перенаправление в пределах сервиса")
+    func redirectsAstraBudget() throws {
+        let base = try #require(URL(string: "https://api.example.invalid/v1/models"))
+        let response = try #require(HTTPURLResponse(url: base, statusCode: 307, httpVersion: nil, headerFields: nil))
+        let same = URLRequest(url: base.appendingPathComponent("list"))
+        let other = URLRequest(url: try #require(URL(string: "https://other.invalid/models")))
+        for allowed in [false, true] {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [ScriptedHTTP.self]
+            let s = ProviderSession.make(config, allowSameOrigin: allowed)
+            defer { s.invalidateAndCancel() }
+            let handler = try #require(s.delegate as? ProviderSession.Redirects)
+            let task = s.dataTask(with: base)  // suspended, no traffic
+            let results = Guarded<[Bool]>([])
+            for proposed in [same, other] {
+                handler.urlSession(s, task: task, willPerformHTTPRedirection: response, newRequest: proposed) { accepted in
+                    results.withLock { $0.append(accepted != nil) }
+                }
+            }
+            #expect(results.withLock { $0 } == [allowed, false])
+            #expect(task.state == .suspended)
+        }
+    }
+
     @Test("an address that is not an address is never replaced by OpenAI's")
     func brokenAddress() async {
         ScriptedHTTP.reset([.init(status: 200, body: replyStream)])

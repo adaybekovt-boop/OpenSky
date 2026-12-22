@@ -124,7 +124,13 @@ public enum ProviderCatalog {
     /// This Mac only: loopback. A name on the local network («mini.local») is another computer, and plain http to it
     /// would carry the key across the network.
     public static func isLocalHost(_ host: String) -> Bool {
-        host == "localhost" || host == "::1" || host == "[::1]" || host == "127.0.0.1" || host.hasPrefix("127.")
+        if host == "localhost" || host == "::1" || host == "[::1]" { return true }
+        // A DNS name can also start with "127.". Accept only four decimal octets.
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.first == "127" && parts.dropFirst().allSatisfy { part in
+            guard let octet = UInt8(part) else { return false }
+            return String(octet) == part
+        }
     }
 
     // MARK: addresses
@@ -139,7 +145,8 @@ public enum ProviderCatalog {
     /// Cloud addresses must be https; plain http is for this Mac only.
     public static func validate(baseURL raw: String) -> AddressCheck {
         let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: t), let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased(), !host.isEmpty else { return .invalid }
+        guard let url = URL(string: t), url.user == nil, url.password == nil,
+              let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased(), !host.isEmpty else { return .invalid }
         if scheme == "https" { return .ok(url) }
         if scheme == "http" { return isLocalHost(host) ? .ok(url) : .insecure }
         return .invalid

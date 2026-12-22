@@ -178,11 +178,14 @@ public final class AnthropicProvider: ModelProvider, Sendable {
         self.apiKey = apiKey
         self.modelID = model
         self.omitThinking = Guarded(AnthropicWire.rejectsDisabledThinking(model))
-        let official = URL(string: "https://api.anthropic.com") ?? URL(fileURLWithPath: "/")
         switch ProviderCatalog.validate(baseURL: baseURL) {
         case .ok(let url): self.endpoint = url.appendingPathComponent("v1/messages"); self.addressProblem = nil
-        case .insecure: self.endpoint = official.appendingPathComponent("v1/messages"); self.addressProblem = "адрес без https: ключ ушёл бы открытым текстом. Допустим http только для этого Mac"
-        case .invalid: self.endpoint = official.appendingPathComponent("v1/messages"); self.addressProblem = nil
+        case .insecure:
+            self.endpoint = URL(fileURLWithPath: "/")
+            self.addressProblem = "Нужен HTTPS. HTTP допустим только для этого Mac."
+        case .invalid:
+            self.endpoint = URL(fileURLWithPath: "/")
+            self.addressProblem = "Проверь адрес модели."
         }
         if let session { self.session = session; ownsSession = false } else {
             ownsSession = true
@@ -190,8 +193,7 @@ public final class AnthropicProvider: ModelProvider, Sendable {
             c.httpMaximumConnectionsPerHost = 4
             c.timeoutIntervalForRequest = 60
             c.waitsForConnectivity = false
-            c.urlCache = nil
-            self.session = URLSession(configuration: c)
+            self.session = ProviderSession.make(c)
         }
     }
 

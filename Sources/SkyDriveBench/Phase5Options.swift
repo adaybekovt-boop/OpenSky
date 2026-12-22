@@ -68,12 +68,6 @@ extension Phase5Bench {
         }
     }
 
-    /// Do not follow a redirect with credentials, or start a second uncounted request.
-    final class NoRedirect: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest) async -> URLRequest? { nil }
-    }
-
     struct Live {
         let session: URLSession
         let provider: any ModelProvider
@@ -83,12 +77,9 @@ extension Phase5Bench {
 
         init(provider: String, model: String, secondary: String?, budget: ModelAttemptBudget) throws {
             let config = URLSessionConfiguration.ephemeral
-            config.httpCookieStorage = nil
-            config.urlCredentialStorage = nil
-            config.urlCache = nil
             config.timeoutIntervalForRequest = 30
             config.timeoutIntervalForResource = 90
-            let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+            let session = ProviderSession.make(config, allowSameOrigin: false)
             self.session = session
             self.budget = budget
             let switches = Guarded(0)

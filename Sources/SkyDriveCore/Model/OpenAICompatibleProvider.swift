@@ -57,8 +57,7 @@ public final class OpenAICompatibleProvider: ModelProvider, Sendable {
         if let session { self.session = session; ownsSession = false } else {
             let c = URLSessionConfiguration.ephemeral
             c.timeoutIntervalForRequest = 120
-            c.urlCache = nil
-            self.session = URLSession(configuration: c)
+            self.session = ProviderSession.make(c)
             ownsSession = true
         }
     }
