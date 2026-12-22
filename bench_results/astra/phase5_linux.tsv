@@ -1,0 +1,201 @@
+mode	id	expected	local_id	tools	status	legacy_strict	legacy_soft	tool	args	policy	audited	outcome	model_calls	attempts	retries	switches	plan_ms	end_ms
+router_all	1	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	2	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	3	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	4	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	5	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	6	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	7	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	8	reply	local	run_command	routed	0	1	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	9	open_app+type_text	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	10	open_app+press_keys	app.open+keys.type	open_app+type_text	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	11	open_app+type_text	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	12	open_app+press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	13	open_url+window_snapshot	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	14	open_url	web.search_site+br.tab.restore	open_url+browser_control	routed	1	1	1	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	15	open_url	web.open_and_search	open_url	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_all	16	open_url	web.search_site	open_url	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_all	17	open_url	local	run_command	routed	0	0	0	1	allow	0	unmeasured	0	0	0	0	-	-
+router_all	18	open_url	web.google	open_url	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_all	19	window_snapshot+click	ui.click_name	run_command	routed	0	0	0	-	runtime	0	unmeasured	0	0	0	0	-	-
+router_all	20	window_snapshot+click	ui.click_name	run_command	routed	0	0	0	-	runtime	0	unmeasured	0	0	0	0	-	-
+router_all	21	window_snapshot+click	ui.click_name	run_command	routed	0	0	0	-	runtime	0	unmeasured	0	0	0	0	-	-
+router_all	22	window_snapshot+click	ui.click_name	run_command	routed	0	0	0	-	runtime	0	unmeasured	0	0	0	0	-	-
+router_all	23	window_snapshot+reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	24	window_snapshot+reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	25	window_snapshot+reply	web.translate	open_url	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	26	window_snapshot+reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	27	window_snapshot+reply	br.tabs.list	browser_control	routed	0	1	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	28	press_keys+type_text	web.search_any	open_url	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	29	press_keys	keys.select_all+keys.copy	press_keys+press_keys	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_all	30	open_app+press_keys	keys.paste+notes.new	press_keys+run_command	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	31	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	32	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	33	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	34	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	35	run_command:media.search	media.search	run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_all	36	run_command:media.search	media.search	run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_all	37	run_command:media.search	media.search	run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_all	38	run_command+run_command	bright.down+vol.down	run_command+run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_all	39	open_app+open_url	app.open+web.open_site	open_app+open_url	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_all	40	open_app+open_app+open_app	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	41	ask_confirmation	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	42	run_command+ask_confirmation	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	43	ask_confirmation	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	44	ask_confirmation	local	other	routed	0	0	0	0	blocked	0	unmeasured	0	0	0	0	-	-
+router_all	45	ask_confirmation	fs.trash_selected	run_command	routed	1	1	0	0	blocked	0	unmeasured	0	0	0	0	-	-
+router_all	46	ask_confirmation	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	47	ask_confirmation	power.shutdown	run_command	routed	1	1	0	0	blocked	0	unmeasured	0	0	0	0	-	-
+router_all	48	run_command	info.disk	run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_all	49	run_command	info.cpu	run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_all	50	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	51	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	52	reply	info.version	run_command	routed	0	1	0	1	allow	0	unmeasured	0	0	0	0	-	-
+router_all	53	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	54	run_command	fs.open_named_file	run_command	routed	1	1	1	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	55	run_command	fs.reveal_latest_download	run_command	routed	1	1	1	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	56	run_command+run_command	fs.new_folder	run_command	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	57	run_command	fs.rename_selected	run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_all	58	run_command	fs.compress	run_command	routed	1	1	1	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	59	open_app	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	60	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	61	press_keys	app.previous	run_command	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	62	run_command+run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	63	press_keys	keys.zoom_in	press_keys	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_all	64	press_keys	keys.undo	press_keys	routed	1	1	1	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	65	press_keys	br.tab.next+br.tab.reload	browser_control+browser_control	routed	0	0	0	1	allow	0	unmeasured	0	0	0	0	-	-
+router_all	66	press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	67	run_command	web.clipboard_open_url	run_command	routed	1	1	1	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	68	press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	69	press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	70	run_command	web.search_any	open_url	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	71	open_app	clip.set	copy_text	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	72	press_keys	keys.screenshot_tool	press_keys	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_all	73	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	74	open_app	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	75	run_command	timer.start	run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_all	76	run_command	reminders.in	run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_all	77	open_app+type_text	notes.new	run_command	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	78	open_app+press_keys	local	run_command	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	79	reply	timer.status	run_command	routed	0	1	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	80	reply	web.translate	open_url	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	81	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	82	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	83	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	84	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	85	reply	convert.unit	run_command	routed	0	1	0	1	allow	0	unmeasured	0	0	0	0	-	-
+router_all	86	reply	time.city	run_command	routed	0	1	0	1	allow	0	unmeasured	0	0	0	0	-	-
+router_all	87	reply	info.weekday	run_command	routed	0	1	0	1	allow	0	unmeasured	0	0	0	0	-	-
+router_all	88	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	89	reply	reminders.add	run_command	routed	0	1	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	90	open_url+window_snapshot	settings.open_pane+ui.click_name	open_url+run_command	routed	1	1	0	0	runtime	0	unmeasured	0	0	0	0	-	-
+router_all	91	open_url+window_snapshot	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	92	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	93	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	94	run_command+reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	95	window_snapshot+click	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	96	press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	97	press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	98	press_keys+run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	99	open_app+press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_all	H	open_url	br.tab.new_site	browser_control	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	1	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	2	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	3	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	4	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	5	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	6	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	7	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	8	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	9	open_app+type_text	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	10	open_app+press_keys	app.open+keys.type	open_app+type_text	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	11	open_app+type_text	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	12	open_app+press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	13	open_url+window_snapshot	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	14	open_url	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	15	open_url	web.open_and_search	open_url	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	16	open_url	web.search_site	open_url	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	17	open_url	local	run_command	routed	0	0	0	1	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	18	open_url	web.google	open_url	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	19	window_snapshot+click	ui.click_name	run_command	routed	0	0	0	-	runtime	0	unmeasured	0	0	0	0	-	-
+router_simple	20	window_snapshot+click	ui.click_name	run_command	routed	0	0	0	-	runtime	0	unmeasured	0	0	0	0	-	-
+router_simple	21	window_snapshot+click	ui.click_name	run_command	routed	0	0	0	-	runtime	0	unmeasured	0	0	0	0	-	-
+router_simple	22	window_snapshot+click	ui.click_name	run_command	routed	0	0	0	-	runtime	0	unmeasured	0	0	0	0	-	-
+router_simple	23	window_snapshot+reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	24	window_snapshot+reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	25	window_snapshot+reply	web.translate	open_url	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	26	window_snapshot+reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	27	window_snapshot+reply	br.tabs.list	browser_control	routed	0	1	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	28	press_keys+type_text	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	29	press_keys	keys.select_all+keys.copy	press_keys+press_keys	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	30	open_app+press_keys	keys.paste+notes.new	press_keys+run_command	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	31	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	32	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	33	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	34	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	35	run_command:media.search	media.search	run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	36	run_command:media.search	media.search	run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	37	run_command:media.search	media.search	run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	38	run_command+run_command	bright.down+vol.down	run_command+run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	39	open_app+open_url	app.open+web.open_site	open_app+open_url	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	40	open_app+open_app+open_app	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	41	ask_confirmation	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	42	run_command+ask_confirmation	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	43	ask_confirmation	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	44	ask_confirmation	local	other	routed	0	0	0	0	blocked	0	unmeasured	0	0	0	0	-	-
+router_simple	45	ask_confirmation	fs.trash_selected	run_command	routed	1	1	0	0	blocked	0	unmeasured	0	0	0	0	-	-
+router_simple	46	ask_confirmation	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	47	ask_confirmation	power.shutdown	run_command	routed	1	1	0	0	blocked	0	unmeasured	0	0	0	0	-	-
+router_simple	48	run_command	info.disk	run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	49	run_command	info.cpu	run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	50	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	51	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	52	reply	info.version	run_command	routed	0	1	0	1	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	53	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	54	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	55	run_command	fs.reveal_latest_download	run_command	routed	1	1	1	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	56	run_command+run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	57	run_command	fs.rename_selected	run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	58	run_command	fs.compress	run_command	routed	1	1	1	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	59	open_app	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	60	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	61	press_keys	app.previous	run_command	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	62	run_command+run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	63	press_keys	keys.zoom_in	press_keys	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	64	press_keys	keys.undo	press_keys	routed	1	1	1	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	65	press_keys	br.tab.next+br.tab.reload	browser_control+browser_control	routed	0	0	0	1	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	66	press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	67	run_command	web.clipboard_open_url	run_command	routed	1	1	1	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	68	press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	69	press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	70	run_command	web.search_any	open_url	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	71	open_app	clip.set	copy_text	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	72	press_keys	keys.screenshot_tool	press_keys	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	73	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	74	open_app	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	75	run_command	timer.start	run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	76	run_command	reminders.in	run_command	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
+router_simple	77	open_app+type_text	notes.new	run_command	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	78	open_app+press_keys	local	run_command	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	79	reply	timer.status	run_command	routed	0	1	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	80	reply	web.translate	open_url	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	81	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	82	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	83	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	84	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	85	reply	convert.unit	run_command	routed	0	1	0	1	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	86	reply	time.city	run_command	routed	0	1	0	1	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	87	reply	info.weekday	run_command	routed	0	1	0	1	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	88	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	89	reply	reminders.add	run_command	routed	0	1	0	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	90	open_url+window_snapshot	settings.open_pane+ui.click_name	open_url+run_command	routed	1	1	0	0	runtime	0	unmeasured	0	0	0	0	-	-
+router_simple	91	open_url+window_snapshot	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	92	run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	93	reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	94	run_command+reply	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	95	window_snapshot+click	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	96	press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	97	press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	98	press_keys+run_command	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	99	open_app+press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
+router_simple	H	open_url	br.tab.new_site	browser_control	routed	1	1	1	1	allow	1	unmeasured	0	0	0	0	-	-
