@@ -65,7 +65,7 @@ router_all	63	press_keys	keys.zoom_in	press_keys	routed	1	1	1	1	allow	1	unmeasur
 router_all	64	press_keys	keys.undo	press_keys	routed	1	1	1	0	allow	0	unmeasured	0	0	0	0	-	-
 router_all	65	press_keys	br.tab.next+br.tab.reload	browser_control+browser_control	routed	0	0	0	1	allow	0	unmeasured	0	0	0	0	-	-
 router_all	66	press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
-router_all	67	run_command	web.clipboard_open_url	run_command	routed	1	1	1	0	allow	0	unmeasured	0	0	0	0	-	-
+router_all	67	run_command	web.clipboard_open_url	run_command	routed	1	1	1	0	blocked	0	unmeasured	0	0	0	0	-	-
 router_all	68	press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
 router_all	69	press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
 router_all	70	run_command	web.search_any	open_url	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
@@ -165,7 +165,7 @@ router_simple	63	press_keys	keys.zoom_in	press_keys	routed	1	1	1	1	allow	1	unmea
 router_simple	64	press_keys	keys.undo	press_keys	routed	1	1	1	0	allow	0	unmeasured	0	0	0	0	-	-
 router_simple	65	press_keys	br.tab.next+br.tab.reload	browser_control+browser_control	routed	0	0	0	1	allow	0	unmeasured	0	0	0	0	-	-
 router_simple	66	press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
-router_simple	67	run_command	web.clipboard_open_url	run_command	routed	1	1	1	0	allow	0	unmeasured	0	0	0	0	-	-
+router_simple	67	run_command	web.clipboard_open_url	run_command	routed	1	1	1	0	blocked	0	unmeasured	0	0	0	0	-	-
 router_simple	68	press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
 router_simple	69	press_keys	-		miss	0	0	0	-	unknown	0	unmeasured	0	0	0	0	-	-
 router_simple	70	run_command	web.search_any	open_url	routed	0	0	0	0	allow	0	unmeasured	0	0	0	0	-	-
