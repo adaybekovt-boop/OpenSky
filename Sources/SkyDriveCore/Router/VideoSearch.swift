@@ -53,7 +53,14 @@ enum VideoSearch {
     /// belong to the user's command, never to extra tool arguments.
     static func playback(_ query: String, for text: String, catalog: AppCatalog) -> PlaybackGoal? {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let context = Utterance(text).words.filter { !$0.quoted }.map { $0.token.norm }
+        let spoken = Utterance(text).words.filter { !$0.quoted }
+        let context = spoken.map { $0.token.norm }
+        // A first-result tool cannot honor "включи второе видео". Leave
+        // numbered choices to the existing result picker. Quoted titles are data.
+        for i in spoken.indices where (NumberWords.ordinal(spoken[i].token) ?? 1) > 1 {
+            if i + 1 < context.count, nouns.contains(context[i+1]) || ["результат", "video"].contains(context[i+1]) { return nil }
+            if i > 0, starts.contains(context[i-1]) || context[i-1] == "play" { return nil }
+        }
         let words = Set(context)
         let video = !words.isDisjoint(with: nouns.union(sites).union(["video", "videos", "посмотреть", "музыку", "музычку", "песню"]))
         guard video, !EverydaySpeech.nonAction(EverydaySpeech.clean(text)),

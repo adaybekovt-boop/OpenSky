@@ -51,7 +51,7 @@ struct ToolMapper {
 
         switch call.name {
         case "play_video":
-            guard call.input.object?.count == 1, let query = need("query"),
+            guard call.input.object?.count == 1, case .string(let query) = call.input.object?["query"],
                   let goal = VideoSearch.playback(query, for: inputText, catalog: catalog) else {
                 return fail("Use play_video only for a requested first result. Supply a concise YouTube topic with the requested names, not a sentence or URL.")
             }

@@ -104,12 +104,43 @@ import Testing
             ("включи ролик про Mac", #"{"query":"Mac","id":"other"}"#),
             ("включи ролик про Mac", #"{"query":"Windows"}"#),
             ("найди видео Mac и включи второй", #"{"query":"Mac"}"#),
+            ("включи второе видео про Mac", #"{"query":"Mac"}"#),
+            ("включи на YouTube третий ролик", #"{"query":"Mac"}"#),
+            ("подбери видео на YouTube", #"{"query":true}"#),
             ("не включай видео", #"{"query":"Mac"}"#)
         ] {
             let mapper = ToolMapper(catalog: r.catalog, library: library, inputText: phrase)
             let call = ToolCall(id: "v", name: "play_video", input: try #require(JSONValue.parse(json)))
             #expect(mapper.map(call).error != nil, "\(phrase) \(json)")
         }
+    }
+
+    @Test func waitForTheSameResultOnALoadedPage() {
+        var readiness = VideoResultReadiness()
+        var page = BrowserObservation(document: AstraVideoRig.search, videoPageLoaded: false)
+        let first = AstraVideoRig.first, second = AstraVideoRig.second
+        var ready = [readiness.ready(id: first, page: page, at: .zero)]
+        ready.append(readiness.ready(id: first, page: page, at: .seconds(1)))
+        page.videoPageLoaded = true
+        ready.append(readiness.ready(id: second, page: page, at: .seconds(2)))
+        ready.append(readiness.ready(id: second, page: page, at: .milliseconds(2350)))
+        page.document = AstraVideoRig.search + "book"
+        page.videoPageLoaded = nil
+        ready.append(readiness.ready(id: second, page: page, at: .seconds(3)))
+        ready.append(readiness.ready(id: nil, page: page, at: .seconds(4)))
+        ready.append(readiness.ready(id: second, page: page, at: .seconds(5)))
+        ready.append(readiness.ready(id: second, page: page, at: .seconds(6)))
+        #expect(ready == [false, false, false, true, false, false, false, true])
+    }
+
+    @Test func playbackMustAdvanceWhenTheTimelineIsAvailable() {
+        var sample = PlayerTimeline()
+        let readings: [Double?] = [0, 0, nil, 1, 0]
+        let observed = readings.enumerated().map { sample.advanced(position: $0.element, at: .seconds($0.offset)) }
+        #expect(observed == [false, false, false, true, false])
+        var stream = PlayerTimeline()
+        let states = [0, 300, 1250].map { stream.advanced(position: nil, at: .milliseconds($0)) }
+        #expect(states == [false, false, true])
     }
 
     @Test func warmupIsSingleFlightAndResetsForNewProvider() async throws {
