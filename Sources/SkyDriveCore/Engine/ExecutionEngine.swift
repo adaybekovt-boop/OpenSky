@@ -1506,6 +1506,7 @@ public actor ExecutionEngine {
                     events?.emit(.caption(summary))
                     return HandActionResult(tier: result.tier, summary: summary, visualEvidence: .targetActive,
                                             detail: "player_verified", snapshot: step.observesAfterTurn ? after : nil,
+                                            reply: target.title.isEmpty ? summary : "Играет «\(target.title.prefix(120))».",
                                             target: result.target)
                 }
                 if let document = page?.document, let id = PlaybackGoal.videoID(document), id != desired.id { break }

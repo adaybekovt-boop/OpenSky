@@ -63,7 +63,14 @@ public enum SimpleCommand {
     }
 
     /// A search query a step carries. Text that is the content of a note, a reminder or typing is meant to be long.
-    static func freeText(_ step: PlanStep) -> [String] { args(step, ["q", "query"]) }
+    static func freeText(_ step: PlanStep) -> [String] {
+        guard case .openURL(let url, _) = step.action else { return args(step, ["q", "query"]) }
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return [] }
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%20")
+        return (parts.queryItems ?? []).compactMap { item in
+            ["q", "query", "search_query", "text", "search"].contains(item.name.lowercased()) ? item.value : nil
+        }
+    }
 
     static func args(_ step: PlanStep, _ keys: Set<String>) -> [String] {
         guard case .op(let call) = step.action else { return [] }
@@ -106,6 +113,12 @@ public enum SimpleCommand {
         let named = plan.steps.flatMap { args($0, ["name", "title"]) }
         if named.contains(where: { swallowedInstruction.firstMatch(in: $0, range: NSRange(location: 0, length: ($0 as NSString).length)) != nil }) {
             return "instruction in a name"
+        }
+        for step in plan.steps {
+            guard case .openURL = step.action else { continue }
+            let terms = freeText(step)
+            if terms.count > 1 { return "ambiguous search URL" }
+            if terms.contains(where: VideoSearch.isSentence) { return "instruction in a search URL" }
         }
         let searchByName = plan.steps.count == 1 && plan.routeName.hasPrefix("web.")
             && explicitSearch.firstMatch(in: raw, range: NSRange(location: 0, length: (raw as NSString).length)) != nil
