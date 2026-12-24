@@ -1492,23 +1492,35 @@ public actor ExecutionEngine {
             throw EngineError.refused("Браузер не подтвердил перевод страницы. Проверь язык.")
         }
         if let desired = step.playbackTarget {
-            for delay in [0, 50, 120, 250, 500] {
+            let live = usesLiveDesktop()
+            let began = ContinuousClock.now
+            var timeout: Duration = live ? .seconds(8) : .milliseconds(920)
+            var timeline = PlayerTimeline()
+            var delay = 0
+            while began.duration(to: .now) < timeout {
                 if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+                delay = min(250, delay * 2 + 50)
                 try checkStop()
                 guard front()?.pid == observed.pid, shieldRefusal(for: step.action) == nil,
                       let after = try axHand.captureActiveWindow(maxElements: 160).snapshot,
                       after.bundleID == observed.bundle, observed.identity?.window == currentObservation()?.identity?.window
                 else { throw EngineError.refused(ObservedWindow.changed) }
                 let page = currentPage()
+                if let document = page?.document, let id = PlaybackGoal.videoID(document), id != desired.id { break }
+                if live, page?.playerAd == true { timeout = .seconds(35) }
                 if desired.isPlaying(after, page: page, current: currentObservation()) {
+                    if live || page?.playerPosition != nil {
+                        guard timeline.advanced(position: page?.playerPosition, at: began.duration(to: .now)) else { continue }
+                    }
                     try checkStop()
                     let summary = "Играет ролик №\(desired.ordinal)."
                     events?.emit(.caption(summary))
                     return HandActionResult(tier: result.tier, summary: summary, visualEvidence: .targetActive,
                                             detail: "player_verified", snapshot: step.observesAfterTurn ? after : nil,
+                                            reply: target.title.isEmpty ? summary : "Играет «\(target.title.prefix(120))».",
                                             target: result.target)
                 }
-                if let document = page?.document, let id = PlaybackGoal.videoID(document), id != desired.id { break }
+                timeline = PlayerTimeline()
             }
             throw EngineError.refused("Не удалось подтвердить воспроизведение выбранного ролика.")
         }
@@ -1693,8 +1705,14 @@ public actor ExecutionEngine {
     private func readResults(_ goal: PlaybackGoal, session: TraceSession) async throws {
         let pid = front()?.pid
         var window: UUID?
-        for delay in [0, 40, 100, 220, 450] {
+        let began = ContinuousClock.now
+        let live = usesLiveDesktop()
+        var readiness = VideoResultReadiness()
+        var delay = 0
+        let deadline: Duration = live ? .seconds(9) : .milliseconds(810)
+        while began.duration(to: .now) < deadline {
             if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+            delay = min(250, delay * 2 + 40)
             try checkStop()
             guard front()?.pid == pid, shieldRefusal(for: .captureWindowSnapshot(maxElements: 1)) == nil,
                   let snap = try axHand.captureActiveWindow(maxElements: 300).snapshot,
@@ -1702,14 +1720,18 @@ public actor ExecutionEngine {
                   window == nil || stamp.identity?.window == window else { throw EngineError.refused(ObservedWindow.changed) }
             window = stamp.identity?.window
             let page = currentPage()
-            if let results = PlaybackResults(goal: goal, snapshot: snap, page: page, stamp: stamp),
-               results.pick(goal.ordinal) != nil {
+            let results = PlaybackResults(goal: goal, snapshot: snap, page: page, stamp: stamp)
+            let selected = results?.pick(goal.ordinal)
+            let ready = !live || readiness.ready(id: selected?.id, page: page, at: began.duration(to: .now))
+            if ready, let results, selected != nil {
                 try checkStop()
                 playbackResults = results
                 session.mark(.snapshotCollected, detail: "video results=\(results.items.count)")
                 return
             }
-            if let doc = page?.document, let url = URL(string: doc), url.host != nil, !goal.matches(doc) { break }
+            // Before navigation commits, the old tab can still be visible.
+            if let doc = page?.document, let url = URL(string: doc), url.host != nil, !goal.matches(doc),
+               !live || began.duration(to: .now) >= .seconds(2) { break }
         }
         throw EngineError.refused("Не удалось однозначно выбрать ролик в этой выдаче.")
     }

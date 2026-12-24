@@ -92,15 +92,15 @@ struct PlaybackGoal: Sendable, Equatable {
 extension PlaybackGoal {
     /// With no provider, the explicit site, query and ordinal already describe every
     /// step. The same actor, observation and player checks serve both routes.
-    func plan(for text: String) -> ExecutionPlan {
+    func plan(for text: String, prefix: String = "") -> ExecutionPlan {
         var steps: [PlanStep] = []
-        if let app { steps.append(PlanStep(id: "browser", action: .openApp(app), description: "Открываю \(app.displayName)")) }
-        var search = PlanStep(id: "search", action: .openURL(url, inApp: app), dependsOn: steps.map(\.id), description: "Ищу видео")
+        if let app { steps.append(PlanStep(id: prefix + "browser", action: .openApp(app), description: "Открываю \(app.displayName)")) }
+        var search = PlanStep(id: prefix + "search", action: .openURL(url, inApp: app), dependsOn: steps.map(\.id), description: "Ищу видео")
         search.searchGoal = self
         steps.append(search)
-        var read = PlanStep(id: "results", action: .op(OpCall("ax.observe")), dependsOn: ["search"], description: "Проверяю выдачу")
+        var read = PlanStep(id: prefix + "results", action: .op(OpCall("ax.observe")), dependsOn: [prefix + "search"], description: "Проверяю выдачу")
         read.searchGoal = self
-        var pick = PlanStep(id: "play", action: .op(OpCall("ax.play_result")), dependsOn: ["results"], description: "Включаю ролик №\(ordinal)")
+        var pick = PlanStep(id: prefix + "play", action: .op(OpCall("ax.play_result")), dependsOn: [prefix + "results"], description: "Включаю ролик №\(ordinal)")
         pick.searchGoal = self
         return ExecutionPlan(inputText: text, routeName: "web.play_result", confidence: 1, steps: steps + [read, pick])
     }

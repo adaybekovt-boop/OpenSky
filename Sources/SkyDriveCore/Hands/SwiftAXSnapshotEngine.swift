@@ -252,6 +252,9 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
                         videoPage = PlaybackGoal.youtube(url) != nil
                     }
                 }
+                if !nested, videoPage {
+                    page.videoPageLoaded = AXQuick.attr(current, "AXLoaded") as? Bool
+                }
             }
             let description = videoPage ? String(((attrs.title ?? "") + " " + (attrs.description ?? "")).prefix(180)).lowercased() : ""
             let promoted = parentAd || RiskTable.words(description).contains(where: { ["реклама", "рекламный", "sponsored", "ad"].contains($0) })
@@ -260,6 +263,12 @@ public final class SwiftAXSnapshotEngine: AXIdentityProviding, BrowserObservatio
                 let counter = description.trimmingCharacters(in: .whitespaces).firstMatch(
                     of: /^(?:реклама|объявление|ad) (?:\d+ (?:из|of) \d+|\d+:\d{2})\b/)
                 if skip || counter != nil { page.playerAd = true }
+                if role == "AXSlider", !promoted, attrs.enabled != false,
+                   !description.contains("громк"), !description.contains("volume"),
+                   ["перемот", "позици", "прогресс", "воспроизвед", "ползунок", "seek", "playback", "progress"].contains(where: description.contains),
+                   let value = (attrs.value as? NSNumber)?.doubleValue, value.isFinite, value >= 0 {
+                    page.playerPosition = value
+                }
             }
 
             // Prune zero-sized invisible containers (except root window / web area / scroll area).

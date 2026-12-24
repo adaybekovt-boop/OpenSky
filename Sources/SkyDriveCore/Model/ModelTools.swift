@@ -17,8 +17,10 @@ public enum ModelTools {
                                        schema: obj([("text", "string", "Brief answer")], required: ["text"]))
 
     public static let all: [ToolSpec] = [
+        ToolSpec(name: "play_video", description: "Play the first non-ad YouTube result and verify playback locally. Use when asked to play or choose a video, never for a results-only search or a specific numbered result.",
+                 schema: obj([("query", "string", "Topic only. Keep names, titles and quoted words exactly. No URL, site, verb or filler.")], required: ["query"])),
         ToolSpec(name: "run_command",
-                 description: "Run a command from the library by its id. args lists slot values as the user would say them (app names, numbers, queries), e.g. [{\"slot\":\"n\",\"value\":\"30\"}]. Prefer this whenever a library command fits.",
+                 description: "Run a command from the library by its id. Use the supplied names and numbers for ordinary slots. Write search queries as concise topics, preserving names, titles and quoted words, e.g. [{\"slot\":\"n\",\"value\":\"30\"}]. Prefer this when a library command fits, except for video playback.",
                  schema: .object([
                     "type": .string("object"),
                     "properties": .object([
@@ -29,7 +31,7 @@ public enum ModelTools {
                                 "type": .string("object"),
                                 "properties": .object([
                                     "slot": .object(["type": .string("string"), "description": .string("Slot name")]),
-                                    "value": .object(["type": .string("string"), "description": .string("Value as the user said it")]),
+                                    "value": .object(["type": .string("string"), "description": .string("Slot value. For searches, write a concise topic without the command, site or filler")]),
                                 ]),
                                 "required": .array([.string("slot"), .string("value")]),
                             ]),
@@ -158,13 +160,13 @@ public enum ModelPrompt {
         - Tasks of several steps («открой Gemini и сгенерируй трек», «выбери модель Helium и запусти генерацию») are done to the end, not just the first step. Open the app or site first; on the next turns press with click_element, fill requested fields with focus_and_paste, looking again (window_snapshot or screen_ocr) after anything that changes the screen (a menu, a dropdown, a new page), until the whole request is done. Then call reply with a few words on the result.
         - Everyday casual speech & elliptical follow-ups: read `<context>` (current local time/weekday, inferred intent, active app), `<user_profile>` (city, work apps, watch/music preferences, reply style), and `<recent_conversation>` (active topic and prior turns). Resolve short follow-ups («а завтра?», «а в Алматы?», «а переведи это», «мне это больше не нужно», «не, я про другое», «сделай как вчера») directly from context. When a detail is genuinely missing (such as what hour to set «напомни утром»), ask one short clarifying question in `reply`.
         - Habits & workspace goals: for «давай поработаем» open the user's `work_apps` from `<user_profile>` (or sensible installed work apps). For «я закончил на сегодня» check open apps/tomorrow's schedule and help wrap up cleanly. For «мне через час выходить» use the current time from `<context>`, check weather if helpful, and offer or set a timely reminder. When the user explicitly shares a lasting preference («я живу в Алматы», «люблю lo-fi»), save it with `remember_preference`.
-        - If a library command fits, use run_command with its id. Otherwise compose get_weather, read_schedule, system_diagnostics, check_notifications, open_app, open_url, menu_item, press_keys, type_text, click.
+        - For actions other than video playback, use run_command if a library command fits. Otherwise compose get_weather, read_schedule, system_diagnostics, check_notifications, open_app, open_url, menu_item, press_keys, type_text, click.
         - To press something on screen, call click_element with its visible text: one step, no snapshot. Use window_snapshot and click(@N) only to choose among many things or when click_element listed several. If the target has no accessible action, stop and ask the user to click it manually. A screenshot is for observation only; never synthesize a click or use a keyboard substitute for that click.
         - Two ways to see the screen. Fast and cheap: window_snapshot (the window as text, with @N refs), screen_ocr (its text), system_context (where the user is): use them for everyday tasks. Slow and expensive: look_at_screen (a real screenshot): only when the task needs the picture itself or the fast ways were not enough.
         - To put text into a field: focus_and_paste. To work with what the user selected: selected_context. Browser tabs and the page text: browser_control. Files: spotlight_search. To read the screen: screen_ocr. Where the user is: system_context.
         - After an action, use the resulting observation to check progress. Stop if the scope changes or there is no progress. Only a reversible step with fresh evidence can be corrected.
-        - To find something on a site (a video on YouTube, a search on Google, an article on Wikipedia), open the site's search URL directly with open_url (https://www.youtube.com/results?search_query=…), then pick the item from the window state that comes back and press it with click(@N). Do not type into the site's search box.
-        - When the user leaves the choice to you («найди мне какой-нибудь видос», «посоветуй что почитать»), never search for their words literally. Open the right site (YouTube for videos), pick one concrete item from the window state and open it, then reply in a few words with what you chose.
+        - Use play_video(query) when asked to play a video or pick one yourself. It searches YouTube, selects the first non-ad result and verifies playback. For results only, open the site's search URL with open_url. For a particular numbered result or a choice with constraints, inspect the actual results and use click(@N). Do not type into the site's search box.
+        - A search query is yours to write, never the user's sentence. Keep only the topic: drop the verb, the site name and filler like «какой-нибудь», «интересный». «найди какой-нибудь интересный видос в ютубе про природу» → «видео про природу»; «что нового у MrBeast» → «MrBeast новое». Keep names, titles and quoted words exactly. Videos go to YouTube. When the choice is yours, open one concrete result and say which.
         - Replies are natural and concise: tiny for plain confirmations («Готово», «Отправил в ChatGPT»), or 1–2 human sentences when answering a question or giving advice («Сегодня +16°, после четырёх ожидается дождь. Если собираешься выходить, лучше возьми зонт.»). Never a long wall of text and never markdown.
         - Write drafts without submitting. Use submit=true only if the user explicitly asked to send the exact text. Never retry a send or substitute another button or key. A cleared field alone cannot prove delivery.
         - Use the smallest necessary observation. Keep to the requested app, recipient and object. Ask one short question for an ambiguous choice.

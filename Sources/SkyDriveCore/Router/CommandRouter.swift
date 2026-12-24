@@ -40,6 +40,17 @@ public struct CommandRouter: Sendable {
             if !EverydaySpeech.nonAction(clean), let message = TelegramIntent.parse(rawInput, catalog: catalog) {
                 return message.plan(rawInput)
             }
+            if !EverydaySpeech.nonAction(clean) {
+                switch VideoSearch.match(rawInput, catalog: catalog) {
+                case .request(let request):
+                    if let forbidden = matchSafetyIntent(raw: rawInput, normalized: FuzzyMatcher.normalize(rawInput), phase: .forbidden) {
+                        return forbidden
+                    }
+                    return request.plan(rawInput)
+                case .unclear: return nil
+                case .other: break
+                }
+            }
             if let direct = EverydaySpeech.direct(rawInput, tables: library?.tables ?? .empty) { return direct }
         }
         if let plan = localDialoguePlan(rawInput) { return plan }

@@ -13,11 +13,48 @@ struct BrowserObservation: Sendable, Equatable {
     var promoted: Set<Int> = []
     var embedded: Set<Int> = []
     var playerAd = false
+    var videoPageLoaded: Bool?
+    var playerPosition: Double?
 
     func onPage(_ element: SnapshotElement) -> Bool {
         webContent.contains(element.ref) && !browserControls.contains(element.ref) &&
         !embedded.contains(element.ref) && !promoted.contains(element.ref) &&
         element.states.allSatisfy { !["disabled", "недоступно"].contains($0) }
+    }
+}
+
+/// A pause button can appear while the initial frame is buffering. Seekable
+/// video must move forward. Live streams without a timeline need stable controls.
+struct PlayerTimeline {
+    private var began: Duration?
+    private var previous: Double?
+    mutating func advanced(position: Double?, at elapsed: Duration) -> Bool {
+        if began == nil { began = elapsed }
+        if let position {
+            guard position.isFinite, position >= 0 else { return false }
+            defer { previous = position }
+            guard let previous else { return false }
+            return position > previous
+        }
+        guard let began, previous == nil else { return false }
+        return elapsed - began >= .milliseconds(1200)
+    }
+}
+
+/// YouTube can publish watch links before it handles AXPress. Wait for the
+/// requested result to survive a second read of the same page, then press once.
+struct VideoResultReadiness {
+    private var candidate: (id: String, document: String, since: Duration)?
+
+    mutating func ready(id: String?, page: BrowserObservation?, at time: Duration) -> Bool {
+        guard let id, let document = page?.document else { candidate = nil; return false }
+        guard let last = candidate, last.id == id, last.document == document else {
+            candidate = (id, document, time)
+            return false
+        }
+        guard page?.videoPageLoaded != false else { return false }
+        // Some browsers omit AXLoaded. Give the page a little longer in that case.
+        return time - last.since >= .milliseconds(page?.videoPageLoaded == true ? 300 : 650)
     }
 }
 

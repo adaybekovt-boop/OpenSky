@@ -21,6 +21,7 @@ public final class SkyDriveRuntime: Sendable {
         var lastRunWasVoice = false
         var active: (id: UUID, task: Task<ExecutionOutcome, Never>)?
         var modelAgent: ModelAgent?
+        var lastWarmup: ContinuousClock.Instant?
         var eventSink: (any AgentEventSink)?
     }
     private let state = Guarded(State())
@@ -30,7 +31,7 @@ public final class SkyDriveRuntime: Sendable {
     }
     public private(set) var modelAgent: ModelAgent? {
         get { state.withLock { $0.modelAgent } }
-        set { state.withLock { $0.modelAgent = newValue } }
+        set { state.withLock { $0.modelAgent = newValue; $0.lastWarmup = nil } }
     }
     private var eventSink: (any AgentEventSink)? {
         get { state.withLock { $0.eventSink } }
@@ -191,7 +192,20 @@ public final class SkyDriveRuntime: Sendable {
     public var availableRoutines: [UserRoutine] { voiceRoutines?.available ?? [] }
 
     /// On the hotkey: connection and prompt cache get ready while the user is still speaking.
-    public func warmUp() { if let a = modelAgent { Task.detached { await a.warmUp() } } }
+    public func warmUp() {
+        let next = state.withLock { state -> ModelAgent? in
+            guard let agent = state.modelAgent else { return nil }
+            let now = ContinuousClock.now
+            if let last = state.lastWarmup, last.duration(to: now) < .seconds(240) { return nil }
+            state.lastWarmup = now
+            return agent
+        }
+        guard let next else { return }
+        Task.detached { [weak self] in
+            guard self?.modelAgent === next else { return }
+            await next.warmUp()
+        }
+    }
 
     /// Instant stop: the engine stops starting steps and the model request is dropped.
     public func stop() async {
@@ -383,7 +397,16 @@ public final class SkyDriveRuntime: Sendable {
         let deferFollowUp: Bool
         if case .deferToModel = followUp { deferFollowUp = true } else { deferFollowUp = false }
         // «найди мне какой-нибудь видос»: the choice is left to the agent, so a template must not paste the words into a search box.
-        let judgement = modelAgent != nil && (deferFollowUp || JudgementGate.needsJudgement(command))
+        // A complete topic can go directly to the verified local player. Without
+        // a topic, keep judgement with the model and skip remembered searches.
+        let video = VideoSearch.match(command, catalog: catalog)
+        let useModel: Bool
+        switch video {
+        case .request: useModel = false
+        case .unclear: useModel = true
+        case .other: useModel = modelAgent != nil && JudgementGate.needsJudgement(command)
+        }
+        let judgement = (modelAgent != nil && deferFollowUp) || useModel
         if let plan = (judgement ? router.localDialoguePlan(command) : routeOnce(command)),
            !(modelAgent != nil && Self.modelShouldTake(command, plan: plan)) {
             session.setRoute(name: plan.routeName, handTier: plan.primaryTier)

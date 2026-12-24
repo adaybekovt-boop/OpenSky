@@ -437,6 +437,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     /// Push-to-talk (`skydrive.pushToTalk`): held — the microphone listens with no end on pauses; let go — it runs.
     /// Otherwise the hotkey opens and closes the island, as before.
     private func hotKeyDown() {
+        // Both toggle-to-listen and push-to-talk. Closing the pill is not a new command.
+        if viewModel.pushToTalkEnabled || pill?.isVisible != true { viewModel.runtime?.warmUp() }
         guard viewModel.pushToTalkEnabled else { togglePill(); return }
         if pill?.isVisible != true { openPill(startVoice: false) }
         viewModel.beginPushToTalk()
@@ -459,7 +461,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         viewModel.capturePreviousFrontApp()
         viewModel.refreshPermissions()
         pill?.show()
-        // A local voice command needs no provider request. The agent connects only after routing.
         if startVoice {
             if VoiceModels.isInstalled {
                 viewModel.requestListening()
