@@ -122,8 +122,14 @@ struct InsertionEvidence: Sendable {
     init?(before: String, selection: NSRange?, text: String) {
         guard !text.isEmpty, before.utf8.count <= 256_000 else { return nil }
         if before.isEmpty { expected = text; return }
-        guard let selection, let range = Range(selection, in: before) else { return nil }
-        expected = before.replacingCharacters(in: range, with: text)
+        // Foundation on Darwin can accept an NSRange splitting a surrogate pair.
+        // Require both AX UTF-16 offsets to be actual Character boundaries.
+        guard let selection, selection.location >= 0, selection.location <= before.utf16.count,
+              selection.length >= 0, selection.length <= before.utf16.count - selection.location,
+              let start = String.Index(utf16Offset: selection.location, in: before).samePosition(in: before),
+              let end = String.Index(utf16Offset: NSMaxRange(selection), in: before).samePosition(in: before)
+        else { return nil }
+        expected = before.replacingCharacters(in: start..<end, with: text)
     }
 
     func matches(_ value: String?) -> Bool { value?.utf8.elementsEqual(expected.utf8) == true }
